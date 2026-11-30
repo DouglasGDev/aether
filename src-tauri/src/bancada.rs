@@ -462,6 +462,7 @@ fn caso_bancos(inicio: Instant) -> Resultado {
             // O teto de uma linha é o que deixa a medida do corte visível: o
             // pedido pede tudo, o cadastro devolve uma.
             limite_linhas: 1,
+            prazo_segundos: None,
             sql_livre: false,
             tls_verificado: false,
             fontes: BTreeMap::new(),

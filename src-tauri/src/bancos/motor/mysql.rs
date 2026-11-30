@@ -14,15 +14,16 @@ use serde_json::{Map, Value};
 
 use super::{
     Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, erro_de_prazo, ordem_de, prazo_de_espera, teto_de_leitura,
+    erro_coluna_invalida, erro_de_prazo, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
-use std::time::Duration;
 
 pub struct Mysql {
     runtime: &'static tokio::runtime::Runtime,
     conexao: mysql_async::Conn,
+    /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
+    prazo: Option<std::time::Duration>,
 }
 
 fn citado(nome: &str) -> String {
@@ -211,19 +212,21 @@ fn opcoes_de(conexao: &Conexao, senha: &str) -> mysql_async::OptsBuilder {
     construtor
 }
 
-/// A espera de quem não tem prazo do lado do servidor: `mysql_async` 0.35 não
-/// expõe prazo de leitura nenhum na ficha — o único `wait_timeout` é variável de
-/// sessão, e `MAX_EXECUTION_TIME` é do MySQL e não da MariaDB que este mesmo
-/// motor atende, onde o nome certo é outro; um `SET` errado no meio da abertura
-/// derrubaria o login de quem tem razão. Sobra o prazo do cliente, que larga o
-/// soquete e devolve ao modelo a frase com o número.
+/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
+/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
+/// constrói fora de um agendador.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
-    prazo: Duration,
+    prazo: Option<std::time::Duration>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
     runtime.block_on(async move {
-        tokio::time::timeout(prazo, futuro).await.map_err(|_| erro_de_prazo())?
+        match prazo {
+            Some(prazo) => tokio::time::timeout(prazo, futuro)
+                .await
+                .map_err(|_| erro_de_prazo(prazo))?,
+            None => futuro.await,
+        }
     })
 }
 
@@ -231,7 +234,7 @@ fn esperar<T>(
     runtime: &'static tokio::runtime::Runtime,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    esperar_prazo(runtime, prazo_de_espera(), futuro)
+    esperar_prazo(runtime, None, futuro)
 }
 
 impl Mysql {
@@ -239,23 +242,24 @@ impl Mysql {
         conferir_canal(conexao)?;
         let senha = conexao.senha()?;
         let runtime = super::agendador()?;
+        let prazo = super::prazo_de(conexao);
         let conexao = esperar(runtime, async {
             mysql_async::Conn::new(opcoes_de(conexao, senha.as_str()))
                 .await
                 .map_err(erro_abrir)
         })?;
-        Ok(Self { runtime, conexao })
+        Ok(Self { runtime, conexao, prazo })
     }
 
-    /// As linhas de uma declaração, no máximo até o teto e no máximo até o prazo.
+    /// As linhas de uma declaração, no máximo até o teto e no máximo até o prazo
+    /// que o dono pediu (nenhum, se ele não pediu).
     fn linhas_ate(
         &mut self,
         sql: &str,
         params: mysql_async::Params,
         teto: usize,
     ) -> Result<Vec<mysql_async::Row>> {
-        let runtime = self.runtime;
-        esperar(runtime, async {
+        esperar_prazo(self.runtime, self.prazo, async {
             let mut resultado = self.conexao.exec_iter(sql, params).await.map_err(erro)?;
             let mut linhas = Vec::new();
             // O teto está no laço e não só no `LIMIT`: o que materializa o
@@ -280,8 +284,7 @@ impl Mysql {
     /// Uma escrita, com o número de linhas que o banco reportou. Cai sob o mesmo
     /// prazo da leitura: escrita pendurada custa a conversa tanto quanto.
     fn escrita(&mut self, sql: &str, params: mysql_async::Params) -> Result<u64> {
-        let runtime = self.runtime;
-        esperar(runtime, async {
+        esperar_prazo(self.runtime, self.prazo, async {
             let resultado = self.conexao.exec_iter(sql, params).await.map_err(erro)?;
             Ok(resultado.affected_rows())
         })
@@ -457,8 +460,10 @@ impl Motor for Mysql {
         if declaracao.is_empty() {
             bail!(tr("erros.bancoSqlVazio", &[]));
         }
-        let runtime = self.runtime;
-        let preparada = esperar(runtime, async { self.conexao.prep(declaracao).await.map_err(erro) })?;
+        let preparada =
+            esperar_prazo(self.runtime, self.prazo, async {
+                self.conexao.prep(declaracao).await.map_err(erro)
+            })?;
         // O banco mesmo classifica: uma declaração que devolve colunas é
         // consulta; as outras, escrita. Nenhuma lista de palavras no meio.
         let colunas = preparada
@@ -467,7 +472,7 @@ impl Motor for Mysql {
             .map(|coluna| coluna.name_str().into_owned())
             .collect::<Vec<_>>();
         if colunas.is_empty() {
-            let afetadas = esperar(runtime, async {
+            let afetadas = esperar_prazo(self.runtime, self.prazo, async {
                 let resultado = self
                     .conexao
                     .exec_iter(&preparada, mysql_async::Params::Empty)
@@ -483,7 +488,7 @@ impl Motor for Mysql {
         // — alargar colunas é escolha de quem redigiu o SQL, não do leitor.
         let teto = teto_de_leitura(limite);
         let sql = format!("SELECT * FROM ({declaracao}) AS `__aether_consulta__` LIMIT {teto}");
-        let saida = esperar(runtime, async {
+        let saida = esperar_prazo(self.runtime, self.prazo, async {
             let mut resultado = self.conexao.query_iter(sql.as_str()).await.map_err(erro)?;
             let mut linhas = Vec::new();
             while linhas.len() < teto {
@@ -518,10 +523,9 @@ fn erro_abrir(e: mysql_async::Error) -> anyhow::Error {
 /// «não». O `mysql_async` deste aplicativo foi compilado com
 /// `features = ["minimal"]`, que não traz TLS nenhum: não há opção a habilitar,
 /// e abrir assim mesmo seria o dono marcar o canal conferido, ver a ligação
-/// pegar, e continuar mandando senha e consulta em texto puro. O postgres tem
-/// o mesmo driver sem adaptador, mas obedece à marca pedindo `SslMode::Require`
-/// e deixando a handshake falhar; aqui não há nem isso, então a recusa vem
-/// antes de tocar a rede.
+/// pegar, e continuar mandando senha e consulta em texto puro. O postgres tem o
+/// canal em Rust puro (`motor/tls.rs`); aqui ele ainda falta, e por isso a
+/// marca é recusada antes de tocar a rede, com o motivo na mão do dono.
 fn conferir_canal(conexao: &Conexao) -> Result<()> {
     if conexao.tls_verificado {
         bail!(tr(
@@ -540,7 +544,6 @@ fn erro(e: mysql_async::Error) -> anyhow::Error {
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Tipo};
-    use crate::bancos::motor::PRAZO_DE_LEITURA;
 
     /// O agendador é um só no processo, e nenhum motor pode montar o seu: a
     /// régua é o texto dos próprios arquivos, porque um runtime por chamada é
@@ -652,38 +655,17 @@ mod tests {
         );
     }
 
-    /// O prazo espera de verdade: o que passa dele volta como o erro do prazo, e
-    /// não como resultado. A futura dorme mais que o prazo pedido — o único erro
-    /// possível aqui é o relógio do motor, porque a tarefa devolve `Ok`.
+    /// Não há prazo: uma ida que demora mais do que os antigos quinze segundos
+    /// volta com o resultado, e não com o erro do relógio. Era o prazo que
+    /// cortava a consulta legítima de um banco público.
     #[test]
-    fn uma_ida_que_passa_do_prazo_nao_vira_espera_infinita() {
+    fn uma_ida_longa_volta_com_o_resultado() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
-        let resultado = esperar_prazo(
-            runtime,
-            Duration::from_millis(20),
-            async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                Ok::<(), anyhow::Error>(())
-            },
-        );
-        let erro = match resultado {
-            Err(erro) => erro,
-            Ok(()) => panic!(
-                "defeito 4: a ida voltou depois de passar do prazo — ninguém esperou nada"
-            ),
-        };
-        assert!(
-            erro.to_string().contains('1'),
-            "a frase do prazo tem de dizer segundos: {erro}"
-        );
-    }
-
-    /// A espera que os motores de rede partilham é um segundo acima do prazo do
-    /// servidor, quando ele existe: o erro que chega primeiro tem de ser o do
-    /// banco, que sabe dizer o que expirou.
-    #[test]
-    fn a_espera_do_cliente_fica_acima_do_prazo() {
-        assert!(prazo_de_espera() > PRAZO_DE_LEITURA);
+        let resultado = esperar(runtime, async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            Ok::<u32, anyhow::Error>(7)
+        });
+        assert_eq!(resultado.expect("sem prazo, a ida termina"), 7);
     }
 
     /// O cadastro promete: «cada motor que sabe falar TLS obedece; o que não
@@ -712,6 +694,8 @@ mod tests {
     /// recusa não é um pedágio cobrado de quem não pediu canal conferido.
     #[test]
     fn sem_a_marca_o_mysql_fala_como_sempre() {
-        conferir_canal(&conexao_de_teste(Tipo::Mysql)).expect("sem a marca, nada é negado");
+        let mut lisa = conexao_de_teste(Tipo::Mysql);
+        lisa.tls_verificado = false;
+        conferir_canal(&lisa).expect("sem a marca, nada é negado");
     }
 }

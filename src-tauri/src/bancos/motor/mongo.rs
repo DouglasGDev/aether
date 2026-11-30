@@ -21,8 +21,8 @@ use serde_json::{Map, Value};
 use std::time::Duration;
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, PRAZO_DE_LEITURA, ResultadoSql,
-    aparar_no_teto, erro_de_prazo, ordem_de, prazo_de_espera, teto_de_leitura,
+    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql,
+    aparar_no_teto, erro_de_prazo, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
@@ -34,6 +34,8 @@ pub struct Mongo {
     runtime: &'static tokio::runtime::Runtime,
     cliente: Client,
     banco: String,
+    /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
+    prazo: Option<std::time::Duration>,
 }
 
 /// Nome de campo que o Mongo aceita como identificador: não vazio e sem `$`
@@ -303,26 +305,24 @@ fn tls_da(conexao: &Conexao) -> Option<Tls> {
     conexao.tls_verificado.then(|| Tls::Enabled(TlsOptions::default()))
 }
 
-/// A espera de quem tem prazo no servidor mas não tem na conexão inteira: o
-/// `maxTimeMS` mata a consulta no Mongo, e o prazo do cliente é o que cobre o
-/// resto — um servidor que para de responder ao cursor deixaria a conversa
-/// pendurada para sempre sem ele.
+/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
+/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
+/// constrói fora de um agendador.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
-    prazo: Duration,
+    prazo: Option<std::time::Duration>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
     runtime.block_on(async move {
-        tokio::time::timeout(prazo, futuro).await.map_err(|_| erro_de_prazo())?
+        match prazo {
+            Some(prazo) => tokio::time::timeout(prazo, futuro)
+                .await
+                .map_err(|_| erro_de_prazo(prazo))?,
+            None => futuro.await,
+        }
     })
 }
 
-fn esperar<T>(
-    runtime: &'static tokio::runtime::Runtime,
-    futuro: impl std::future::Future<Output = Result<T>>,
-) -> Result<T> {
-    esperar_prazo(runtime, prazo_de_espera(), futuro)
-}
 
 impl Mongo {
     pub fn abrir(conexao: &Conexao) -> Result<Self> {
@@ -348,12 +348,19 @@ impl Mongo {
             );
         }
         // O cliente do Mongo não conecta aqui: conecta na primeira operação, e é
-        // lá que um host errado vira erro de verdade.
-        let cliente = Client::with_options(opcoes).map_err(erro)?;
+        // lá que um host errado vira erro de verdade. Mas a construção já monta
+        // a tarefa do driver, e ela exige um agendador: montada fora de um,
+        // a construção pania — e quem chama isto pode ser o teste, não só
+        // `abrir_para`. Por isso o agendador é o contexto daqui.
+        let runtime = super::agendador()?;
+        let cliente = runtime
+            .block_on(async { Client::with_options(opcoes) })
+            .map_err(erro)?;
         Ok(Self {
-            runtime: super::agendador()?,
+            runtime,
             cliente,
             banco: conexao.banco.trim().to_string(),
+            prazo: super::prazo_de(conexao),
         })
     }
 
@@ -364,7 +371,7 @@ impl Mongo {
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
         let pedida = fonte.trim().to_string();
-        let nomes = esperar(self.runtime, {
+        let nomes = esperar_prazo(self.runtime, self.prazo, {
             let procurada = pedida.clone();
             async move {
                 cliente
@@ -388,7 +395,6 @@ impl Mongo {
             .collection::<DocBson>(colecao)
             .find(DocBson::new())
             .limit(AMOSTRA as i64)
-            .max_time(PRAZO_DE_LEITURA)
             .await
             .map_err(erro)?;
         let mut cursor = cursor;
@@ -409,7 +415,7 @@ impl Motor for Mongo {
     fn fontes(&mut self) -> Result<Vec<String>> {
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        esperar(self.runtime, async move {
+        esperar_prazo(self.runtime, self.prazo, async move {
             let mut nomes = cliente
                 .database(&banco)
                 .list_collection_names()
@@ -425,7 +431,7 @@ impl Motor for Mongo {
 
     fn colunas(&mut self, fonte: &str) -> Result<Vec<(String, String)>> {
         let colecao = self.colecao_conferida(fonte)?;
-        let amostra = esperar(self.runtime, self.amostrar(&colecao))?;
+        let amostra = esperar_prazo(self.runtime, self.prazo, self.amostrar(&colecao))?;
         Ok(amostra)
     }
 
@@ -444,7 +450,7 @@ impl Motor for Mongo {
         // apenas pista para preservar a caixa dos nomes que viu; não fecha o
         // conjunto de campos que a coleção pode ter.
         let amostra = if colunas_pedidas.is_empty() || ordem.is_some() {
-            Some(esperar(self.runtime, self.amostrar(&colecao))?)
+            Some(esperar_prazo(self.runtime, self.prazo, self.amostrar(&colecao))?)
         } else {
             None
         };
@@ -472,8 +478,7 @@ impl Motor for Mongo {
         // o que não tem no documento volta nulo na linha.
         let mut achado = alvo
             .find(consulta)
-            .limit(teto_de_leitura(limite) as i64)
-            .max_time(PRAZO_DE_LEITURA);
+            .limit(teto_de_leitura(limite) as i64);
         if let Some((texto, desc)) = ordem {
             let (coluna, desc) = ordem_de(texto, desc, None)?;
             let conhecidas = amostra
@@ -488,11 +493,10 @@ impl Motor for Mongo {
             }
             achado = achado.projection(projecao);
         }
-        // A busca e o despejo do cursor cabem numa espera só: `maxTimeMS` mata a
-        // consulta no servidor, mas é o cursor que fica pendurado entre uma
-        // página e outra, e é a leitura inteira que tem um prazo.
+        // A busca e o despejo do cursor cabem numa espera só, sem relógio: o
+        // cursor é despejado até o fim, e quem desiste é o Parar do turno.
         let colunas_da_linha = pedidas.clone();
-        let saida = esperar(self.runtime, async move {
+        let saida = esperar_prazo(self.runtime, self.prazo, async move {
             let mut cursor = achado.await.map_err(erro)?;
             let mut linhas: Vec<Vec<Value>> = Vec::new();
             while linhas.len() < teto_de_leitura(limite) {
@@ -523,7 +527,7 @@ impl Motor for Mongo {
         let consulta = filtro_bson(filtro)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        esperar(self.runtime, async move {
+        esperar_prazo(self.runtime, self.prazo, async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -538,7 +542,7 @@ impl Motor for Mongo {
         let documento = documento_de(valores)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        esperar(self.runtime, async move {
+        esperar_prazo(self.runtime, self.prazo, async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -569,7 +573,7 @@ impl Motor for Mongo {
         let consulta = filtro_bson(filtro)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        let atualizadas = esperar(self.runtime, async move {
+        let atualizadas = esperar_prazo(self.runtime, self.prazo, async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -588,7 +592,7 @@ impl Motor for Mongo {
         let consulta = filtro_bson(filtro)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        let apagadas = esperar(self.runtime, async move {
+        let apagadas = esperar_prazo(self.runtime, self.prazo, async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -687,31 +691,20 @@ mod tests {
         }
     }
 
-    /// O prazo espera de verdade, e cobre a leitura inteira: no Mongo o
-    /// `maxTimeMS` mata a consulta no servidor, mas o cursor é despejado ida a
-    /// ida, e era cada uma delas que não tinha relógio nenhum. A tarefa dorme
-    /// mais que o prazo e devolve `Ok`, então o único erro possível é o relógio.
+    /// Sem prazo no cadastro, uma ida longa volta com o resultado; com prazo, o
+    /// relógio que corta é o do dono, e o erro diz o número dele.
     #[test]
-    fn uma_ida_que_passa_do_prazo_nao_vira_espera_infinita() {
+    fn sem_prazo_a_ida_longa_volta_e_com_prazo_o_relogio_e_o_do_dono() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
-        let resultado = esperar_prazo(
-            runtime,
-            Duration::from_millis(20),
-            async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                Ok::<(), anyhow::Error>(())
-            },
-        );
-        let erro = match resultado {
-            Err(erro) => erro,
-            Ok(()) => {
-                panic!("defeito 4: a ida voltou depois de passar do prazo — ninguém esperou nada")
-            }
+        let ida = || async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Ok::<u32, anyhow::Error>(7)
         };
-        assert!(
-            erro.to_string().contains('1'),
-            "a frase do prazo tem de dizer segundos: {erro}"
-        );
+        assert_eq!(esperar_prazo(runtime, None, ida()).expect("sem prazo, a ida termina"), 7);
+
+        let erro = esperar_prazo(runtime, Some(std::time::Duration::from_millis(20)), ida())
+            .expect_err("com prazo, o relógio do dono corta");
+        assert!(erro.to_string().contains('0'), "a frase do prazo diz o número: {erro}");
     }
 
     /// Uma chave `$` no valor é operador da gramática do Mongo, não dado:
@@ -755,10 +748,12 @@ mod tests {
     /// padrão do driver, que é conferir o certificado.
     #[test]
     fn a_flag_de_tls_escolhe_a_opcao_do_driver() {
-        let lisa = conexao_de_teste(Tipo::Mongo);
+        let mut lisa = conexao_de_teste(Tipo::Mongo);
+        lisa.tls_verificado = false;
         assert_eq!(tls_da(&lisa), None, "sem a marca fica o defeito do driver, como hoje");
 
         let mut outra_porta = conexao_de_teste(Tipo::Mongo);
+        outra_porta.tls_verificado = false;
         outra_porta.porta = Some(27018);
         outra_porta.host = "127.0.0.1".into();
         assert_eq!(tls_da(&outra_porta), None, "nem a porta, nem o host ligam o TLS");
@@ -776,11 +771,16 @@ mod tests {
     /// que não fala TLS tem de recusar a conexão; um que fala TLS com
     /// certificado auto-assinado tem de ser barrado pela cadeia. Ignorado
     /// porque não há mongod nesta máquina.
+    ///
+    /// A abertura do cliente do Mongo é preguiçosa: ela não toca a rede, então
+    /// o que se mede sem servidor é a opção que o cliente recebeu — o aperto de
+    /// mão só existe contra um mongod de verdade.
     #[ignore = "precisa de um servidor Mongo real com --tlsMode; sem ele não há aperto de mão para medir"]
     #[test]
     fn tls_conferido_so_falha_com_servidor_verdadeiro() {
         let mut conferida = conexao_de_teste(Tipo::Mongo);
         conferida.tls_verificado = true;
-        assert!(Mongo::abrir(&conferida).is_err());
+        assert!(Mongo::abrir(&conferida).is_ok(), "abrir é preguiçoso: nada de rede aqui");
+        assert_eq!(tls_da(&conferida), Some(Tls::Enabled(TlsOptions::default())));
     }
 }

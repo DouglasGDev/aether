@@ -16,22 +16,31 @@ use std::time::{Duration, Instant};
 
 use super::config::{Conexao, Operacao};
 
-/// O prazo de cada ida ao banco. Quinze segundos é o ponto em que uma leitura
-/// parada custa mais à conversa do que o resultado dela vale, e o erro com o
-/// número na mão diz ao dono o que refazer. Fixo de propósito: prazo é
-/// proteção, não preferência — um cadastro antigo não pode acabar sem nenhum.
-pub const PRAZO_DE_LEITURA: Duration = Duration::from_secs(15);
-
-pub fn prazo_em_ms() -> u64 {
-    PRAZO_DE_LEITURA.as_millis() as u64
+/// O prazo de cada ida ao banco. **Sem prazo**, a menos que o dono escreva um
+/// no cadastro: o prazo fixo de quinze segundos cortava a consulta legítima de
+/// um banco público (e a de um relatório de verdade) antes de ela responder, e
+/// a conversa ficava sem o resultado.
+///
+/// O que ainda protege a conversa, mesmo sem prazo: o teto de linhas
+/// (`teto_de_leitura`) e o Parar do turno, que cancela a tarefa. O que um prazo
+/// faz — desistir de um servidor mudo — é uma escolha do dono, conexão por
+/// conexão (`Conexao::prazo_segundos`), nunca um número fixo que ele não pediu.
+pub fn prazo_de(conexao: &Conexao) -> Option<Duration> {
+    conexao.prazo_segundos.map(|segundos| Duration::from_secs(segundos as u64))
 }
 
-/// A frase de quem esperou mais que o prazo. A chave já existe em todo idioma e
-/// carrega o número — prazo sem número não diz o que ajustar.
-pub fn erro_de_prazo() -> anyhow::Error {
+/// O prazo em milissegundos para quem o escreve no servidor. `None` quando não
+/// há prazo: nenhum parâmetro de prazo entra na ficha nem na declaração.
+pub fn prazo_em_ms(conexao: &Conexao) -> Option<u64> {
+    prazo_de(conexao).map(|prazo| prazo.as_millis() as u64)
+}
+
+/// A frase de quem esperou mais que o prazo que o dono pediu. A chave já existe
+/// em todo idioma e carrega o número — prazo sem número não diz o que ajustar.
+pub fn erro_de_prazo(prazo: Duration) -> anyhow::Error {
     anyhow!(crate::idiomas::tr(
         "erros.tempoEsgotado",
-        &[("segundos", &PRAZO_DE_LEITURA.as_secs().to_string())]
+        &[("segundos", &prazo.as_secs().to_string())]
     ))
 }
 
@@ -42,12 +51,11 @@ pub fn teto_de_leitura(limite: usize) -> usize {
     limite.saturating_add(1)
 }
 
-/// Quanto o cliente espera antes de desistir por conta própria. Um segundo acima
-/// do prazo do servidor: quando os dois estão ligados, o erro que chega primeiro
-/// é o do banco, que sabe dizer o que expirou; o teto do cliente é o que sobra
-/// para o servidor que nem responde ao cancelamento.
-pub fn prazo_de_espera() -> Duration {
-    PRAZO_DE_LEITURA + Duration::from_secs(1)
+/// Quanto o cliente espera antes de desistir por conta própria: o prazo do
+/// dono, um segundo acima quando ele existe (para o erro que chega primeiro ser
+/// o do banco, que sabe dizer o que expirou). Sem prazo no cadastro, nada.
+pub fn prazo_de_espera(prazo: Option<Duration>) -> Option<Duration> {
+    prazo.map(|prazo| prazo + Duration::from_secs(1))
 }
 
 /// Drena um cursor assíncrono até o teto de leitura, aparando a linha de barriga.
@@ -357,7 +365,14 @@ pub trait Motor: Send {
 /// A operação só tem efeito onde o motor pode escolhê-la: no SQLite a alça de
 /// leitura fecha a escrita no arquivo. Nos de rede a política já foi conferida
 /// antes de abrir, e o que vale para todos é o prazo.
+/// O único ponto onde um motor é construído. Cada motor cuida do próprio
+/// agendador — o do Mongo monta uma tarefa já na construção, os outros só na
+/// primeira ida —, então abrir não precisa de contexto assíncrono aqui.
 pub fn abrir_para(conexao: &Conexao, operacao: Operacao) -> Result<Box<dyn Motor>> {
+    abrir_no_agendador(conexao, operacao)
+}
+
+fn abrir_no_agendador(conexao: &Conexao, operacao: Operacao) -> Result<Box<dyn Motor>> {
     match conexao.tipo {
         super::config::Tipo::Sqlite => Ok(Box::new(sqlite::Sqlite::abrir(conexao, operacao)?)),
         super::config::Tipo::Postgres => Ok(Box::new(postgres::Postgres::abrir(conexao)?)),
@@ -381,6 +396,8 @@ pub mod mysql;
 pub mod oracle;
 pub mod postgres;
 pub mod sqlite;
+/// O aperto de mão TLS em Rust puro, para o motor que o driver não traz.
+pub mod tls;
 
 #[cfg(test)]
 mod tests {
@@ -537,13 +554,27 @@ mod tests {
         assert_eq!(aparar_no_teto(Vec::<u8>::new(), 5), (Vec::new(), false));
     }
 
-    /// O prazo chega ao usuário: a mensagem carrega o número, não só a palavra.
+    /// O prazo é do dono, conexão por conexão: sem número no cadastro, nenhum
+    /// prazo entra na ficha nem na declaração; com número, ele vale, e a espera
+    /// do cliente fica um segundo acima para o erro que chega primeiro ser o do
+    /// banco.
     #[test]
-    fn o_prazo_aparece_na_mensagem_que_o_modelo_le() {
-        assert_eq!(PRAZO_DE_LEITURA, Duration::from_secs(15));
-        assert_eq!(prazo_em_ms(), 15_000, "o texto que vai ao servidor é em ms");
-        let texto = erro_de_prazo().to_string();
-        assert!(texto.contains("15"), "o erro do prazo tem de dizer o prazo: {texto}");
+    fn o_prazo_e_o_do_cadastro_e_nunca_um_numero_fixo() {
+        let sem_prazo = crate::bancos::config::conexao_de_teste(crate::bancos::config::Tipo::Postgres);
+        assert_eq!(prazo_de(&sem_prazo), None);
+        assert_eq!(prazo_em_ms(&sem_prazo), None, "sem prazo, nada vai ao servidor");
+        assert_eq!(prazo_de_espera(None), None);
+
+        let mut com_prazo =
+            crate::bancos::config::conexao_de_teste(crate::bancos::config::Tipo::Postgres);
+        com_prazo.prazo_segundos = Some(30);
+        assert_eq!(prazo_de(&com_prazo), Some(Duration::from_secs(30)));
+        assert_eq!(prazo_em_ms(&com_prazo), Some(30_000), "o texto que vai ao servidor é em ms");
+        assert_eq!(
+            prazo_de_espera(prazo_de(&com_prazo)),
+            Some(Duration::from_secs(31)),
+            "o cliente espera um segundo mais que o servidor"
+        );
     }
 
     /// A peça que era montada a cada chamada nasce uma vez só por processo, e é

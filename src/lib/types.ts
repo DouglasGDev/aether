@@ -722,6 +722,8 @@ export interface ConexaoBanco {
   arquivo: string;
   temSenha: boolean;
   limiteLinhas: number;
+  /** O prazo que o dono pediu para esta conexão, em segundos; `null` é sem prazo. */
+  prazoSegundos: number | null;
   sqlLivre: boolean;
   tlsVerificado: boolean;
   fontes: Record<string, FontePolitica>;
@@ -739,6 +741,7 @@ export interface ConexaoRegistro {
   banco: string;
   arquivo: string;
   limiteLinhas: number;
+  prazoSegundos: number | null;
   sqlLivre: boolean;
   tlsVerificado: boolean;
   fontes: Record<string, FontePolitica>;

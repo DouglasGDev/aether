@@ -57,6 +57,13 @@ sha2 = "0.10"
 # nenhum cliente nativo no meio, na mesma regra dos motores de inferência.
 rusqlite = { version = "0.37", features = ["bundled"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+# O canal TLS do postgres, em Rust puro: o driver não traz adaptador, e sem ele
+# `SslMode::Require` falhava sempre e `Prefer` caía em texto puro calado. As
+# raízes saem do repositório de certificados do Windows, que é o que o dono já
+# confia; nada de cliente TLS nativo no meio.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-native-certs = "0.8"
 mysql_async = { version = "0.35", default-features = false, features = ["minimal", "derive"] }
 tiberius = "0.12"
 mongodb = "3.2"

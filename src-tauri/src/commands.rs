@@ -491,6 +491,9 @@ pub struct ConexaoView {
     pub arquivo: String,
     pub tem_senha: bool,
     pub limite_linhas: u32,
+    /// O prazo que o dono pediu, em segundos. `null` é sem prazo, e a tela
+    /// mostra isso: o padrão não é um número escondido.
+    pub prazo_segundos: Option<u32>,
     pub sql_livre: bool,
     /// Se o canal desta conexão é conferido. A tela mostra o estado porque o
     /// motor obedece a ele — sem este campo o interruptor não existiria.
@@ -513,6 +516,7 @@ fn vista_conexoes(config: &crate::bancos::config::Config) -> Vec<ConexaoView> {
             arquivo: c.arquivo.clone(),
             tem_senha: c.senha_cifrada.as_ref().is_some_and(|s| !s.is_empty()),
             limite_linhas: c.limite_linhas,
+            prazo_segundos: c.prazo_segundos,
             sql_livre: c.sql_livre,
             tls_verificado: c.tls_verificado,
             fontes: c.fontes.clone(),

@@ -1229,10 +1229,15 @@ mod testes {
         let nucleos = nucleos_fisicos()
             .expect("a API de núcleos não respondeu nesta máquina Windows");
         assert!(nucleos >= 1 && nucleos <= logicos, "{nucleos} fora de 1..={logicos}");
-        assert_eq!(
-            logicos % nucleos,
-            0,
-            "{logicos} fios não se dividem em {nucleos} núcleos"
+        // A conta é do caminho, e não do divisível: numa máquina com núcleos
+        // desligados pela BIOS, ou com um processador híbrido (P+E), a CPU pode
+        // dizer 12 fios e a topologia 8 núcleos — 12 % 8 = 4, e o caminho está
+        // certo. Exigir divisão exata transformava a topologia da máquina do
+        // dono em falha de teste. O que se exige é o que o comentário acima já
+        // promete: responder, caber em `1..=logicos` e nunca passar dela.
+        assert!(
+            nucleos <= logicos,
+            "o caminho contou {nucleos} núcleos para {logicos} fios"
         );
         // E a escala publicada obedece a esta contagem: decodificação no núcleo,
         // prefill no fio lógico.

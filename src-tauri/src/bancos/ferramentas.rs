@@ -622,6 +622,7 @@ mod tests {
             senha_cifrada: None,
             senha_clara: None,
             limite_linhas: 200,
+            prazo_segundos: None,
             sql_livre: false,
             tls_verificado: false,
             fontes: BTreeMap::new(),

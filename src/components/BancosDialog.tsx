@@ -23,6 +23,39 @@ const PORTA_PADRAO: Record<Exclude<Tipo, "sqlite">, number> = {
 const OPERACOES = ["ler", "inserir", "atualizar", "apagar"] as const;
 const LEITURA: FontePolitica = { ler: true, inserir: false, atualizar: false, apagar: false };
 
+/// O endereço é um IP ou um nome — nada mais. Esquema, porta, caminho e
+/// credencial têm campo próprio (a porta, o banco, o usuário) e o esquema é
+/// sempre o do motor, então o que se digita aqui é reduzido ao que o motor
+/// abre. É a mesma régua do cadastro no Rust (`bancos::config::normalizar_host`),
+/// repetida aqui para o dono ver o resultado antes de salvar.
+function enderecoLimpo(bruto: string): string {
+  let resto = bruto.trim();
+  if (resto === "") return "";
+  const esquema = resto.match(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//);
+  if (esquema !== null) resto = resto.slice(esquema[0].length);
+  const barra = resto.search(/[/?#]/);
+  if (barra >= 0) resto = resto.slice(0, barra);
+  const arroba = resto.lastIndexOf("@");
+  if (arroba >= 0) resto = resto.slice(arroba + 1);
+  if (resto.startsWith("[")) {
+    const fecha = resto.indexOf("]");
+    if (fecha > 0) return resto.slice(1, fecha);
+  }
+  const ipv6 = resto.includes(":") && (resto.match(/:/g) ?? []).length > 1;
+  if (!ipv6) {
+    const doisPontos = resto.lastIndexOf(":");
+    if (doisPontos > 0 && /^\d+$/.test(resto.slice(doisPontos + 1))) {
+      resto = resto.slice(0, doisPontos);
+    }
+  }
+  return resto;
+}
+
+/// O que o motor sabe fazer do canal desta família. Hoje só o MySQL não tem
+/// aperto de mão nenhum no build — a marca nele é recusada com motivo, e a tela
+/// diz isso antes de o dono salvar.
+const SEM_TLS: ReadonlySet<Tipo> = new Set<Tipo>(["mysql"]);
+
 const ROTULO_TIPO: Record<Tipo, string> = {
   sqlite: "bancos.tipoSqlite",
   postgres: "bancos.tipoPostgres",
@@ -43,6 +76,7 @@ interface Ficha {
   arquivo: string;
   senha: string;
   limiteLinhas: string;
+  prazoSegundos: string;
   sqlLivre: boolean;
   tlsVerificado: boolean;
   temSenha: boolean;
@@ -60,8 +94,11 @@ const FICHA_NOVA: Ficha = {
   arquivo: "",
   senha: "",
   limiteLinhas: "200",
+  // Vazio é o padrão: sem prazo, a consulta vai até o fim.
+  prazoSegundos: "",
   sqlLivre: false,
-  tlsVerificado: false,
+  // O canal cifrado nasce ligado: é o padrão do motor, não um extra.
+  tlsVerificado: true,
   temSenha: false,
   fontes: {},
 };
@@ -110,6 +147,7 @@ export function BancosDialog({ onClose }: Props) {
       arquivo: conexao.arquivo,
       senha: "",
       limiteLinhas: String(conexao.limiteLinhas),
+      prazoSegundos: conexao.prazoSegundos === null ? "" : String(conexao.prazoSegundos),
       sqlLivre: conexao.sqlLivre,
       tlsVerificado: conexao.tlsVerificado,
       temSenha: conexao.temSenha,
@@ -121,12 +159,16 @@ export function BancosDialog({ onClose }: Props) {
     id: f.id,
     nome: f.nome.trim(),
     tipo: f.tipo,
-    host: f.host.trim(),
+    host: enderecoLimpo(f.host),
     porta: f.porta.trim() === "" ? null : Number(f.porta),
     usuario: f.usuario.trim(),
     banco: f.banco.trim(),
     arquivo: f.arquivo.trim(),
     limiteLinhas: Math.max(1, Math.floor(Number(f.limiteLinhas) || 200)),
+    prazoSegundos:
+      f.prazoSegundos.trim() === ""
+        ? null
+        : Math.min(86_400, Math.max(1, Math.floor(Number(f.prazoSegundos) || 0))),
     sqlLivre: f.sqlLivre,
     tlsVerificado: f.tlsVerificado,
     fontes: f.fontes,
@@ -230,11 +272,18 @@ export function BancosDialog({ onClose }: Props) {
                   <span className="server-chip">
                     {t("bancos.fontesN", { n: Object.keys(conexao.fontes).length })}
                   </span>
+                  <span className="server-chip">
+                    {conexao.prazoSegundos === null
+                      ? t("bancos.chipSemPrazo")
+                      : t("bancos.chipPrazo", { s: conexao.prazoSegundos })}
+                  </span>
                   {conexao.sqlLivre && (
                     <span className="server-chip aviso">{t("bancos.campoSqlLivre")}</span>
                   )}
-                  {conexao.tlsVerificado && (
-                    <span className="server-chip">{t("bancos.campoTls")}</span>
+                  {conexao.tlsVerificado ? (
+                    <span className="server-chip">{t("bancos.chipTls")}</span>
+                  ) : (
+                    <span className="server-chip aviso">{t("bancos.chipSemTls")}</span>
                   )}
                 </div>
                 <div className="server-acoes">
@@ -291,10 +340,12 @@ export function BancosDialog({ onClose }: Props) {
                         ...ficha,
                         tipo: event.target.value as Tipo,
                         porta: "",
-                        // SQLite é um arquivo: não há canal a conferir. Mudar o
-                        // tipo sem apagar a marca deixaria a ligação salvar um
-                        // estado que a tela não mostra mais.
-                        tlsVerificado: false,
+                        // SQLite é um arquivo: não há canal a conferir, e a
+                        // marca não aparece nele. Nos outros a escolha do dono
+                        // fica como está — trocar a família não é motivo para
+                        // rebaixar o canal para texto puro.
+                        tlsVerificado:
+                          event.target.value === "sqlite" ? false : ficha.tlsVerificado,
                       })
                     }
                   >
@@ -324,10 +375,17 @@ export function BancosDialog({ onClose }: Props) {
                       {t("bancos.campoHost")}
                       <input
                         value={ficha.host}
+                        placeholder={t("bancos.dicaHost")}
                         onChange={(event) => setFicha({ ...ficha, host: event.target.value })}
                         autoComplete="off"
                         spellCheck={false}
+                        autoCapitalize="none"
                       />
+                      {enderecoLimpo(ficha.host) !== ficha.host.trim() && (
+                        <span className="field-hint">
+                          {t("bancos.hostReduzido", { host: enderecoLimpo(ficha.host) })}
+                        </span>
+                      )}
                     </label>
                     <label>
                       {t("bancos.campoPorta")}
@@ -384,6 +442,17 @@ export function BancosDialog({ onClose }: Props) {
                     inputMode="numeric"
                   />
                 </label>
+                <label>
+                  {t("bancos.campoPrazo")}
+                  <input
+                    value={ficha.prazoSegundos}
+                    placeholder={t("bancos.prazoSem")}
+                    onChange={(event) => setFicha({ ...ficha, prazoSegundos: event.target.value })}
+                    autoComplete="off"
+                    inputMode="numeric"
+                  />
+                  <span className="field-hint">{t("bancos.dicaPrazo")}</span>
+                </label>
                 <div className="field">
                   <span className="field-label">{t("bancos.campoSqlLivre")}</span>
                   <span className="toggle-row">
@@ -400,20 +469,26 @@ export function BancosDialog({ onClose }: Props) {
               </div>
 
               {ficha.tipo !== "sqlite" && (
-                <div className="field-row">
-                  <div className="field">
-                    <span className="field-label">{t("bancos.campoTls")}</span>
-                    <span className="toggle-row">
-                      <button
-                        type="button"
-                        className={ficha.tlsVerificado ? "toggle on" : "toggle"}
-                        aria-pressed={ficha.tlsVerificado}
-                        onClick={() => setFicha({ ...ficha, tlsVerificado: !ficha.tlsVerificado })}
-                      >
-                        <span className="toggle-knob" />
-                      </button>
+                <div className="field">
+                  <span className="field-label">{t("bancos.campoTls")}</span>
+                  <span className="toggle-row">
+                    <button
+                      type="button"
+                      className={ficha.tlsVerificado ? "toggle on" : "toggle"}
+                      aria-pressed={ficha.tlsVerificado}
+                      onClick={() => setFicha({ ...ficha, tlsVerificado: !ficha.tlsVerificado })}
+                    >
+                      <span className="toggle-knob" />
+                    </button>
+                    <span className="field-hint">
+                      {ficha.tlsVerificado
+                        ? t("bancos.dicaTlsLigado")
+                        : t("bancos.dicaTlsDesligado")}
                     </span>
-                  </div>
+                  </span>
+                  {ficha.tlsVerificado && SEM_TLS.has(ficha.tipo) && (
+                    <span className="field-hint aviso">{t("bancos.tlsIndisponivel")}</span>
+                  )}
                 </div>
               )}
 

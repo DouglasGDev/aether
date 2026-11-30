@@ -1186,9 +1186,17 @@ mod tests {
     async fn manager_conectado(modo: crate::permissions::AgentMode) -> (Arc<McpManager>, PathBuf) {
         let raiz = std::env::temp_dir().join(format!("aether-manager-{}", std::process::id()));
         std::fs::create_dir_all(&raiz).expect("pasta de teste");
-        let pastas = Arc::new(RwLock::new(Pastas {
-            raizes: vec![raiz.clone()],
-        }));
+        // A raiz vem do `conceder`, e não de um `vec![raiz]` à mão: o resolver
+        // canoniza o caminho antes de comparar, e no Windows o temp chega com o
+        // nome curto (`DOUGLA~1.GRO`) enquanto o canonizado tem o longo. A raiz
+        // crua nunca casava com o alvo canonizado, e toda escrita era recusada
+        // como "fora das pastas concedidas".
+        let mut concedidas = Pastas::default();
+        concedidas
+            .conceder(&raiz.to_string_lossy())
+            .expect("concedo a pasta de teste");
+        let raiz = concedidas.raizes[0].clone();
+        let pastas = Arc::new(RwLock::new(concedidas));
         let manager = Arc::new(McpManager::new(
             Registry::new(vec![local::conector()]).expect("conector embutido"),
             Arc::new(Mutex::new(PermissionGate::new(modo))),
@@ -1337,13 +1345,12 @@ mod tests {
         let pedido = proxima_aprovacao(&mut eventos).await;
         assert_eq!(pedido.turn_id, None);
         assert!(manager.approvals().resolve(&pedido.id, true));
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), tarefa)
-                .await
-                .expect("manual termina")
-                .is_ok()
-        );
-        assert!(alvo.exists());
+        let saida = tokio::time::timeout(Duration::from_secs(1), tarefa)
+            .await
+            .expect("manual termina")
+            .expect("a tarefa conclui");
+        assert!(saida.is_ok(), "saida={:?}", saida.err().map(|e| e.to_string()));
+        assert!(alvo.exists(), "alvo={:?}", alvo);
     }
 
     #[tokio::test]

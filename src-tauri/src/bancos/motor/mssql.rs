@@ -14,7 +14,6 @@
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
-use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel, ExecuteResult, Row};
@@ -24,6 +23,8 @@ type ClienteTds = Client<tokio_util::compat::Compat<TcpStream>>;
 pub struct Mssql {
     runtime: &'static tokio::runtime::Runtime,
     cliente: ClienteTds,
+    /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
+    prazo: Option<std::time::Duration>,
 }
 
 /// Como ler uma coluna do resultado. `Texto` cobre também o que o SELECT
@@ -257,17 +258,21 @@ fn ficha_de(conexao: &Conexao, senha: &str) -> Config {
     ficha
 }
 
-/// A espera de quem não tem prazo dentro do driver: o `tiberius` 0.12 não expõe
-/// tempo de consulta nenhum — não há `set_query_timeout` nem opção de soquete —
-/// então o prazo mora aqui. Sem ele, um SQL Server pendurado numa consulta longa
-/// segurava a conversa até o dono fechar o aplicativo.
+/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
+/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
+/// constrói fora de um agendador.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
-    prazo: Duration,
+    prazo: Option<std::time::Duration>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
     runtime.block_on(async move {
-        tokio::time::timeout(prazo, futuro).await.map_err(|_| erro_de_prazo())?
+        match prazo {
+            Some(prazo) => tokio::time::timeout(prazo, futuro)
+                .await
+                .map_err(|_| erro_de_prazo(prazo))?,
+            None => futuro.await,
+        }
     })
 }
 
@@ -275,7 +280,7 @@ fn esperar<T>(
     runtime: &'static tokio::runtime::Runtime,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    esperar_prazo(runtime, prazo_de_espera(), futuro)
+    esperar_prazo(runtime, None, futuro)
 }
 
 impl Mssql {
@@ -291,15 +296,14 @@ impl Mssql {
                 .map_err(|e| anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())])))?;
             Client::connect(ficha, tcp.compat_write()).await.map_err(erro_abrir)
         })?;
-        Ok(Self { runtime, cliente })
+        Ok(Self { runtime, cliente, prazo: super::prazo_de(conexao) })
     }
 
     /// Uma consulta com parâmetros, lendo o primeiro resultado inteiro. O que se
     /// materializa aqui é o que o próprio SQL pediu — `TOP (teto)` em toda
     /// leitura — e nunca o que o servidor resolveu mandar.
     fn linhas(&mut self, sql: &str, refs: &[&dyn tiberius::ToSql]) -> Result<Vec<Row>> {
-        let runtime = self.runtime;
-        esperar(runtime, async {
+        esperar_prazo(self.runtime, self.prazo, async {
             let stream = self.cliente.query(sql, refs).await.map_err(erro)?;
             stream.into_first_result().await.map_err(erro)
         })
@@ -308,8 +312,7 @@ impl Mssql {
     /// Uma escrita com parâmetros, com o total de linhas afetadas que o banco
     /// reportou.
     fn escrita(&mut self, sql: &str, refs: &[&dyn tiberius::ToSql]) -> Result<u64> {
-        let runtime = self.runtime;
-        esperar(runtime, async {
+        esperar_prazo(self.runtime, self.prazo, async {
             let resultado: ExecuteResult = self.cliente.execute(sql, refs).await.map_err(erro)?;
             Ok(resultado.total())
         })
@@ -383,7 +386,7 @@ impl Mssql {
 
 use super::{
     Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, erro_de_prazo, ordem_de, prazo_de_espera, teto_de_leitura,
+    erro_coluna_invalida, erro_de_prazo, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
@@ -633,7 +636,6 @@ fn erro(e: tiberius::error::Error) -> anyhow::Error {
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Tipo};
-    use crate::bancos::motor::PRAZO_DE_LEITURA;
 
     /// O nome da ordem continua sendo conferido no schema real; texto de SQL
     /// não vira coluna, e o erro ajuda o modelo a corrigir a chamada.
@@ -692,35 +694,17 @@ mod tests {
         );
     }
 
-    /// O prazo espera de verdade: o que passa dele volta como erro do prazo, e
-    /// não como resultado. A tarefa dorme mais que o prazo e devolve `Ok`, então
-    /// o único erro possível aqui é o relógio do motor.
+    /// Não há prazo: uma ida que demora mais do que os antigos quinze segundos
+    /// volta com o resultado, e não com o erro do relógio. Era o prazo que
+    /// cortava a consulta legítima de um banco público.
     #[test]
-    fn uma_ida_que_passa_do_prazo_nao_vira_espera_infinita() {
+    fn uma_ida_longa_volta_com_o_resultado() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
-        let resultado = esperar_prazo(
-            runtime,
-            Duration::from_millis(20),
-            async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                Ok::<(), anyhow::Error>(())
-            },
-        );
-        let erro = match resultado {
-            Err(erro) => erro,
-            Ok(()) => panic!("defeito 4: a ida voltou depois de passar do prazo — ninguém esperou nada"),
-        };
-        assert!(
-            erro.to_string().contains('1'),
-            "a frase do prazo tem de dizer segundos: {erro}"
-        );
-    }
-
-    /// A espera do cliente fica um segundo acima do prazo: quando os dois
-    /// existem, o erro que chega primeiro tem de ser o do banco.
-    #[test]
-    fn a_espera_do_cliente_fica_acima_do_prazo() {
-        assert!(prazo_de_espera() > PRAZO_DE_LEITURA);
+        let resultado = esperar(runtime, async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            Ok::<u32, anyhow::Error>(7)
+        });
+        assert_eq!(resultado.expect("sem prazo, a ida termina"), 7);
     }
 
     /// A confiança sai da flag, e de nada mais. Numeral de porta e host são
@@ -729,6 +713,7 @@ mod tests {
     #[test]
     fn a_confianca_tds_sai_da_flag_e_nao_de_um_numero() {
         let mut sem_marca = conexao_de_teste(Tipo::Mssql);
+        sem_marca.tls_verificado = false;
         assert_eq!(
             confianca_da(&sem_marca),
             Confianca::ConfiarEmQualquerCertificado,
@@ -754,7 +739,8 @@ mod tests {
     /// de TLS (são `pub(crate)`), então o que se mede sem servidor é isto.
     #[test]
     fn a_flag_nao_troca_o_endereco_da_ficha() {
-        let lisa = conexao_de_teste(Tipo::Mssql);
+        let mut lisa = conexao_de_teste(Tipo::Mssql);
+        lisa.tls_verificado = false;
         let mut conferida = conexao_de_teste(Tipo::Mssql);
         conferida.tls_verificado = true;
         assert_eq!(
@@ -763,6 +749,7 @@ mod tests {
             "a mesma conexão, com ou sem a flag, aponta para o mesmo lugar"
         );
         let mut outra_porta = conexao_de_teste(Tipo::Mssql);
+        outra_porta.tls_verificado = false;
         outra_porta.porta = Some(21433);
         assert_eq!(ficha_de(&outra_porta, "").get_addr(), "10.0.0.8:21433");
     }
@@ -782,7 +769,11 @@ mod tests {
             "com a marca, o certificado que a máquina não reconhece tem de barrar a ligação"
         );
 
-        let lisa = conexao_de_teste(Tipo::Mssql);
-        assert!(Mssql::abrir(&lisa).is_ok(), "sem a marca, a ligação continua como sempre");
+        // Sem a marca a postura é a de sempre, mas um SQL Server de verdade
+        // numa rede de verdade ainda seria preciso para provar a ligação de pé
+        // — o que se mede aqui é que a marca não é o que barra.
+        let mut lisa = conexao_de_teste(Tipo::Mssql);
+        lisa.tls_verificado = false;
+        assert_eq!(confianca_da(&lisa), Confianca::ConfiarEmQualquerCertificado);
     }
 }

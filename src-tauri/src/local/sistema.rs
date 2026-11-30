@@ -169,9 +169,17 @@ mod tests {
         let mut pastas = Pastas::default();
         let base = std::env::temp_dir().join(format!("aether-sistema-{}", std::process::id()));
         std::fs::create_dir_all(&base).expect("criei");
-        pastas.conceder(&base.display().to_string()).expect("concedi");
+        let canonica = pastas
+            .conceder(&base.display().to_string())
+            .expect("concedi");
+        // O volume é a raiz canonizada (o nome longo do temp, no Windows), e é
+        // ela que tem de estar debaixo da base — comparar com a base crua, que
+        // chega com o nome curto `DOUGLA~1.GRO`, dava falso negativo.
         let escolhido = volume(&pastas);
-        assert!(escolhido.starts_with(&base) || base.starts_with(&escolhido));
+        assert!(
+            escolhido.starts_with(&base) || canonica.starts_with(&escolhido),
+            "escolhido={escolhido:?} canonica={canonica:?} base={base:?}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

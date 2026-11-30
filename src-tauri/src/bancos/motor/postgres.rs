@@ -9,20 +9,23 @@
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
-use tokio_postgres::NoTls;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::types::Type;
 
 use super::{
     Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, erro_de_prazo, ordem_de, prazo_de_espera, prazo_em_ms, teto_de_leitura,
+    erro_coluna_invalida, erro_de_prazo, ordem_de, prazo_em_ms,
+    teto_de_leitura,
 };
+use super::tls::TlsDoSistema;
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
 
 pub struct Postgres {
     runtime: &'static tokio::runtime::Runtime,
     cliente: tokio_postgres::Client,
+    /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
+    prazo: Option<std::time::Duration>,
 }
 
 /// Como ler uma coluna do resultado. `TextoConvertido` é coluna que chega com
@@ -151,21 +154,15 @@ fn valor_para_texto(valor: &Value) -> Result<String> {
 }
 
 /// A ficha do tokio-postgres, inteira, a partir do cadastro. É aqui, e só
-/// aqui, que a flag `tls_verificado` é lida neste motor.
+/// aqui, que a marca de TLS é lida neste motor.
 ///
-/// Sem a marca, o modo fica `Prefer` — o de fábrica — e como este build só
-/// tem `NoTls`, `Prefer` derruba para texto puro sem avisar: exatamente o
-/// comportamento de sempre, preservado de propósito, porque um servidor local
-/// com certificado auto-assinado pararia de conectar.
-///
-/// Com a marca, o modo vira `Require`, o mais forte que este driver conhece.
-/// `Require` não aceita cair para texto puro: se o servidor não sobe para TLS,
-/// ou sobe e o `NoTls` deste build não sabe fazer o aperto de mão, a ligação
-/// falha com erro. Ou seja, a flag nunca é ignorada em silêncio — ela falha
-/// fechado. Para o canal ser cifrado *e* o certificado conferido de verdade
-/// falta um adaptador TLS no `Cargo.toml` (`tokio-postgres-rustls` ou
-/// `postgres-native-tls`); sem ele não há `MakeTlsConnect` neste crate, e
-/// inventar um estaria mentindo sobre o que a rede faz.
+/// Com a marca — o padrão do cadastro —, o modo é `Require`: o canal tem de ser
+/// cifrado e o certificado tem de passar pela cadeia do Windows, e se o servidor
+/// não subir para TLS a ligação é recusada em vez de deslizar para texto puro.
+/// Sem a marca, o modo é `Prefer`: o canal sobe ao TLS quando o servidor sabe
+/// (o padrão de todo servidor moderno) e segue em texto puro quando não sabe —
+/// é o caso do servidor local com certificado auto-assinado, que não quebra a
+/// ligação de quem desmarcou a conferência de propósito.
 fn ficha_de(conexao: &Conexao, senha: &str) -> tokio_postgres::Config {
     let mut ficha = tokio_postgres::Config::new();
     ficha.host(conexao.host.trim());
@@ -175,31 +172,38 @@ fn ficha_de(conexao: &Conexao, senha: &str) -> tokio_postgres::Config {
     if !senha.is_empty() {
         ficha.password(senha);
     }
-    if conexao.tls_verificado {
-        ficha.ssl_mode(SslMode::Require);
+    ficha.ssl_mode(if conexao.tls_verificado {
+        SslMode::Require
+    } else {
+        SslMode::Prefer
+    });
+    // O prazo é o do dono, e só existe se ele escreveu um: o `statement_timeout`
+    // vai na ficha de abertura, como parâmetro do servidor, para que o próprio
+    // Postgres desista — sem ida extra e sem depender do cliente. Sem número no
+    // cadastro, nenhum prazo entra, e a consulta vai até o fim.
+    if let Some(ms) = prazo_em_ms(conexao) {
+        ficha.options(format!("-c statement_timeout={ms}"));
     }
-    // O prazo vai na ficha de abertura, como parâmetro do servidor: uma
-    // declaração pendurada custa a conversa inteira, e `statement_timeout` é o
-    // que faz o próprio Postgres desistir — sem ida extra ao servidor e sem
-    // depender de o cliente saber cancelar.
-    ficha.options(format!("-c statement_timeout={}", prazo_em_ms()));
     ficha
 }
 
-/// A espera com relógio. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do
-/// prazo não se constrói fora de um agendador — não há reactor ali — e montá-lo
-/// antes do `block_on` fazia toda chamada paniar na primeira consulta, o que é
-/// um jeito novo de nunca ler nada.
+/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
+/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
+/// constrói fora de um agendador, e montá-lo antes fazia toda chamada paniar na
+/// primeira consulta.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
-    prazo: std::time::Duration,
+    prazo: Option<std::time::Duration>,
     futuro: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
 ) -> Result<T> {
     runtime.block_on(async move {
-        tokio::time::timeout(prazo, futuro)
-            .await
-            .map_err(|_| erro_de_prazo())?
-            .map_err(erro)
+        match prazo {
+            Some(prazo) => tokio::time::timeout(prazo, futuro)
+                .await
+                .map_err(|_| erro_de_prazo(prazo))?
+                .map_err(erro),
+            None => futuro.await.map_err(erro),
+        }
     })
 }
 
@@ -207,14 +211,34 @@ impl Postgres {
     pub fn abrir(conexao: &Conexao) -> Result<Self> {
         let senha = conexao.senha()?;
         let runtime = super::agendador()?;
+        let canal = TlsDoSistema { servidor: conexao.host.trim().to_string() };
         let (cliente, driver) = runtime
-            .block_on(async { ficha_de(conexao, senha.as_str()).connect(NoTls).await })
-            .map_err(erro_abrir)?;
+            .block_on(async { ficha_de(conexao, senha.as_str()).connect(canal).await })
+            .map_err(|e| {
+                // Com a marca ligada, um erro de aperto de mão não é o banco
+                // recusando a operação: é o canal que não fechou, e o dono
+                // precisa saber qual dos dois foi.
+                // O driver embrulha a causa do canal; o texto de cima («error
+                // performing TLS handshake») não diz o que consertar, então a
+                // cadeia inteira vai junto.
+                let mut detalhe = e.to_string();
+                let mut causa: Option<&(dyn std::error::Error + 'static)> =
+                    std::error::Error::source(&e);
+                while let Some(origem) = causa {
+                    detalhe.push_str(&format!(": {origem}"));
+                    causa = std::error::Error::source(origem);
+                }
+                if conexao.tls_verificado && detalhe.to_ascii_lowercase().contains("tls") {
+                    anyhow!(tr("erros.bancoTls", &[("detalhe", &detalhe)]))
+                } else {
+                    erro_abrir(e)
+                }
+            })?;
         // O driver da conexão é uma tarefa à parte: sem ela rodando, nenhuma
         // consulta é respondida. Vive no agendador do processo e morre quando a
         // conexão cai, no fim da chamada.
         let _driver = runtime.spawn(driver);
-        Ok(Self { runtime, cliente })
+        Ok(Self { runtime, cliente, prazo: super::prazo_de(conexao) })
     }
 
     /// A espera de quem já tem `statement_timeout` do lado do servidor: um
@@ -225,7 +249,7 @@ impl Postgres {
         &self,
         futuro: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
     ) -> Result<T> {
-        esperar_prazo(self.runtime, prazo_de_espera(), futuro)
+        esperar_prazo(self.runtime, self.prazo, futuro)
     }
 
     /// A única ida ao catálogo que uma leitura precisa: a tabela conferida e as
@@ -599,11 +623,12 @@ mod tests {
     /// uma cópia da decisão.
     #[test]
     fn a_flag_de_tls_escolhe_o_modo_ssl_da_ficha() {
-        let lisa = conexao_de_teste(Tipo::Postgres);
+        let mut lisa = conexao_de_teste(Tipo::Postgres);
+        lisa.tls_verificado = false;
         assert_eq!(
             ficha_de(&lisa, "").get_ssl_mode(),
             SslMode::Prefer,
-            "sem a marca fica o de fábrica, que com `NoTls` é texto puro como sempre"
+            "sem a marca, sobe ao TLS quando o servidor sabe e cai para texto puro quando não"
         );
 
         let mut conferida = conexao_de_teste(Tipo::Postgres);
@@ -611,7 +636,7 @@ mod tests {
         assert_eq!(
             ficha_de(&conferida, "").get_ssl_mode(),
             SslMode::Require,
-            "com a marca, o modo mais forte que este driver conhece: sem queda para texto puro"
+            "com a marca, o modo mais forte: sem queda para texto puro"
         );
     }
 
@@ -623,6 +648,7 @@ mod tests {
         outra_porta.host = "127.0.0.1".into();
         outra_porta.banco = "outro".into();
         assert_eq!(outra_porta.porta_efetiva(), 5433, "a porta dita continua valendo");
+        outra_porta.tls_verificado = false;
         assert_eq!(ficha_de(&outra_porta, "").get_ssl_mode(), SslMode::Prefer);
 
         outra_porta.tls_verificado = true;
@@ -648,15 +674,16 @@ mod tests {
         }
     }
 
-    /// O prazo não é uma promessa do cliente: ele vai escrito na ficha de
-    /// abertura, como parâmetro do servidor, e é legível de volta.
+    /// Não há prazo a escrever na ficha: o `statement_timeout` de quinze
+    /// segundos cortava a consulta legítima e devolvia ao dono um erro no lugar
+    /// do resultado. A ficha abre sem opção nenhuma de prazo.
     #[test]
-    fn a_ficha_leva_o_prazo_para_o_servidor() {
+    fn a_ficha_nao_leva_prazo_para_o_servidor() {
         let ficha = ficha_de(&conexao_de_teste(Tipo::Postgres), "");
         assert_eq!(
             ficha.get_options(),
-            Some("-c statement_timeout=15000"),
-            "defeito 4: a ficha abre sem prazo, e uma declaração pendurada segura a conversa"
+            None,
+            "sem prazo, nenhum `-c statement_timeout` entra na abertura"
         );
     }
 
@@ -707,36 +734,28 @@ mod tests {
         );
     }
 
-    /// O relógio da espera se constrói DENTRO do agendador: fora dele não há
-    /// reactor nenhum, e a primeira consulta paniava em vez de ler. A tarefa
-    /// dorme mais que o prazo e devolve `Ok`, então o único erro possível é o
-    /// prazo — e o pânico do reactor aparece como falha, não como susto.
+    /// O prazo é o do dono: sem número no cadastro, uma ida longa volta com o
+    /// resultado; com número, o relógio corta e a frase diz o número dele. O
+    /// `timeout` nasce dentro do `block_on`, então não há reactor a exigir.
     #[test]
-    fn a_espera_nao_panie_fora_do_agendador() {
+    fn a_espera_obedece_ao_prazo_do_cadastro() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
-        let resultado = esperar_prazo(
-            runtime,
-            std::time::Duration::from_millis(20),
-            async {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                Ok::<(), tokio_postgres::Error>(())
-            },
+        let ida = || async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Ok::<u32, tokio_postgres::Error>(7)
+        };
+        assert_eq!(
+            esperar_prazo(runtime, None, ida()).expect("sem prazo, a ida termina"),
+            7
         );
-        match resultado {
-            Err(erro) => assert!(
-                erro.to_string().contains('1'),
-                "a frase do prazo tem de dizer segundos: {erro}"
-            ),
-            Ok(()) => {
-                panic!("defeito 4: a ida voltou depois de passar do prazo — ninguém esperou nada")
-            }
-        }
+        let erro = esperar_prazo(runtime, Some(std::time::Duration::from_millis(20)), ida())
+            .expect_err("com prazo, o relógio do dono corta");
+        assert!(erro.to_string().contains('0'), "a frase do prazo diz o número: {erro}");
     }
 
     /// O que só um servidor de verdade responde: com a flag ligada contra um
-    /// Postgres que não fala TLS, a ligação tem de falhar; contra um que fala,
-    /// o `NoTls` deste build ainda assim tem de recusar — falhar fechado, nunca
-    /// cair para texto puro. Ignorado porque não há Postgres nesta máquina.
+    /// Postgres que não fala TLS, a ligação tem de falhar — nunca cair para
+    /// texto puro. Ignorado porque não há Postgres nesta máquina.
     #[ignore = "precisa de um Postgres real; sem servidor não há aperto de mão para medir, e um falso diria o contrário do que a rede faz"]
     #[test]
     fn com_a_flag_ligada_texto_puro_nunca_e_aceito() {
@@ -744,7 +763,7 @@ mod tests {
         conferida.tls_verificado = true;
         assert!(
             Postgres::abrir(&conferida).is_err(),
-            "sem adaptador TLS neste build, a marca tem de barrar a ligação em vez de falar em claro"
+            "a marca exige canal cifrado: sem TLS no servidor, a ligação é recusada"
         );
     }
 }

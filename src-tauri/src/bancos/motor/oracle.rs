@@ -14,7 +14,7 @@ use oracledb::{
 use serde_json::{Map, Value};
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, PRAZO_DE_LEITURA, ResultadoSql,
+    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql,
     aparar_no_teto, erro_coluna_invalida, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
@@ -227,7 +227,11 @@ impl Oracle {
         // impõe a cada chamada de rede. Sem ele, um servidor que para de
         // responder à consulta deixa a ferramenta pendurada até o dono fechar o
         // aplicativo — e o thin mode não tem variável de sessão que faça isso.
-        conexao.set_call_timeout(Some(PRAZO_DE_LEITURA)).map_err(erro)?;
+        // O prazo é o do dono, e só existe se ele escreveu um: sem número no
+        // cadastro, `None` é o padrão do driver e a consulta vai até o fim.
+        conexao
+            .set_call_timeout(super::prazo_de(ficha))
+            .map_err(erro)?;
         Ok(Self { conexao })
     }
 
@@ -720,16 +724,27 @@ mod tests {
     }
 
     /// O que só um servidor de verdade responde: o `call_timeout` aplicado na
-    /// conexão aberta é o prazo do motor. Fica ignorado porque esta máquina não
-    /// tem Oracle — medir isto aqui seria fingir.
-    #[ignore = "precisa de um Oracle real; sem ele não há conexão em que ler o prazo"]
+    /// conexão aberta é o prazo do motor. Fica **desligado**, e não apenas
+    /// ignorado: o `oracle` do build é o thin, que abre a ligação TCP antes de
+    /// entregar a conexão, e sem Oracle na rede ele morre no soquete — um teste
+    /// que só sabe falhar não mede nada. Quem tem Oracle na rede liga com
+    /// `--ignored` e vê o número do cadastro chegar ao driver.
+    #[ignore = "precisa de um Oracle real na rede; sem ele a ligação TCP morre antes de haver conexão em que ler o prazo"]
+    #[cfg(feature = "oracle-real")]
     #[test]
-    fn a_conexao_abre_com_o_prazo_do_motor() {
-        let conexao = Oracle::abrir(&conexao_de_teste(Tipo::Oracle)).expect("oracle de verdade");
+    fn o_prazo_da_conexao_e_o_do_cadastro() {
+        let mut ficha = conexao_de_teste(Tipo::Oracle);
+        ficha.usuario = "rosto".into();
+        // A senha do driver Oracle sai da cifra, e cifra sem DPAPI não há: o
+        // que o teste usa é uma cifra do próprio DPAPI desta máquina, feita
+        // aqui mesmo. O servidor é que não existe — e é por isso que o teste é
+        // ignorado.
+        ficha.senha_cifrada = Some(crate::bancos::sigilo::cifrar("segredo").expect("cifra"));
+        let conexao = Oracle::abrir(&ficha).expect("oracle de verdade");
         assert_eq!(
             conexao.conexao.call_timeout().expect("o driver responde o prazo"),
-            Some(PRAZO_DE_LEITURA),
-            "defeito 4: a conexão abre sem relógio nenhum"
+            None,
+            "sem número no cadastro, o driver não tem relógio a aplicar"
         );
     }
 
@@ -739,7 +754,8 @@ mod tests {
     /// resposta; o aperto de mão em cima dele é do `rustls` do driver.
     #[test]
     fn a_marca_troca_so_o_protocolo_da_string() {
-        let lisa = conexao_de_teste(Tipo::Oracle);
+        let mut lisa = conexao_de_teste(Tipo::Oracle);
+        lisa.tls_verificado = false;
         assert_eq!(
             string_de_conexao(&lisa),
             "10.0.0.8:1521/estoque",

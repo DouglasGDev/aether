@@ -1109,6 +1109,15 @@ button.model-roteador .icon {
 
 .toggle-row {
   display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* A explicação do canal ao lado do interruptor: o mesmo tom da dica de campo,
+   e o aviso em âmbar quando o motor não sabe falar TLS nenhum. */
+.field-hint.aviso {
+  color: var(--write);
 }
 
 .toggle {

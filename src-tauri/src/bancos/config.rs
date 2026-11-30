@@ -143,20 +143,31 @@ pub struct Conexao {
     /// incluídas. A consulta pede menos; nunca mais que isto.
     #[serde(default = "padrao_limite")]
     pub limite_linhas: u32,
+    /// Quanto o motor espera a resposta do banco, em segundos. `None` — o
+    /// padrão — é **sem prazo**: a consulta vai até o fim, e quem desiste é o
+    /// dono, no Parar da conversa. Um prazo fixo cortava a consulta legítima de
+    /// um banco grande ou público antes de ela responder; quando o dono quer um
+    /// teto, ele escreve o número aqui, e o motor obedece — nunca o contrário.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prazo_segundos: Option<u32>,
     /// SQL escrito à mão pelo modelo. Desligado por padrão: ligar aqui é
     /// autorizar qualquer declaração na conexão, inclusive de escrita.
     #[serde(default)]
     pub sql_livre: bool,
-    /// Canal conferido nesta conexão: TLS de verdade, com o certificado do
-    /// servidor aceito apenas pela cadeia que a máquina do dono reconhece.
-    /// Desligado por padrão, e o padrão é exatamente o comportamento de antes
-    /// da flag existir — postgres falava em texto puro (`NoTls`) e sqlserver
-    /// confiava em qualquer certificado (`trust_cert`). Não se mudou o padrão
-    /// às cegas: um certificado auto-assinado em rede local é o caso mais
-    /// comum, e quebrar a ligação sem aviso deixaria o dono sem banco. Ligar
-    /// aqui é pedir o contrário, e cada motor que sabe falar TLS obedece; o
-    /// que não sabe se recusa a fingir.
-    #[serde(default)]
+    /// Canal cifrado e conferido nesta conexão: TLS de verdade, com o
+    /// certificado do servidor aceito apenas pela cadeia que a máquina do dono
+    /// reconhece.
+    ///
+    /// Nasce LIGADO. Antes ela nascia desligada e era um interruptor na tela
+    /// com nome de coisa que quase nenhum motor entregava: o postgres falava em
+    /// texto puro (`NoTls`), o mysql recusava a ligação inteira com a marca
+    /// posta, e quem olhasse o cadastro de fora via "TLS verificado" num
+    /// formulário onde a única escolha honesta era não mexer. Agora é um
+    /// parâmetro da ligação, não uma promessa: desmarcado, o motor sobe ao TLS
+    /// quando o servidor sabe (o que é o padrão de todo servidor moderno) e
+    /// segue em texto puro quando não sabe; marcado, ele exige TLS e confere o
+    /// certificado, e recusa em vez de deslizar para texto puro.
+    #[serde(default = "tls_por_padrao")]
     pub tls_verificado: bool,
     /// Tabelas (ou coleções) expostas e a política de cada uma. O que não está
     /// aqui o conector não toca, nem para descrever.
@@ -166,6 +177,93 @@ pub struct Conexao {
 
 fn padrao_limite() -> u32 {
     200
+}
+
+/// O TLS nasce ligado: canal cifrado é o padrão, não a exceção.
+fn tls_por_padrao() -> bool {
+    true
+}
+
+/// O endereço do servidor reduzido ao que ele é: um IP ou um nome, sem esquema,
+/// sem porta, sem barra e sem credencial colada. O cadastro é um campo de
+/// endereço — a porta tem campo próprio, o esquema é sempre o do motor e o
+/// usuário também tem o seu —, então `https://meu-servidor:5432/db` e
+/// `meu-servidor` descrevem o mesmo banco, e é o segundo que se grava. Endereço
+/// com barra, esquema ou credencial não é endereço: é a URL de outro programa, e
+/// o motor falharia nela depois de guardar um nome que ninguém reconhece.
+pub fn normalizar_host(bruto: &str) -> Result<String> {
+    let bruto = bruto.trim();
+    if bruto.is_empty() {
+        return Ok(String::new());
+    }
+    let mut resto = bruto;
+
+    // Esquema: `tcp://`, `http://`, `mongodb+srv://`… não fazem parte do
+    // endereço, e o esquema nunca escolhe TLS nem porta aqui.
+    if let Some((esquema, depois)) = resto.split_once("://") {
+        let conhecido = !esquema.is_empty()
+            && esquema
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        if !conhecido {
+            bail!(crate::idiomas::tr("erros.bancoHostInvalido", &[("host", bruto)]));
+        }
+        resto = depois;
+    }
+    // Barra, `?` ou `#` depois do endereço são caminho e parâmetros de outro
+    // programa: o banco tem campo próprio e o motor não lê URL.
+    if resto.contains(['/', '?', '#']) {
+        bail!(crate::idiomas::tr("erros.bancoHostInvalido", &[("host", bruto)]));
+    }
+    // Credencial colada (`usuario:senha@servidor`) é do campo de usuário.
+    if let Some((_, depois)) = resto.rsplit_once('@') {
+        resto = depois;
+    }
+
+    let (ip, entre_colchetes) = if let Some(dentro) = resto.strip_prefix('[') {
+        match dentro.split_once(']') {
+            Some((dentro, cauda)) => (dentro, Some(cauda)),
+            None => bail!(crate::idiomas::tr("erros.bancoHostInvalido", &[("host", bruto)])),
+        }
+    } else {
+        (resto, None)
+    };
+
+    let host = match ip.parse::<std::net::IpAddr>() {
+        Ok(endereco) => endereco.to_string(),
+        Err(_) => {
+            // Não é IP: é nome, e nome tem uma forma só. A porta colada sai
+            // daqui porque ela tem campo próprio; um nome de domínio com dois
+            // pontos (`meu.servidor:5432`) vira o nome sem a porta.
+            let nome = match ip.rsplit_once(':') {
+                Some((antes, porta)) if !porta.is_empty() && porta.chars().all(|c| c.is_ascii_digit()) => antes,
+                _ => ip,
+            };
+            let valido = !nome.is_empty()
+                && nome.len() <= 253
+                && nome.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
+                })
+                && !nome.starts_with('.')
+                && !nome.ends_with('.')
+                && !nome.contains("..");
+            if !valido {
+                bail!(crate::idiomas::tr("erros.bancoHostInvalido", &[("host", bruto)]));
+            }
+            nome.to_ascii_lowercase()
+        }
+    };
+
+    // Depois do IP pode sobrar `:porta` fora dos colchetes, e é a mesma coisa:
+    // a porta não mora no endereço.
+    if let Some(cauda) = entre_colchetes {
+        match cauda.strip_prefix(':') {
+            None if cauda.is_empty() => {}
+            Some(porta) if porta.chars().all(|c| c.is_ascii_digit()) => {}
+            _ => bail!(crate::idiomas::tr("erros.bancoHostInvalido", &[("host", bruto)])),
+        }
+    }
+    Ok(host)
 }
 
 impl Conexao {
@@ -259,6 +357,7 @@ impl Config {
                 if entrada.host.trim().is_empty() {
                     bail!(crate::idiomas::tr("erros.bancoHostFaltando", &[]));
                 }
+                entrada.host = normalizar_host(&entrada.host)?;
                 if entrada.banco.trim().is_empty() {
                     bail!(crate::idiomas::tr("erros.bancoNomeBancoFaltando", &[]));
                 }
@@ -266,6 +365,9 @@ impl Config {
         }
         entrada.nome = nome;
         entrada.limite_linhas = entrada.limite_linhas.clamp(1, 10_000);
+        // Prazo zero não é prazo: é pedido de espera eterna disfarçado de
+        // número. Vira "sem prazo", que é o que o dono quis dizer.
+        entrada.prazo_segundos = entrada.prazo_segundos.map(|s| s.clamp(1, 86_400));
         // A senha que a tela mandou em claro vira cifra DPAPI aqui e nunca mais
         // volta ao texto. Vazia numa conexão que já existe significa "manter a
         // que está guardada"; vazia numa nova significa "sem senha".
@@ -326,8 +428,9 @@ pub fn conexao_de_teste(tipo: Tipo) -> Conexao {
         senha_cifrada: None,
         senha_clara: None,
         limite_linhas: 200,
+        prazo_segundos: None,
         sql_livre: false,
-        tls_verificado: false,
+        tls_verificado: true,
         fontes: BTreeMap::new(),
     }
 }
@@ -392,6 +495,32 @@ mod tests {
         assert_eq!(config.conexoes[0].limite_linhas, 1);
     }
 
+    /// O prazo é do dono e é opcional: sem número, não há prazo a escrever em
+    /// ficha nenhuma; com número, ele vale — e zero vira um segundo, porque
+    /// zero seria uma espera que nunca começa.
+    #[test]
+    fn o_prazo_da_conexao_e_opcional_e_tem_teto() {
+        let mut config = Config::default();
+        let mut entrada = conexao("Estoque");
+        entrada.tipo = Tipo::Postgres;
+        entrada.host = "10.0.0.8".into();
+        entrada.banco = "estoque".into();
+        config.upsert(&mut entrada).expect("cadastra");
+        assert_eq!(config.conexoes[0].prazo_segundos, None, "sem número, sem prazo");
+
+        entrada.prazo_segundos = Some(0);
+        config.upsert(&mut entrada).expect("cadastra");
+        assert_eq!(config.conexoes[0].prazo_segundos, Some(1), "zero não é prazo");
+
+        entrada.prazo_segundos = Some(999_999);
+        config.upsert(&mut entrada).expect("cadastra");
+        assert_eq!(config.conexoes[0].prazo_segundos, Some(86_400), "um dia é o teto");
+
+        entrada.prazo_segundos = Some(30);
+        config.upsert(&mut entrada).expect("cadastra");
+        assert_eq!(config.conexoes[0].prazo_segundos, Some(30));
+    }
+
     #[test]
     fn o_cadastro_roundtrips_pelo_disco() {
         let dir = std::env::temp_dir().join(format!("aether-bancos-{}", std::process::id()));
@@ -418,9 +547,10 @@ mod tests {
     }
 
     /// O `bancos.json` que já existe no disco não carrega a chave nova. Abrir
-    /// esse cadastro tem de dar exatamente o que dava antes: texto puro no
-    /// postgres, confiança cega no sqlserver. Uma política nova não pode nascer
-    /// por defeito de leitura.
+    /// esse cadastro não pode deixar a conexão sem política nenhuma: sem a
+    /// chave, o TLS nasce ligado — o padrão de hoje —, e o dono vê o estado na
+    /// tela em vez de descobrir depois. O endereço e a porta continuam os que
+    /// estavam gravados.
     #[test]
     fn um_cadastro_antigo_sem_a_flag_abre_com_o_padrao_de_hoje() {
         let antigo = r#"{
@@ -441,7 +571,7 @@ mod tests {
         }"#;
         let config: Config = serde_json::from_str(antigo).expect("o cadastro de antes continua abrindo");
         let guarda = &config.conexoes[0];
-        assert!(!guarda.tls_verificado, "sem a chave, o padrão de hoje: nada de canal conferido");
+        assert!(guarda.tls_verificado, "sem a chave, o padrão de hoje: canal cifrado e conferido");
         assert_eq!(guarda.porta_efetiva(), 5433);
     }
 
@@ -485,6 +615,118 @@ mod tests {
         postgres.host = "10.0.0.8".into();
         postgres.banco = String::new();
         assert!(config.upsert(&mut postgres).is_err());
+    }
+
+    /// O endereço é endereço: esquema, porta, caminho e credencial não moram
+    /// nele. Cada um tem o seu campo — a porta, o nome do banco, o usuário —, e
+    /// o esquema é sempre o do motor. O que sobra é o IP ou o nome, e é isso
+    /// que se grava.
+    #[test]
+    fn o_endereco_e_reduzido_ao_ip_ou_ao_nome() {
+        for (bruto, esperado) in [
+            ("10.0.0.8", "10.0.0.8"),
+            ("  10.0.0.8  ", "10.0.0.8"),
+            ("tcp://10.0.0.8", "10.0.0.8"),
+            ("http://10.0.0.8:5432", "10.0.0.8"),
+            ("postgres://usuario:senha@10.0.0.8:5432", "10.0.0.8"),
+            ("10.0.0.8:5432", "10.0.0.8"),
+            ("[::1]:5432", "::1"),
+            ("::1", "::1"),
+            ("meu.servidor.local", "meu.servidor.local"),
+            ("MEU.Servidor.Local:5432", "meu.servidor.local"),
+            ("Servidor-01", "servidor-01"),
+        ] {
+            assert_eq!(normalizar_host(bruto).unwrap(), esperado, "{bruto}");
+        }
+    }
+
+    /// O que não é endereço nenhum é recusado com o texto na mão, em vez de
+    /// guardado como um nome que o motor não saberia abrir.
+    #[test]
+    fn o_que_nao_e_endereco_e_recusado() {
+        for bruto in [
+            "http://meu-servidor:5432/estoque",
+            "10.0.0.8/estoque",
+            "meu servidor",
+            "servidor?ssl=true",
+            "a..b",
+            ".servidor",
+            "servidor.",
+        ] {
+            assert!(normalizar_host(bruto).is_err(), "{bruto} não é endereço");
+        }
+    }
+
+    /// O cadastro grava o endereço já reduzido: quem escreve a URL de outro
+    /// programa no campo não deixa no disco um nome que ninguém reconhece.
+    #[test]
+    fn o_cadastro_grava_o_endereco_reduzido() {
+        let mut config = Config::default();
+        let mut postgres = conexao("Rede");
+        postgres.tipo = Tipo::Postgres;
+        postgres.host = "postgres://rosto:segredo@10.0.0.8:5432".into();
+        postgres.banco = "estoque".into();
+        config.upsert(&mut postgres).expect("cadastra");
+        assert_eq!(config.conexoes[0].host, "10.0.0.8");
+    }
+
+    /// O teste de ponta a ponta com servidor de verdade: a base pública da
+    /// RNAcentral (`hh-pgsql-public.ebi.ac.uk`, `pfmegrnargs`, usuário
+    /// `reader`) é o Postgres que esta máquina não tem. O que se mede é o
+    /// caminho inteiro do aplicativo — o cadastro grava o endereço reduzido, a
+    /// senha vira cifra DPAPI, o motor abre com o TLS de verdade, descobre as
+    /// tabelas e consulta. Sem rede, o teste falha com o motivo do canal em
+    /// vez de fingir que passou.
+    #[test]
+    #[ignore = "precisa de rede e do Postgres público da RNAcentral; é o teste de ponta a ponta, não o de toda hora"]
+    fn o_caminho_inteiro_contra_o_postgres_publico() {
+        use crate::bancos::motor;
+
+        let dir = std::env::temp_dir().join(format!("aether-bancos-publico-{}", std::process::id()));
+        let path = dir.join("bancos.json");
+        let mut config = Config::default();
+        let mut entrada = conexao("rna-central");
+        entrada.tipo = Tipo::Postgres;
+        // A URL colada de propósito: o cadastro tem de gravar só o nome.
+        entrada.host = "postgres://reader:NWDMCE5xdipIjRrp@hh-pgsql-public.ebi.ac.uk:5432".into();
+        entrada.banco = "pfmegrnargs".into();
+        entrada.usuario = "reader".into();
+        entrada.senha_clara = Some("NWDMCE5xdipIjRrp".into());
+        // O `hh-pgsql-public` responde `N` ao pedido de TLS: é um servidor
+        // antigo, e é justamente o caso da marca desligada. Marcar o canal
+        // aqui falharia com a verdade — e o teste mede o caminho que liga.
+        entrada.tls_verificado = false;
+        config.upsert(&mut entrada).expect("cadastra");
+        config.save(&path).expect("grava");
+        assert_eq!(config.conexoes[0].host, "hh-pgsql-public.ebi.ac.uk");
+
+        let de_volta = Config::load(&path).expect("relê");
+        let guarda = &de_volta.conexoes[0];
+        assert_eq!(guarda.senha().expect("abre a cifra"), "NWDMCE5xdipIjRrp");
+        assert!(!guarda.tls_verificado, "a escolha do cadastro sobrevive ao disco");
+
+        let mut motor = motor::abrir_para(guarda, Operacao::Ler).expect("abre o Postgres público");
+        // Com a marca ligada o mesmo servidor é recusado, e a frase diz o que
+        // a rede respondeu — é o falhar fechado, medido de verdade.
+        let mut exigente = guarda.clone();
+        exigente.tls_verificado = true;
+        let erro = motor::abrir_para(&exigente, Operacao::Ler)
+            .err()
+            .expect("com a marca, um servidor sem TLS não abre");
+        let texto = erro.to_string();
+        assert!(
+            texto.contains("TLS") && texto.contains("does not support"),
+            "a recusa tem de dizer o que a rede respondeu: {texto}"
+        );
+        let tabelas = motor.fontes().expect("descobre as tabelas");
+        assert!(tabelas.iter().any(|t| t == "rna"), "a tabela `rna` está lá: {tabelas:?}");
+
+        let consulta = motor
+            .consultar("rnc_database", &[], &Vec::new(), None, 5)
+            .expect("consulta");
+        assert!(!consulta.linhas.is_empty(), "a tabela de bases responde linha");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
