@@ -64,7 +64,11 @@ tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-native-certs = "0.8"
-mysql_async = { version = "0.35", default-features = false, features = ["minimal", "derive"] }
+# O TLS do MySQL é o mesmo `rustls` do postgres e do mongo — nada de
+# `native-tls` no meio. `default-rustls-ring` traz o `rustls-tls` e o provedor
+# `ring`, que já é o do processo (instalado no `motor/tls.rs`): dois provedores
+# instalados são um pânico na primeira conexão, não um aviso.
+mysql_async = { version = "0.35", default-features = false, features = ["default-rustls-ring", "derive"] }
 tiberius = "0.12"
 mongodb = "3.2"
 # Oracle pelo driver oficial da Oracle em modo thin: protocolo TNS/TTC em Rust

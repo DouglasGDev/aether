@@ -48,9 +48,14 @@ Agora:
   Sem a marca: `SslMode::Prefer` (cifra quando o servidor sabe, texto puro quando não).
   Um erro de aperto de mão com a marca ligada chega com o texto
   `erros.bancoTls`, não como "o banco recusou a operação".
-- **MySQL**: continua sem TLS neste build (`mysql_async` com `features = ["minimal"]`).
-  A tela avisa antes de salvar (`bancos.tlsIndisponivel`), e o motor recusa com
-  motivo em vez de fingir.
+- **MySQL ganhou aperto de mão**: o driver saiu do `features = ["minimal"]` para
+  `["default-rustls-ring", "derive"]`, ou seja, fala `rustls` com o provedor
+  `ring` — o mesmo do postgres, nada de `native-tls` no meio. Com a marca ligada
+  a ficha leva `SslOpts`, e a conferência do nome do servidor fica ligada.
+  Uma ressalva dita na tela (`bancos.dicaTlsMysql`): as raízes são as embutidas
+  no driver, porque a API pública dele não deixa trocar a lista de raízes — a
+  tela diz, e desligar o TLS na conexão continua sendo a saída para quem usa CA
+  da rede local.
 - **SQL Server, Mongo, Oracle**: obedecem à marca como já obedeciam, e agora ela
   é o padrão.
 - **SQLite**: é arquivo, não há canal; a marca nem aparece.
@@ -164,8 +169,11 @@ Testes que medem isso: `o_prazo_e_o_do_cadastro_e_nunca_um_numero_fixo`
 
 ## 6. O que falta, dito sem rodeio
 
-- **MySQL TLS**: pede a feature `rustls` do `mysql_async` (sai do `minimal`) e um
-  adaptador próprio. Não é desta frente.
+- **MySQL com raízes do sistema**: o canal existe, mas as raízes são as do
+  pacote embutido no driver. `SslOpts::with_root_certs` pede um `PathOrBuf` que
+  o `mysql_async` não reexporta e cujo módulo é privado; o único ponto público
+  é `disable_built_in_roots`, e ele só escolhe entre o pacote Mozilla e uma
+  lista vazia. Quem precisa da CA da rede local desliga o TLS nesta conexão.
 - **SQL Server, Mongo e Oracle com servidor real**: não há nenhum deles nesta
   rede, então o aperto de mão deles continua medido só pela postura que a ficha
   recebe. O postgres é o único medido ponta a ponta.

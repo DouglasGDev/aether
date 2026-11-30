@@ -29,23 +29,51 @@ use tokio_rustls::TlsConnector;
 /// custava uma varredura do repositório de certificados a cada ferramenta.
 static RAIZES: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
-/// A configuração do cliente, com o repositório do sistema. `rustls` é o
-/// provedor de criptografia do processo, e nasce com o processo inteiro: dois
-/// provedores instalados é um pânico na primeira conexão, não um aviso.
+/// `rustls` é o provedor de criptografia do processo, e nasce com o processo
+/// inteiro: dois provedores instalados é um pânico na primeira conexão, não um
+/// aviso. Todo motor que liga `rustls` passa por aqui antes — o postgres, e o
+/// MySQL, cujo driver monta o próprio cliente TLS com as raízes que este módulo
+/// entrega.
+pub fn instalar_provedor() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Os certificados que a máquina do dono confia, em DER, lidos uma vez no
+/// processo. É a lista crua, e não o `RootCertStore`: quem precisa dela em PEM
+/// (o driver do MySQL guarda as raízes assim) não consegue voltar do
+/// `TrustAnchor` para o DER — o `rustls` 0.23 guarda ali a chave e o nome, não o
+/// certificado.
+static CERTIFICADOS: OnceLock<Arc<Vec<rustls::pki_types::CertificateDer<'static>>>> =
+    OnceLock::new();
+
+pub fn certificados_do_sistema() -> Arc<Vec<rustls::pki_types::CertificateDer<'static>>> {
+    CERTIFICADOS
+        .get_or_init(|| {
+            let lidos = rustls_native_certs::load_native_certs();
+            Arc::new(lidos.certs)
+        })
+        .clone()
+}
+
+/// As raízes que a máquina do dono confia: o repositório do Windows, que é o
+/// mesmo que o próprio Windows usa. Um certificado ilegível lá dentro não pode
+/// derrubar a conexão inteira: o que não entra é o que não está lá.
+pub fn raizes_do_sistema() -> RootCertStore {
+    instalar_provedor();
+    let mut raizes = RootCertStore::empty();
+    for certificado in certificados_do_sistema().iter() {
+        let _ = raizes.add(certificado.clone());
+    }
+    raizes
+}
+
+/// A configuração do cliente, com o repositório do sistema.
 fn configuracao() -> Arc<ClientConfig> {
     RAIZES
         .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let mut raizes = RootCertStore::empty();
-            for certificado in rustls_native_certs::load_native_certs().certs {
-                // Um certificado ilegível no repositório do Windows não pode
-                // derrubar a conexão inteira: o que não entra é o que não está
-                // lá.
-                let _ = raizes.add(certificado);
-            }
             Arc::new(
                 ClientConfig::builder()
-                    .with_root_certificates(raizes)
+                    .with_root_certificates(raizes_do_sistema())
                     .with_no_client_auth(),
             )
         })

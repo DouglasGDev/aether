@@ -1298,6 +1298,7 @@
     "prazoSem": "sem prazo",
     "dicaPrazo": "vazio: a consulta vai até o fim",
     "chipSemPrazo": "sem prazo",
-    "chipPrazo": "prazo {s}s"
+    "chipPrazo": "prazo {s}s",
+    "dicaTlsMysql": "as raízes são as embutidas no driver: um certificado assinado por CA da sua rede local não é aceito — para esse caso, desligue o TLS nesta conexão"
   }
 }

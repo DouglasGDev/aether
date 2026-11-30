@@ -1298,6 +1298,7 @@
     "prazoSem": "no timeout",
     "dicaPrazo": "empty: the query runs to the end",
     "chipSemPrazo": "no timeout",
-    "chipPrazo": "{s}s timeout"
+    "chipPrazo": "{s}s timeout",
+    "dicaTlsMysql": "the roots are the ones built into the driver: a certificate signed by a CA on your local network is not accepted — for that case, turn TLS off on this connection"
   }
 }

@@ -51,10 +51,12 @@ function enderecoLimpo(bruto: string): string {
   return resto;
 }
 
-/// O que o motor sabe fazer do canal desta família. Hoje só o MySQL não tem
-/// aperto de mão nenhum no build — a marca nele é recusada com motivo, e a tela
-/// diz isso antes de o dono salvar.
-const SEM_TLS: ReadonlySet<Tipo> = new Set<Tipo>(["mysql"]);
+/// O que o motor sabe fazer do canal desta família. Hoje todos os motores de
+/// rede sabem abrir TLS — o MySQL inclusive, desde que o driver passou a ser
+/// compilado com `rustls`. O conjunto fica vazio, e a tela não avisa de
+/// indisponibilidade nenhuma; a dica do MySQL sobre raízes é outra, e mora no
+/// `dicaTlsLigado`.
+const SEM_TLS: ReadonlySet<Tipo> = new Set<Tipo>();
 
 const ROTULO_TIPO: Record<Tipo, string> = {
   sqlite: "bancos.tipoSqlite",
@@ -488,6 +490,11 @@ export function BancosDialog({ onClose }: Props) {
                   </span>
                   {ficha.tlsVerificado && SEM_TLS.has(ficha.tipo) && (
                     <span className="field-hint aviso">{t("bancos.tlsIndisponivel")}</span>
+                  )}
+                  {ficha.tlsVerificado && ficha.tipo === "mysql" && (
+                    <span className="field-hint">
+                      {t("bancos.dicaTlsMysql")}
+                    </span>
                   )}
                 </div>
               )}

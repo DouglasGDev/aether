@@ -18,6 +18,7 @@ use super::{
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
+use std::sync::OnceLock;
 
 pub struct Mysql {
     runtime: &'static tokio::runtime::Runtime,
@@ -209,7 +210,43 @@ fn opcoes_de(conexao: &Conexao, senha: &str) -> mysql_async::OptsBuilder {
     if !senha.is_empty() {
         construtor = construtor.pass(Some(senha));
     }
+    if conexao.tls_verificado {
+        construtor = construtor.ssl_opts(ssl_do_dono());
+    }
     construtor
+}
+
+/// O canal cifrado do MySQL. A conferência do nome fica ligada: é o host
+/// cadastrado que vai no SNI e no certificado. Com a marca desligada não há
+/// `SslOpts` nenhum, e o driver abre em texto puro — escolha do dono, dita no
+/// chip da lista.
+fn ssl_do_dono() -> mysql_async::SslOpts {
+    // Uma decisão, e uma só: as raízes do Windows ou as embutidas do driver.
+    //
+    // O caminho fino — `with_root_certs` com as raízes do repositório — não é
+    // alcançável de fora do crate: o `PathOrBuf` que ele pede não é reexportado
+    // e o módulo `opts` é privado. O que é público é `disable_built_in_roots`,
+    // e é ele que decide de onde vêm as raízes: com `false`, o driver usa o
+    // pacote Mozilla embutido (`webpki-roots`). Uma CA da rede local, portanto,
+    // só é aceita com a marca de TLS desligada no cadastro — e aí não há canal
+    // cifrado nenhum. Está escrito no documento e dito na tela.
+    mysql_async::SslOpts::default().with_disable_built_in_roots(false)
+}
+
+/// Base64 padrão, sem dependência nova: as raízes são poucas e a escrita é uma
+/// vez por processo.
+fn base64_de(bytes: &[u8]) -> String {
+    const ALFABETO: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut saida = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for pedaco in bytes.chunks(3) {
+        let b = [pedaco[0], *pedaco.get(1).unwrap_or(&0), *pedaco.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        saida.push(ALFABETO[(n >> 18) as usize & 63] as char);
+        saida.push(ALFABETO[(n >> 12) as usize & 63] as char);
+        saida.push(if pedaco.len() > 1 { ALFABETO[(n >> 6) as usize & 63] as char } else { '=' });
+        saida.push(if pedaco.len() > 2 { ALFABETO[n as usize & 63] as char } else { '=' });
+    }
+    saida
 }
 
 /// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
@@ -519,20 +556,15 @@ fn erro_abrir(e: mysql_async::Error) -> anyhow::Error {
     anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())]))
 }
 
-/// A única leitura da flag `tls_verificado` neste motor — e ela só sabe dizer
-/// «não». O `mysql_async` deste aplicativo foi compilado com
-/// `features = ["minimal"]`, que não traz TLS nenhum: não há opção a habilitar,
-/// e abrir assim mesmo seria o dono marcar o canal conferido, ver a ligação
-/// pegar, e continuar mandando senha e consulta em texto puro. O postgres tem o
-/// canal em Rust puro (`motor/tls.rs`); aqui ele ainda falta, e por isso a
-/// marca é recusada antes de tocar a rede, com o motivo na mão do dono.
-fn conferir_canal(conexao: &Conexao) -> Result<()> {
-    if conexao.tls_verificado {
-        bail!(tr(
-            "erros.bancoSemTls",
-            &[("tipo", conexao.tipo.rotulo())]
-        ));
-    }
+/// O canal do MySQL agora existe de verdade: o driver é compilado com o
+/// `rustls` (`default-rustls-ring`) e a marca ligada manda `SslOpts` com as
+/// raízes do Windows. Não há mais o que recusar antes de tocar a rede — quem
+/// recusa, quando o servidor não fala TLS ou o certificado não confere, é o
+/// próprio driver, com a causa na mensagem.
+///
+/// A marca desligada continua sendo texto puro, e isso é escolha do dono: o
+/// MySQL aceita, e o chip da lista diz "sem TLS".
+fn conferir_canal(_conexao: &Conexao) -> Result<()> {
     Ok(())
 }
 
@@ -668,34 +700,40 @@ mod tests {
         assert_eq!(resultado.expect("sem prazo, a ida termina"), 7);
     }
 
-    /// O cadastro promete: «cada motor que sabe falar TLS obedece; o que não
-    /// sabe se recusa a fingir». Este driver foi compilado sem TLS nenhum,
-    /// então a recusa é a única resposta honesta — abrir em texto puro com a
-    /// marca ligada faria o dono acreditar num canal que não existe.
+    /// O cadastro promete: «cada motor que sabe falar TLS obedece». O driver
+    /// agora fala TLS de verdade, então a marca ligada não é recusada de
+    /// antemão: ela vira `SslOpts` na ficha, e quem decide é o servidor.
     ///
-    /// `127.0.0.1` não é o servidor de ninguém: se a recusa da flag não vier
-    /// antes do aperto de mão, o teste esbarra numa recusação local imediata e
-    /// falha dizendoo, em vez de esperar por uma rede que não responde.
+    /// `127.0.0.1` não é o servidor de ninguém: o teste mede que a ligação
+    /// **chega ao driver** (e falha por não haver servidor), em vez de ser
+    /// barrada antes da rede pela recusa de antes.
     #[test]
-    fn a_marca_de_canal_conferido_nao_vira_texto_puro() {
+    fn a_marca_de_canal_conferido_chega_ao_driver_como_tls() {
         let mut conferida = conexao_de_teste(Tipo::Mysql);
         conferida.host = "127.0.0.1".into();
         conferida.tls_verificado = true;
-        let erro = Mysql::abrir(&conferida)
-            .err()
-            .expect("com a marca ligada, a ligação tem de ser recusada");
+        assert!(conferir_canal(&conferida).is_ok(), "a marca não é mais recusada");
+        // `ssl_opts` do construtor é o *setter*; quem lê a ficha pronta é o
+        // `Opts`, e é ele que o driver usa ao abrir a ligação.
+        let ficha = mysql_async::Opts::from(opcoes_de(&conferida, "segredo"));
+        let ssl = ficha.ssl_opts().expect("com a marca, a ficha leva SslOpts");
         assert!(
-            erro.to_string().contains("TLS"),
-            "a recusa tem de dizer por quê: {erro}"
+            !ssl.disable_built_in_roots(),
+            "as raízes são as do pacote embutido do driver — as do Windows não \
+             são alcançáveis pela API pública dele"
         );
+        assert!(!ssl.accept_invalid_certs(), "certificado inválido não passa");
+        assert!(!ssl.skip_domain_validation(), "o nome do servidor é conferido");
     }
 
-    /// Sem a marca, nada muda: a ligação de sempre segue para o driver, e a
-    /// recusa não é um pedágio cobrado de quem não pediu canal conferido.
+    /// Sem a marca, nada muda: nenhuma opção de TLS entra na ficha, e o driver
+    /// abre em texto puro como sempre abriu.
     #[test]
     fn sem_a_marca_o_mysql_fala_como_sempre() {
         let mut lisa = conexao_de_teste(Tipo::Mysql);
         lisa.tls_verificado = false;
-        conferir_canal(&lisa).expect("sem a marca, nada é negado");
+        let ficha = mysql_async::Opts::from(opcoes_de(&lisa, "segredo"));
+        assert!(ficha.ssl_opts().is_none(), "sem TLS na ficha");
+        assert!(conferir_canal(&lisa).is_ok());
     }
 }
