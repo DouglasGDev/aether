@@ -276,8 +276,18 @@ impl Execucao {
         if bancos::ferramentas::e_ferramenta(ferramenta) {
             let caminho = Arc::clone(&self.bancos_path);
             let nome = ferramenta.to_string();
+            // O token emprestado como predicado, e não como token: o módulo de
+            // bancos não conhece o turno. É ele que faz o Parar valer dentro do
+            // laço do motor, não só na espera dele.
+            let do_turno = cancel.clone();
+            let parada: bancos::motor::Parada = Arc::new(move || do_turno.is_cancelled());
             return bloqueante_cancelavel(cancel, move || {
-                bancos::ferramentas::executar(&nome, serde_json::Value::Object(args), &caminho)
+                bancos::ferramentas::executar_com_parada(
+                    &nome,
+                    serde_json::Value::Object(args),
+                    &caminho,
+                    Some(parada),
+                )
             })
             .await;
         }
@@ -288,6 +298,11 @@ impl Execucao {
         let memoria = Arc::clone(&self.memoria);
         let derrame = Arc::clone(&self.derrame);
         let nome = ferramenta.to_string();
+        // O terminal é o ramo que sobrevive ao turno: sem a parada emprestada, o
+        // `cmd` continuava até o próprio fim e escrevia na pasta concedida depois
+        // de o Parar ter devolvido a conversa.
+        let do_turno = cancel.clone();
+        let parada: local::Parada = Arc::new(move || do_turno.is_cancelled());
         bloqueante_cancelavel(cancel, move || {
             local::executar(
                 &nome,
@@ -295,6 +310,7 @@ impl Execucao {
                 &pastas,
                 &memoria,
                 &derrame,
+                Some(parada),
             )
         })
         .await
@@ -389,7 +405,35 @@ pub(crate) fn argumentos_contem_composto(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+
+    static CONTADOR: AtomicUsize = AtomicUsize::new(0);
+
+    /// A pasta do fixture vive o tempo do teste e morre com ele: o `Drop` do
+    /// guarda remove a raiz, então nada órfão fica no Temp da máquina.
+    struct Temporaria(PathBuf);
+
+    impl Drop for Temporaria {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// O nome leva pid **e** contador, e é preciso os dois. Só o pid daria a
+    /// mesma raiz a dois testes do mesmo processo — um apagaria a pasta enquanto
+    /// o outro ainda lê — e a raiz da corrida anterior, feita sob outro pid,
+    /// jamais seria alcançada por uma limpeza de entrada. Varredura por idade
+    /// está fora: dois binários de teste simultâneos apagariam um ao outro o
+    /// fixture, a colisão registrada em `docs/melhorias/CONC3.md` §7.
+    fn raiz_de_teste() -> (PathBuf, Temporaria) {
+        let n = CONTADOR.fetch_add(1, Ordering::Relaxed);
+        let raiz =
+            std::env::temp_dir().join(format!("aether-execucao-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).expect("pasta de teste");
+        (raiz.clone(), Temporaria(raiz))
+    }
 
     fn mapa(valor: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         match valor {
@@ -413,18 +457,17 @@ mod tests {
     fn execucao_com(
         modo: crate::permissions::AgentMode,
         registry: Arc<RwLock<Registry>>,
-    ) -> (Arc<Execucao>, PathBuf) {
-        let (execucao, raiz, _) = execucao_com_eventos(modo, registry);
-        (execucao, raiz)
+    ) -> (Arc<Execucao>, PathBuf, Temporaria) {
+        let (execucao, raiz, _, guarda) = execucao_com_eventos(modo, registry);
+        (execucao, raiz, guarda)
     }
 
     fn execucao_com_eventos(
         modo: crate::permissions::AgentMode,
         registry: Arc<RwLock<Registry>>,
-    ) -> (Arc<Execucao>, PathBuf, broadcast::Receiver<McpEvent>) {
+    ) -> (Arc<Execucao>, PathBuf, broadcast::Receiver<McpEvent>, Temporaria) {
         let (eventos, receber) = broadcast::channel(8);
-        let raiz = std::env::temp_dir().join(format!("aether-execucao-{}", std::process::id()));
-        std::fs::create_dir_all(&raiz).expect("pasta de teste");
+        let (raiz, guarda) = raiz_de_teste();
         let pastas = Arc::new(RwLock::new(Pastas {
             raizes: vec![raiz.clone()],
         }));
@@ -444,7 +487,7 @@ mod tests {
             Arc::new(raiz.join("bancos.json")),
             Arc::new(raiz.join("resultados")),
         );
-        (execucao, raiz, receber)
+        (execucao, raiz, receber, guarda)
     }
 
     #[test]
@@ -519,7 +562,8 @@ mod tests {
     /// e é por isso que o caso testado é o de escrever.
     #[tokio::test]
     async fn o_gate_decide_antes_de_a_ferramenta_rodar() {
-        let (execucao, raiz) = execucao_com(crate::permissions::AgentMode::Plan, cadastro(None));
+        let (execucao, raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::Plan, cadastro(None));
         let alvo = raiz.join("proibido.txt");
         let erro = execucao
             .ferramenta(
@@ -541,7 +585,7 @@ mod tests {
     /// desligada é `false`; sem recorte é o catálogo todo.
     #[test]
     fn a_allowlist_do_grafo_decide_o_que_a_execucao_aceita() {
-        let (recortada, _) = execucao_com(
+        let (recortada, _, _guarda_recorte) = execucao_com(
             crate::permissions::AgentMode::FullAccess,
             cadastro(Some(vec!["ler_arquivo"])),
         );
@@ -551,7 +595,8 @@ mod tests {
             "desligada no grafo não passa aqui também"
         );
 
-        let (inteira, _) = execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let (inteira, _, _guarda_inteira) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
         assert!(
             inteira.permite_local("escrever_arquivo"),
             "sem recorte é o catálogo que o aplicativo sabe rodar"
@@ -564,7 +609,8 @@ mod tests {
     #[test]
     fn sem_cadastro_nao_ha_permicao() {
         let vazio = Arc::new(RwLock::new(Registry::new(vec![]).expect("cadastro vazio")));
-        let (execucao, _) = execucao_com(crate::permissions::AgentMode::FullAccess, vazio);
+        let (execucao, _, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, vazio);
         assert!(
             !execucao.permite_local("ler_arquivo"),
             "um cadastro sem o conector embutido não autoriza nada"
@@ -575,7 +621,7 @@ mod tests {
     async fn token_ja_cancelado_nao_cria_card_nem_executa() {
         use tokio_util::sync::CancellationToken;
 
-        let (execucao, raiz, mut eventos) =
+        let (execucao, raiz, mut eventos, _guarda) =
             execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
         let cancel = CancellationToken::new();
         cancel.cancel();
@@ -608,7 +654,7 @@ mod tests {
         use tokio::time::timeout;
         use tokio_util::sync::CancellationToken;
 
-        let (execucao, raiz, mut eventos) =
+        let (execucao, raiz, mut eventos, _guarda) =
             execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
         let cancel = CancellationToken::new();
         let alvo = raiz.join("aprovacao-cancelada.txt");
@@ -657,7 +703,7 @@ mod tests {
         use tokio::time::timeout;
         use tokio_util::sync::CancellationToken;
 
-        let (execucao, raiz, mut eventos) =
+        let (execucao, raiz, mut eventos, _guarda) =
             execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
         let cancel = CancellationToken::new();
         let alvo = raiz.join("aprovada-e-cancelada.txt");
@@ -771,5 +817,57 @@ mod tests {
         })
         .await
         .expect("trabalho bloqueante termina depois");
+    }
+
+    /// A prova pela porta da ferramenta, não pela função: é aqui que a parada do
+    /// turno precisa chegar até o `cmd`. O comando escolhe um tempo natural maior
+    /// que a espera do teste, então a marca ausente depois dele só se explica por
+    /// uma árvore derrubada — medir só a volta do futuro não distinguiria
+    /// "cortou a espera" de "cortou o processo".
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn o_parar_derruba_o_processo_do_comando() {
+        use tokio_util::sync::CancellationToken;
+        let (execucao, raiz, _eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let marca = raiz.join("marca-parar.txt");
+        let cancel = CancellationToken::new();
+        let tarefa = {
+            let execucao = Arc::clone(&execucao);
+            let c = cancel.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "executar_comando",
+                        ToolEffect::Destructive,
+                        json!({
+                            "comando": "ping -n 2 127.0.0.1 >nul & echo vive > marca-parar.txt",
+                            "tempoLimite": 30
+                        }),
+                        Some(42),
+                        &c,
+                    )
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let inicio = std::time::Instant::now();
+        cancel.cancel();
+        let voltou = tokio::time::timeout(Duration::from_secs(3), tarefa)
+            .await
+            .expect("o Parar devolve o turno")
+            .expect("a tarefa do turno conclui");
+        assert_eq!(
+            voltou.expect_err("parada devolve erro, não saída").to_string(),
+            tr("erros.pedidoCancelado", &[]),
+            "a porta da ferramenta não devolveu o erro de parada"
+        );
+        assert!(inicio.elapsed() < Duration::from_secs(2), "{:?}", inicio.elapsed());
+
+        // Mais que o tempo natural do `ping`: se o filho tivesse continuado, a
+        // marca estaria escrita.
+        tokio::time::sleep(Duration::from_millis(1_600)).await;
+        assert!(!marca.exists(), "o comando sobreviveu ao Parar e escreveu a marca");
     }
 }

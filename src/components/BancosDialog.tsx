@@ -51,13 +51,6 @@ function enderecoLimpo(bruto: string): string {
   return resto;
 }
 
-/// O que o motor sabe fazer do canal desta família. Hoje todos os motores de
-/// rede sabem abrir TLS — o MySQL inclusive, desde que o driver passou a ser
-/// compilado com `rustls`. O conjunto fica vazio, e a tela não avisa de
-/// indisponibilidade nenhuma; a dica do MySQL sobre raízes é outra, e mora no
-/// `dicaTlsLigado`.
-const SEM_TLS: ReadonlySet<Tipo> = new Set<Tipo>();
-
 const ROTULO_TIPO: Record<Tipo, string> = {
   sqlite: "bancos.tipoSqlite",
   postgres: "bancos.tipoPostgres",
@@ -282,11 +275,12 @@ export function BancosDialog({ onClose }: Props) {
                   {conexao.sqlLivre && (
                     <span className="server-chip aviso">{t("bancos.campoSqlLivre")}</span>
                   )}
-                  {conexao.tlsVerificado ? (
-                    <span className="server-chip">{t("bancos.chipTls")}</span>
-                  ) : (
-                    <span className="server-chip aviso">{t("bancos.chipSemTls")}</span>
-                  )}
+                  {conexao.tipo !== "sqlite" &&
+                    (conexao.tlsVerificado ? (
+                      <span className="server-chip">{t("bancos.chipTls")}</span>
+                    ) : (
+                      <span className="server-chip aviso">{t("bancos.chipSemTls")}</span>
+                    ))}
                 </div>
                 <div className="server-acoes">
                   <button
@@ -488,9 +482,6 @@ export function BancosDialog({ onClose }: Props) {
                         : t("bancos.dicaTlsDesligado")}
                     </span>
                   </span>
-                  {ficha.tlsVerificado && SEM_TLS.has(ficha.tipo) && (
-                    <span className="field-hint aviso">{t("bancos.tlsIndisponivel")}</span>
-                  )}
                   {ficha.tlsVerificado && ficha.tipo === "mysql" && (
                     <span className="field-hint">
                       {t("bancos.dicaTlsMysql")}

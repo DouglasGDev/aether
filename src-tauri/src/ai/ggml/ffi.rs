@@ -331,6 +331,31 @@ pub struct ParamsContexto {
     pub ctx_other: *mut c_void,
 }
 
+/// Os números e os ligados que a sonda afina para discriminar causas, e nada
+/// mais. Um `Afinacao` vazio é o caminho do produto, byte a byte: `params_contexto`
+/// e `params_modelo` só chegam à biblioteca por esta rota.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Afinacao {
+    /// `n_batch` e `n_ubatch` juntos: as fronteiras dos lotes que atravessam o
+    /// modelo. `None` é o padrão da biblioteca (medido: 2048/512).
+    pub lote: Option<u32>,
+    /// `flash_attn_type`: `Some(false)` é a atenção desligada. `None` é o ligado
+    /// do produto.
+    pub atencao_rapida: Option<bool>,
+    /// `use_extra_bufts`: os tipos de buffer extras que a biblioteca usa para
+    /// REEMPACOTAR pesos. `Some(false)` carrega os tensoriais como eles vêm no
+    /// arquivo; `None` é o ligado do produto. É a alavanca que distingue "a RAM
+    /// do degrau de CPU é o peso uma vez" de "é o peso mais a cópia reempacotada"
+    /// — sem ela não há como saber qual das duas a conta de caber deve prever.
+    pub reempacotar: Option<bool>,
+}
+
+impl Afinacao {
+    pub fn nenhuma() -> Self {
+        Self::default()
+    }
+}
+
 /// O que a ggml informou sobre um device, já como dados do aplicativo.
 #[derive(Debug, Clone)]
 pub struct InfoDevice {
@@ -644,16 +669,49 @@ impl Ggml {
     /// argumento que um modelo maior que a placa é carregado dividido em vez de
     /// pedir tudo e não caber.
     pub fn params_modelo(&self, camadas_gpu: c_int) -> ParamsModelo {
+        self.params_modelo_afinado(camadas_gpu, Afinacao::nenhuma())
+    }
+
+    /// A mesma carga com uma alavanca da sonda ligada. `Afinacao` vazia devolve
+    /// campo por campo o que `params_modelo` sempre devolveu — é o que o
+    /// aplicativo chama.
+    ///
+    /// Aqui `reempacotar` é a única afinacao que faz sentido: as outras duas são
+    /// de contexto, e quem as aplica é `params_contexto_afinado`.
+    pub fn params_modelo_afinado(&self, camadas_gpu: c_int, afinacao: Afinacao) -> ParamsModelo {
         let mut p = unsafe { (self.params_modelo)() };
         p.camadas_gpu = camadas_gpu;
         p.divisao = DIVISAO_NENHUMA;
+        if let Some(reempacotar) = afinacao.reempacotar {
+            p.bufts_extra = reempacotar;
+        }
         p
     }
 
     pub fn params_contexto(&self, janela: u32) -> ParamsContexto {
+        self.params_contexto_afinado(janela, Afinacao::nenhuma())
+    }
+
+    /// A mesma janela do produto com dois números afinados pela sonda. `Afinacao`
+    /// vazia devolve campo por campo o que `params_contexto` sempre devolveu — é
+    /// o que o aplicativo chama, e é por isso que este método existe separado.
+    ///
+    /// O `lote` não muda token nem posição: muda onde se cortam as chamadas de
+    /// `llama_decode`, e portanto onde caem as fronteiras dos lotes internos. É a
+    /// alavanca que separa "o cache fez uma conta diferente" de "esta conta já
+    /// dependia de como o prompt foi fatiado, cache ou não".
+    pub fn params_contexto_afinado(&self, janela: u32, afinacao: Afinacao) -> ParamsContexto {
         let mut p = unsafe { (self.params_contexto)() };
         p.n_ctx = janela;
-        p.flash_attn_type = ATENCAO_RAPIDA;
+        p.flash_attn_type = match afinacao.atencao_rapida {
+            Some(false) => ATENCAO_NULA,
+            // `None` e `Some(true)` são o caminho do produto: ligado, sempre.
+            _ => ATENCAO_RAPIDA,
+        };
+        if let Some(lote) = afinacao.lote {
+            p.n_batch = lote;
+            p.n_ubatch = lote;
+        }
         p
     }
 
@@ -1132,6 +1190,65 @@ mod testes {
         assert_eq!(padrao.n_threads_batch, 0);
         assert_eq!(padrao.flash_attn_type, ATENCAO_NULA);
         assert_eq!(padrao.n_batch, 512);
+    }
+
+    /// O ligado que o degrau sem placa mexe vai a `llama_model_params`, não ao
+    /// contexto: é na carga dos tensoriais que a biblioteca decide reempacotar os
+    /// pesos, e a cópia reempacotada é RAM privada da máquina (medido: 1 392 MiB a
+    /// mais no granite de 3B e 2 495 MiB no ornith de 9B, com a janela de 4096).
+    /// Um `reempacotar` que não chegasse a este campo deixaria o aplicativo
+    /// pagando a cópia e a conta de caber prevendo o peso uma vez só — que é o
+    /// defeito que esta afinacao veio fechar.
+    ///
+    /// As outras duas alavancas entram aqui como controle: elas são de contexto, e
+    /// se alguma delas vazasse para os parâmetros do modelo o campo errado estaria
+    /// sendo ligado.
+    ///
+    /// Sem runtime ggml na máquina o teste se retira: ele confere a cópia de um
+    /// campo que só existe depois de a biblioteca responder os padrões.
+    #[test]
+    fn o_reempacotamento_chega_aos_parametros_do_modelo() {
+        let pastas = crate::ai::ggml::reload::pastas_teste();
+        let Ok((ggml, _pasta)) = Ggml::abrir(&pastas) else {
+            eprintln!("sem runtime ggml: nada a conferir");
+            return;
+        };
+        // O caminho do produto, campo por campo o padrão da biblioteca menos os
+        // dois números que sempre fixamos.
+        let produto = ggml.params_modelo(17);
+        assert!(
+            produto.bufts_extra,
+            "a biblioteca parou de reempacotar por padrão: as medidas de RAM do \
+             degrau de CPU (docs/melhorias/CPU.md) foram tiradas com ela ligada e \
+             precisam ser relidas"
+        );
+        assert_eq!(produto.camadas_gpu, 17);
+
+        let desligado = ggml.params_modelo_afinado(
+            17,
+            Afinacao { reempacotar: Some(false), ..Afinacao::nenhuma() },
+        );
+        assert!(!desligado.bufts_extra, "o desligado não chegou ao modelo");
+        assert_eq!(desligado.camadas_gpu, 17, "a afinação mexeu no despacho");
+        assert_eq!(desligado.divisao, produto.divisao, "a afinação mexeu na divisão");
+
+        // `Some(true)` é o ligado dito por nós, e tem de coincidir com o padrão — é
+        // o que prova que o campo copiado é o mesmo que a biblioteca lia sozinha.
+        let ligado = ggml.params_modelo_afinado(
+            17,
+            Afinacao { reempacotar: Some(true), ..Afinacao::nenhuma() },
+        );
+        assert!(ligado.bufts_extra);
+
+        // As alavancas de contexto não têm nada a ver com a carga dos pesos.
+        let so_contexto = ggml.params_modelo_afinado(
+            17,
+            Afinacao { lote: Some(1024), atencao_rapida: Some(false), reempacotar: None },
+        );
+        assert_eq!(
+            so_contexto.bufts_extra, produto.bufts_extra,
+            "uma afinação de contexto mudou os parâmetros do modelo"
+        );
     }
 
     /// A sequência que a API devolve é uma lista de registros de tamanhos

@@ -1,22 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { useT } from "../lib/i18n";
+import { SECOES, type TelaAjuste } from "../lib/telas";
 import { Icon } from "./Icon";
-
-/// Cada tela de ajuste do app. O menu é a única porta: quem abre o sheet e
-/// guarda o estado continua sendo App.tsx, que só recebe o nome da tela.
-export type TelaAjuste =
-  | "modelos"
-  | "runtime"
-  | "geracao"
-  | "ajuste"
-  | "servidores"
-  | "bancos"
-  | "pastas"
-  | "memoria"
-  | "base"
-  | "voz"
-  | "idioma"
-  | "bancada";
 
 /// A marca diz o que está valendo agora, não o que foi escolhido: por isso
 /// "pulso" é a fala em curso e "aviso" é o runtime que falta no PC.
@@ -31,47 +16,6 @@ const MARCA_TEXTO: Record<Marca, string> = {
   aviso: "menu.marcaAviso",
   pulso: "menu.marcaPulso",
 };
-
-interface Item {
-  tela: TelaAjuste;
-  chave: string;
-  icon: string;
-}
-
-const SECOES: { chave: string; itens: Item[] }[] = [
-  {
-    chave: "menu.motor",
-    itens: [
-      { tela: "modelos", chave: "modelos.titulo", icon: "cube" },
-      { tela: "runtime", chave: "runtime.titulo", icon: "cpu" },
-      { tela: "geracao", chave: "geracao.titulo", icon: "escalas" },
-      { tela: "ajuste", chave: "adaptadores.titulo", icon: "camadas" },
-    ],
-  },
-  {
-    chave: "menu.conexoes",
-    itens: [
-      { tela: "servidores", chave: "servidores.titulo", icon: "plug" },
-      { tela: "bancos", chave: "bancos.titulo", icon: "banco" },
-    ],
-  },
-  {
-    chave: "menu.local",
-    itens: [
-      { tela: "pastas", chave: "pastas.titulo", icon: "folder" },
-      { tela: "memoria", chave: "memoria.titulo", icon: "memoria" },
-      { tela: "base", chave: "base.titulo", icon: "file" },
-      { tela: "voz", chave: "voz.titulo", icon: "wave" },
-    ],
-  },
-  {
-    chave: "menu.sistema",
-    itens: [
-      { tela: "idioma", chave: "idioma.titulo", icon: "globe" },
-      { tela: "bancada", chave: "bancada.titulo", icon: "bancada" },
-    ],
-  },
-];
 
 interface Props {
   onAbrir: (tela: TelaAjuste) => void;

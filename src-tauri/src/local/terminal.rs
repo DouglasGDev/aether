@@ -7,7 +7,7 @@
 
 use crate::idiomas::tr;
 use crate::local::pastas::Pastas;
-use crate::local::{Saida, Vista, inteiro, raiz_de_trabalho, texto};
+use crate::local::{Parada, Saida, Vista, inteiro, raiz_de_trabalho, texto};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
 use std::io::Read;
@@ -87,6 +87,18 @@ fn encerrar(filho: &mut Child) {
 }
 
 pub fn executar(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
+    executar_com_parada(args, pastas, None)
+}
+
+/// O mesmo comando com o «já pode parar» de quem chamou. Sem a parada o Parar do
+/// turno cortava só a espera: o `cmd` continuava até o próprio fim e ainda
+/// escrevia na pasta concedida depois de a conversa ter virado a página. Aqui a
+/// parada derruba a árvore pelo mesmo `encerrar` que o prazo já usa.
+pub fn executar_com_parada(
+    args: &Map<String, Value>,
+    pastas: &Pastas,
+    parada: Option<Parada>,
+) -> Result<Saida> {
     let comando = texto(args, "comando").unwrap_or_default().trim().to_string();
     if comando.is_empty() {
         bail!(tr("erros.comandoVazio", &[]));
@@ -135,11 +147,19 @@ pub fn executar(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
 
     let prazo = Duration::from_secs(segundos);
     let mut estourou = false;
+    let mut cancelou = false;
     let mut falha: Option<String> = None;
     let estado = loop {
         match filho.try_wait() {
             Ok(Some(estado)) => break Some(estado),
             Ok(None) => {
+                // A parada é conferida enquanto o filho ainda vive: é isso que a
+                // distingue de uma checagem na entrada, que só adiaria a ida.
+                if parada.as_ref().is_some_and(|parada| parada()) {
+                    cancelou = true;
+                    encerrar(&mut filho);
+                    break None;
+                }
                 if inicio.elapsed() >= prazo {
                     estourou = true;
                     encerrar(&mut filho);
@@ -154,6 +174,13 @@ pub fn executar(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
             }
         }
     };
+
+    // O comando não terminou: foi o turno que o derrubou. Ler o que sobrou dos
+    // tubos daria uma saída pela metade como se fosse o resultado, e o prazo de
+    // três segundos de cada tubo ainda seria pago por ninguém.
+    if cancelou {
+        bail!(tr("erros.pedidoCancelado", &[]));
+    }
 
     let (bruto_saida, corte_saida, perda_saida) = receber(&tubo_saida);
     let (bruto_erro, corte_erro, perda_erro) = receber(&tubo_erro);
@@ -329,6 +356,48 @@ mod tests {
         let args = json!({ "comando": "echo oi" }).as_object().expect("objeto").clone();
         let erro = executar(&args, &Pastas::default()).unwrap_err().to_string();
         assert_eq!(erro, tr("erros.semPastas", &[]));
+    }
+
+    /// A parada que conta as próprias leituras e só acende na segunda: a primeira
+    /// falsa prova que o laço continuou rodando depois de consultá-la, o que uma
+    /// checagem única na entrada jamais faria.
+    fn acende_na_segunda(paradas: &std::sync::Arc<AtomicUsize>) -> Parada {
+        let contando = std::sync::Arc::clone(paradas);
+        std::sync::Arc::new(move || contando.fetch_add(1, Ordering::Relaxed) >= 1)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_parada_e_ouvida_enquanto_o_comando_ainda_rodava() {
+        let (pastas, _guarda) = pasta();
+        let lidos = std::sync::Arc::new(AtomicUsize::new(0));
+        // Cinco segundos de `ping` com prazo de 60: o que devolve em menos de três
+        // não foi o prazo nem o fim do comando.
+        let args = json!({ "comando": "ping -n 6 127.0.0.1", "tempoLimite": 60 })
+            .as_object()
+            .expect("objeto")
+            .clone();
+        let inicio = Instant::now();
+        let erro = match executar_com_parada(&args, &pastas, Some(acende_na_segunda(&lidos))) {
+            Ok(_) => panic!("a parada não cortou: o comando rodou até o fim"),
+            Err(e) => e,
+        };
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(inicio.elapsed() < Duration::from_secs(3), "{:?}", inicio.elapsed());
+        assert!(
+            lidos.load(Ordering::Relaxed) >= 2,
+            "a espera consultou a parada uma vez só, na entrada"
+        );
+    }
+
+    #[test]
+    fn a_parada_baixa_deixa_o_comando_terminar() {
+        let (pastas, _guarda) = pasta();
+        let parada: Parada = std::sync::Arc::new(|| false);
+        let args = json!({ "comando": "echo aether" }).as_object().expect("objeto").clone();
+        let saida = executar_com_parada(&args, &pastas, Some(parada)).expect("executei");
+        assert!(saida.texto.contains("aether"), "{}", saida.texto);
+        assert!(matches!(saida.vista, Vista::Comando { codigo: Some(0), .. }));
     }
 
     #[test]

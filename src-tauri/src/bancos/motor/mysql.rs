@@ -11,20 +11,24 @@
 use anyhow::{Result, anyhow, bail};
 use mysql_async::prelude::*;
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, erro_de_prazo, ordem_de, teto_de_leitura,
+    Comparacao, Consulta, Corte, Cronometro, Filtro, Motor, Parada, ResultadoSql, aparar_no_teto,
+    correndo_com_corte, erro_coluna_invalida, erro_de_prazo, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
-use std::sync::OnceLock;
 
 pub struct Mysql {
     runtime: &'static tokio::runtime::Runtime,
     conexao: mysql_async::Conn,
     /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
     prazo: Option<std::time::Duration>,
+    /// O «já pode parar» de quem abriu; `None` é a chamada de ninguém que pare.
+    parada: Option<Parada>,
+    /// O «párate aí também» desta conexão: um `KILL QUERY` na ligação apartada.
+    corte: Option<Corte>,
 }
 
 fn citado(nome: &str) -> String {
@@ -233,59 +237,90 @@ fn ssl_do_dono() -> mysql_async::SslOpts {
     mysql_async::SslOpts::default().with_disable_built_in_roots(false)
 }
 
-/// Base64 padrão, sem dependência nova: as raízes são poucas e a escrita é uma
-/// vez por processo.
-fn base64_de(bytes: &[u8]) -> String {
-    const ALFABETO: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut saida = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for pedaco in bytes.chunks(3) {
-        let b = [pedaco[0], *pedaco.get(1).unwrap_or(&0), *pedaco.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        saida.push(ALFABETO[(n >> 18) as usize & 63] as char);
-        saida.push(ALFABETO[(n >> 12) as usize & 63] as char);
-        saida.push(if pedaco.len() > 1 { ALFABETO[(n >> 6) as usize & 63] as char } else { '=' });
-        saida.push(if pedaco.len() > 2 { ALFABETO[n as usize & 63] as char } else { '=' });
-    }
-    saida
-}
-
-/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
-/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
-/// constrói fora de um agendador.
+/// A espera com o prazo do dono — e com o «já pode parar» de quem chamou. Sem
+/// prazo nenhum quando ele não escreveu um. O `timeout` nasce DENTRO do
+/// `block_on`: o `Sleep` do prazo não se constrói fora de um agendador.
+///
+/// Os dois não são a mesma coisa, e a diferença é o que o dono vê: o prazo é um
+/// número que ele escolheu no cadastro e vence sozinho; a parada não tem número,
+/// vence porque a conversa virou a página, e por isso atropela o prazo — uma
+/// consulta cortada por `Parar` devolve «pedido cancelado», não «tempo esgotado».
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
     prazo: Option<std::time::Duration>,
+    parada: Option<Parada>,
+    corte: Option<Corte>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    runtime.block_on(async move {
+    runtime.block_on(correndo_com_corte(parada, corte, async move {
         match prazo {
             Some(prazo) => tokio::time::timeout(prazo, futuro)
                 .await
                 .map_err(|_| erro_de_prazo(prazo))?,
             None => futuro.await,
         }
+    }))?
+}
+
+/// O «párate aí» do MySQL, escrito na língua do banco.
+///
+/// O motorista não tem cancelamento nenhum — não há `cancel()` num `Conn` nem
+/// packet de attention no protocolo —, e a consulta em voo ocupa justamente a
+/// ligação que poderia pedi-la. Então o pedido sai numa **conexão apartada**: o
+/// `KILL QUERY` interrompe o statement e deixa a sessão de pé, que é o que se quer
+/// de quem ainda tem a própria conexão aberta do outro lado do `Parar`.
+///
+/// O número é o `id()` que o servidor devolveu no aperto de mão daquela ligação —
+/// um `u32` que veio do banco, não texto digitado por ninguém —, então ele pode ir
+/// escrito na declaração sem abrir o caminho que a regra de valores fechou.
+fn corte_de(
+    runtime: &'static tokio::runtime::Runtime,
+    ficha: mysql_async::OptsBuilder,
+    thread: u32,
+) -> Corte {
+    Arc::new(move || {
+        let (ficha, alvo) = (ficha.clone(), thread);
+        runtime.spawn(async move {
+            // Uma ligação nova custa um aperto de mão, e o pedido não pode segurar
+            // a conversa que já desistiu: com o endereço mudo, cinco segundos é o
+            // teto daqui — e o corte do turno já aconteceu, isto é o extra.
+            let tentativa = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                mysql_async::Conn::new(ficha),
+            )
+            .await;
+            let Ok(Ok(mut outra)) = tentativa else { return };
+            let _ = outra.query_drop(format!("KILL QUERY {alvo}")).await;
+        });
     })
 }
 
 fn esperar<T>(
     runtime: &'static tokio::runtime::Runtime,
+    parada: Option<Parada>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    esperar_prazo(runtime, None, futuro)
+    esperar_prazo(runtime, None, parada, None, futuro)
 }
 
 impl Mysql {
-    pub fn abrir(conexao: &Conexao) -> Result<Self> {
+    pub fn abrir(conexao: &Conexao, parada: Option<Parada>) -> Result<Self> {
         conferir_canal(conexao)?;
         let senha = conexao.senha()?;
         let runtime = super::agendador()?;
         let prazo = super::prazo_de(conexao);
-        let conexao = esperar(runtime, async {
-            mysql_async::Conn::new(opcoes_de(conexao, senha.as_str()))
-                .await
-                .map_err(erro_abrir)
-        })?;
-        Ok(Self { runtime, conexao, prazo })
+        let ficha = opcoes_de(conexao, senha.as_str());
+        // A parada vale na abertura: um host que não responde deixava o `Conn::new`
+        // na mão do sistema operacional, e era ali que o `Parar` mais esperava.
+        let conexao = esperar(
+            runtime,
+            parada.clone(),
+            async { mysql_async::Conn::new(ficha.clone()).await.map_err(erro_abrir) },
+        )?;
+        // A alça de cancelamento nasce com a conexão porque é o aperto de mão que
+        // traz o `id()` do servidor — sem ele não há como dizer qual consulta matar.
+        let corte = corte_de(runtime, ficha, conexao.id());
+        Ok(Self { runtime, conexao, prazo, parada, corte: Some(corte) })
     }
 
     /// As linhas de uma declaração, no máximo até o teto e no máximo até o prazo
@@ -296,7 +331,12 @@ impl Mysql {
         params: mysql_async::Params,
         teto: usize,
     ) -> Result<Vec<mysql_async::Row>> {
-        esperar_prazo(self.runtime, self.prazo, async {
+        esperar_prazo(
+            self.runtime,
+            self.prazo,
+            self.parada.clone(),
+            self.corte.clone(),
+            async {
             let mut resultado = self.conexao.exec_iter(sql, params).await.map_err(erro)?;
             let mut linhas = Vec::new();
             // O teto está no laço e não só no `LIMIT`: o que materializa o
@@ -321,7 +361,12 @@ impl Mysql {
     /// Uma escrita, com o número de linhas que o banco reportou. Cai sob o mesmo
     /// prazo da leitura: escrita pendurada custa a conversa tanto quanto.
     fn escrita(&mut self, sql: &str, params: mysql_async::Params) -> Result<u64> {
-        esperar_prazo(self.runtime, self.prazo, async {
+        esperar_prazo(
+            self.runtime,
+            self.prazo,
+            self.parada.clone(),
+            self.corte.clone(),
+            async {
             let resultado = self.conexao.exec_iter(sql, params).await.map_err(erro)?;
             Ok(resultado.affected_rows())
         })
@@ -498,7 +543,12 @@ impl Motor for Mysql {
             bail!(tr("erros.bancoSqlVazio", &[]));
         }
         let preparada =
-            esperar_prazo(self.runtime, self.prazo, async {
+            esperar_prazo(
+            self.runtime,
+            self.prazo,
+            self.parada.clone(),
+            self.corte.clone(),
+            async {
                 self.conexao.prep(declaracao).await.map_err(erro)
             })?;
         // O banco mesmo classifica: uma declaração que devolve colunas é
@@ -509,7 +559,12 @@ impl Motor for Mysql {
             .map(|coluna| coluna.name_str().into_owned())
             .collect::<Vec<_>>();
         if colunas.is_empty() {
-            let afetadas = esperar_prazo(self.runtime, self.prazo, async {
+            let afetadas = esperar_prazo(
+            self.runtime,
+            self.prazo,
+            self.parada.clone(),
+            self.corte.clone(),
+            async {
                 let resultado = self
                     .conexao
                     .exec_iter(&preparada, mysql_async::Params::Empty)
@@ -525,7 +580,12 @@ impl Motor for Mysql {
         // — alargar colunas é escolha de quem redigiu o SQL, não do leitor.
         let teto = teto_de_leitura(limite);
         let sql = format!("SELECT * FROM ({declaracao}) AS `__aether_consulta__` LIMIT {teto}");
-        let saida = esperar_prazo(self.runtime, self.prazo, async {
+        let saida = esperar_prazo(
+            self.runtime,
+            self.prazo,
+            self.parada.clone(),
+            self.corte.clone(),
+            async {
             let mut resultado = self.conexao.query_iter(sql.as_str()).await.map_err(erro)?;
             let mut linhas = Vec::new();
             while linhas.len() < teto {
@@ -558,9 +618,11 @@ fn erro_abrir(e: mysql_async::Error) -> anyhow::Error {
 
 /// O canal do MySQL agora existe de verdade: o driver é compilado com o
 /// `rustls` (`default-rustls-ring`) e a marca ligada manda `SslOpts` com as
-/// raízes do Windows. Não há mais o que recusar antes de tocar a rede — quem
-/// recusa, quando o servidor não fala TLS ou o certificado não confere, é o
-/// próprio driver, com a causa na mensagem.
+/// raízes embutidas no driver — o pacote Mozilla, não o repositório do Windows
+/// (`ssl_do_dono` explica por que o caminho das raízes do sistema não é público
+/// aqui). Não há mais o que recusar antes de tocar a rede — quem recusa, quando
+/// o servidor não fala TLS ou o certificado não confere, é o próprio driver, com
+/// a causa na mensagem.
 ///
 /// A marca desligada continua sendo texto puro, e isso é escolha do dono: o
 /// MySQL aceita, e o chip da lista diz "sem TLS".
@@ -693,11 +755,171 @@ mod tests {
     #[test]
     fn uma_ida_longa_volta_com_o_resultado() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
-        let resultado = esperar(runtime, async {
+        let resultado = esperar(runtime, None, async {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Ok::<u32, anyhow::Error>(7)
         });
         assert_eq!(resultado.expect("sem prazo, a ida termina"), 7);
+    }
+
+    /// Os cinco motores de rede recebiam a parada do turno e faziam de conta: o
+    /// `block_on` ia até o próprio fim, e um `Parar` apertado durante uma consulta
+    /// devolvia a conversa deixando a ida correr. A corrida está em
+    /// `motor::correndo_com_parada`, e estes quatro testes são dela daqui de dentro
+    /// — o mesmo desenho da roda de `local/web.rs` (REDE §15), medido sem servidor
+    /// porque a espera de um servidor mudo é um futuro que não acaba.
+    #[test]
+    fn a_parada_do_turno_corta_a_espera_de_um_servidor_mudo() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let partida = std::time::Instant::now();
+        let erro = esperar(
+            runtime,
+            Some(std::sync::Arc::new(|| true)),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("parada acesa não espera o servidor");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A parada que acende durante a espera — o `Parar` apertado no meio da
+    /// consulta. O contador de leituras é a prova de que a espera pergunta de
+    /// novo: uma leitura única devolve a mesma resposta, trinta segundos depois.
+    #[test]
+    fn a_parada_acendida_no_meio_da_espera_corta_a_espera() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let lidas = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contador = lidas.clone();
+        let parada: super::super::Parada = std::sync::Arc::new(move || {
+            contador.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3
+        });
+        let partida = std::time::Instant::now();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            None,
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("a parada acendeu no meio da espera");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(5),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+        assert!(
+            lidas.load(std::sync::atomic::Ordering::Relaxed) >= 3,
+            "a parada foi lida {} vezes",
+            lidas.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    /// A parada baixa deixa a ida chegar; sem este teste, um `ate_parada` que
+    /// acorda sem olhar quem chamou cortaria toda consulta normal — foi o mutante
+    /// C desta roda, e é aqui que ele morreu.
+    #[test]
+    fn a_parada_baixa_deixa_a_consulta_chegar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let parada: super::super::Parada = std::sync::Arc::new(|| false);
+        let resultado = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            None,
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        );
+        assert_eq!(resultado.expect("a ida termina"), 7);
+    }
+
+    /// O `poll` da viagem é onde o driver fala com o mundo. Uma parada já acesa
+    /// não pode deixar a ida começar — é o teste que entrega a ordem leitura/tick
+    /// dentro de `ate_parada`, e o único que matou o mutante B desta roda.
+    #[test]
+    fn uma_parada_ja_acendida_nao_deixa_a_ida_comecar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let polida = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = polida.clone();
+        let erro = esperar(
+            runtime,
+            Some(std::sync::Arc::new(|| true)),
+            async move {
+                marca.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("parada acesa devolve resultado mesmo assim");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            !polida.load(std::sync::atomic::Ordering::Relaxed),
+            "a viagem foi polida com a parada já acesa"
+        );
+    }
+
+    /// O outro lado do fio, e o único que um futuro emprestado não prova: a
+    /// parada que `abrir_para` entrega é a mesma que a própria abertura disputa.
+    /// Contra uma porta fechada de `127.0.0.1` — não é servidor de ninguém e
+    /// devolve recusa em vez de silenciar — a abertura sem guarda leva dois
+    /// segundos e `erros.bancoAbrir`; com a parada acesa volta
+    /// `pedidoCancelado` antes de um segundo, e o soquete nunca é tentado.
+    #[test]
+    fn a_parada_corta_antes_de_abrir_o_canal() {
+        let mut conexao = conexao_de_teste(Tipo::Mysql);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        // `Mysql` não é `Debug` (a conexão do driver não é), então a recusa é lida à mão.
+        let erro = match Mysql::abrir(&conexao, Some(std::sync::Arc::new(|| true))) {
+            Ok(_) => panic!("com a parada acesa, o canal não deveria abrir"),
+            Err(erro) => erro,
+        };
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A outra metade do par, e ela é o que dá sentido ao `< 1 s` do teste
+    /// anterior: com a parada baixa, o mesmo endereço chega ao `mysql_async` e
+    /// demora. Medido nesta máquina — 2,048 s até o `os error 10061` que o driver
+    /// embrulha em `erros.bancoAbrir`. Uma porta que silenciasse em vez de recusar
+    /// esticaria esta espera, e é por isso que o endereço é o de casa.
+    #[test]
+    fn sem_a_parada_o_mesmo_endereco_chega_ao_driver() {
+        let mut conexao = conexao_de_teste(Tipo::Mysql);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        let erro = match Mysql::abrir(&conexao, Some(std::sync::Arc::new(|| false))) {
+            Ok(_) => panic!("não há MySQL nesta porta"),
+            Err(erro) => erro,
+        };
+        let espera = partida.elapsed();
+        assert!(!erro.to_string().contains("cancelado"), "parada baixa: {erro}");
+        assert!(
+            erro.to_string().starts_with(&tr("erros.bancoAbrir", &[("detalhe", "")]).trim_end()),
+            "quem respondeu não foi o motorista: {erro}"
+        );
+        assert!(
+            espera >= std::time::Duration::from_millis(1500),
+            "sem a guarda a ida levou {espera:?}: se o soquete recusa em milissegundos, \
+             o `< 1 s` do teste irmão não prova nada"
+        );
     }
 
     /// O cadastro promete: «cada motor que sabe falar TLS obedece». O driver

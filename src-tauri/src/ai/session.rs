@@ -12,13 +12,14 @@ use super::chat::{
 };
 use super::compactacao::{self, Resumo};
 use super::derrame;
-use super::engine::{Emission, Engine, SamplingParams, StopReason};
+use super::engine::{Emission, Gerador, Prompt, SamplingParams, StopReason};
 use super::memoria::Achado;
 use super::router::Choice;
 use crate::idiomas::{self, tr};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -166,6 +167,10 @@ pub struct Medicao {
     /// Zero é a conversa inteira ao pé da letra; um número aqui é o modelo
     /// dizendo que leu o começo da conversa condensado — e mostrando que leu.
     pub dobradas: usize,
+    /// Se a conta de tokens é estimada — o serviço que respondeu não conta. A
+    /// tela escreve "≈" na frente, porque um número contado de longe não é a
+    /// medida que ninguém fez.
+    pub entrada_estimada: bool,
 }
 
 impl Medicao {
@@ -180,6 +185,7 @@ impl Medicao {
         decode_ms: u64,
         stop: StopReason,
         dobradas: usize,
+        entrada_estimada: bool,
     ) -> Self {
         Self {
             prompt_tokens,
@@ -199,6 +205,7 @@ impl Medicao {
             },
             stop,
             dobradas,
+            entrada_estimada,
         }
     }
 }
@@ -521,8 +528,8 @@ fn fronteiras(history: &[ChatMessage], desde: usize) -> Vec<usize> {
 /// `pub(crate)` não é folga de visibilidade: é a bancada conferir a decisão
 /// mesma que o turno obedece, caso a caso, com o motor real em placa.
 pub(crate) enum Encaixe {
-    /// Cabe. Os tokens do prompt e quantas mensagens entraram como resumo.
-    Cabe { ids: Vec<u32>, dobradas: usize },
+    /// Cabe. O prompt medido e quantas mensagens entraram como resumo.
+    Cabe { prompt: Prompt, dobradas: usize },
     /// Não cabe. Dobre as mensagens de `desde` até `ate` no resumo e meça de
     /// novo; `ate` é fronteira de turno, nunca meio de resposta.
     Dobre { desde: usize, ate: usize },
@@ -547,14 +554,14 @@ pub(crate) enum Encaixe {
 /// assistente. Ela conta na medida porque ocupa a janela igual a qualquer token
 /// lido.
 pub(crate) fn encaixe(
-    engine: &Engine,
+    gerador: &dyn Gerador,
     template: &ChatTemplate,
     history: &[ChatMessage],
     config: &TurnConfig,
     cabecilha: Option<&str>,
     resumo: Option<&Resumo>,
 ) -> Result<Encaixe> {
-    let janela = engine.context();
+    let janela = gerador.janela();
     let limite = compactacao::limite(janela, config.params.max_tokens);
     let macio = compactacao::limite_macio(janela, config.params.max_tokens);
     let base = usize::from(history.first().map(|m| m.role == "system").unwrap_or(false));
@@ -563,7 +570,7 @@ pub(crate) fn encaixe(
     // `com_resumo` é o que distingue "o que está de pé agora" de "o que sobra
     // depois de dobrar": na segunda conta o texto velho sai e o resumo novo —
     // ainda não escrito — entra mais adiante, com o teto dele reservado.
-    let medir = |cabeca: usize, com_resumo: bool| -> Result<Vec<u32>> {
+    let medir = |cabeca: usize, com_resumo: bool| -> Result<Prompt> {
         let mut recorte = Vec::with_capacity(base + 1 + history.len() - cabeca);
         recorte.extend_from_slice(&history[..base]);
         if com_resumo {
@@ -574,27 +581,28 @@ pub(crate) fn encaixe(
         recorte.extend_from_slice(&history[cabeca..]);
         let conversa =
             com_estado(&recorte, config.memoria.as_deref(), config.pastas.as_deref());
-        let prompt = template
+        let texto = template
             .render(&conversa, config.tools, config.enable_thinking)
             .context(tr("erros.renderizarConversa", &[]))?;
-        let mut ids = compactacao::codificar(engine, prompt.as_str())?;
-        if let Some(texto) = cabecilha {
-            ids.extend(compactacao::codificar(engine, texto)?);
-        }
-        Ok(ids)
+        let texto = match cabecilha {
+            Some(cabeca) => format!("{texto}{cabeca}"),
+            None => texto,
+        };
+        let ids = gerador.codificar(&texto)?;
+        Ok(Prompt { texto, ids })
     };
 
     // Cortar em `desde` é não cortar nada agora: o que está de pé, com o resumo
     // que já existe.
-    let ids = medir(desde, true)?;
-    if ids.len() <= macio {
-        return Ok(Encaixe::Cabe { ids, dobradas: desde - base });
+    let prompt = medir(desde, true)?;
+    if prompt.ids.len() <= macio {
+        return Ok(Encaixe::Cabe { prompt, dobradas: desde - base });
     }
 
     let dobras = fronteiras(history, desde);
     let resumiveis = match ultima_fronteira_cabe(&dobras, &|ate| {
         compactacao::resumo_cabe(
-            engine,
+            gerador,
             template,
             resumo.map(|r| r.texto.as_str()),
             &history[desde..ate],
@@ -610,16 +618,16 @@ pub(crate) fn encaixe(
         None => &[],
     };
     let teto_dobrado = limite.saturating_sub(compactacao::RESERVA);
-    let Some(ate) = cabeca_que_cabe(resumiveis, teto_dobrado, &|i| Ok(medir(i, false)?.len()))?
+    let Some(ate) = cabeca_que_cabe(resumiveis, teto_dobrado, &|i| Ok(medir(i, false)?.ids.len()))?
     else {
         // Nada a dobrar, ou o que sobra ainda não cabe — com a janela do modelo
         // inteiro dentro, o que não couber é maior que a conversa.
-        if ids.len() <= limite {
-            return Ok(Encaixe::Cabe { ids, dobradas: desde - base });
+        if prompt.ids.len() <= limite {
+            return Ok(Encaixe::Cabe { prompt, dobradas: desde - base });
         }
         let minima = dobras.last().copied().unwrap_or(desde);
-        let pedido = medir(minima, true)?.len();
-        let fixo = medir(history.len(), false)?.len();
+        let pedido = medir(minima, true)?.ids.len();
+        let fixo = medir(history.len(), false)?.ids.len();
         return Ok(Encaixe::SemLugar { janela, fixo, pedido });
     };
     Ok(Encaixe::Dobre { desde, ate })
@@ -635,13 +643,13 @@ pub(crate) fn encaixe(
 /// `None` é a verdade dita, não um zero inventado: ainda não há um turno inteiro
 /// atrás do resumo atual para comprimir.
 pub fn dobras_pedidas(
-    engine: &Engine,
+    gerador: &dyn Gerador,
     template: &ChatTemplate,
     history: &[ChatMessage],
     resumo: Option<&Resumo>,
 ) -> Result<Option<(usize, usize)>> {
     corte_pedido(history, resumo, &|trecho| {
-        compactacao::resumo_cabe(engine, template, resumo.map(|r| r.texto.as_str()), trecho)
+        compactacao::resumo_cabe(gerador, template, resumo.map(|r| r.texto.as_str()), trecho)
     })
 }
 
@@ -724,24 +732,165 @@ pub struct FeitoDeDobra {
     pub tokens: usize,
 }
 
+/// O que uma chamada devolve ao laço, medida pela própria thread que a rodou.
+/// `cancelada` diz que o trabalho não foi feito porque o turno caiu fora antes de
+/// a thread começar — o lote devolve o buraco marcado em vez de um sucesso.
+pub(crate) struct Execucao {
+    pub ok: bool,
+    pub texto: String,
+    pub vista: Option<serde_json::Value>,
+    pub ms: u64,
+    pub cancelada: bool,
+}
+
+impl Execucao {
+    fn falha(texto: String, ms: u64, cancelada: bool) -> Self {
+        Self { ok: false, texto, vista: None, ms, cancelada }
+    }
+}
+
+/// Como uma rodada executa um trecho das chamadas que o modelo pediu.
+enum Lote {
+    /// Uma chamada sozinha, na ordem pedida: é o caminho de sempre para quem
+    /// escreve, apaga ou fala com o mundo.
+    Serial(usize),
+    /// Duas ou mais chamadas de leitura seguidas: podem rodar juntas porque
+    /// nenhuma delas muda o que a outra lê.
+    Paralelo(Vec<usize>),
+}
+
+/// O recorte de uma rodada em lotes. Só entram no paralelo as chamadas cujo nome
+/// o chamador declarou como `ReadOnly` — o efeito é do cadastro da ferramenta
+/// (`ToolInfo::effect`), não uma suposição daqui. Uma corrida de uma chamada só
+/// volta a ser serial: não há com quem se sobrepor, e o caminho dela continua
+/// exatamente o de antes. Uma chamada que escreve quebra a corrida: o modelo pôs
+/// as pedidas numa ordem, e "escreve X e depois lê X" é uma dependência real.
+fn lotes_de(calls: &[ToolCall], somente_leitura: &HashSet<String>) -> Vec<Lote> {
+    let mut lotes: Vec<Lote> = Vec::new();
+    for (i, call) in calls.iter().enumerate() {
+        if !somente_leitura.contains(&call.name) {
+            lotes.push(Lote::Serial(i));
+            continue;
+        }
+        match lotes.last_mut() {
+            Some(Lote::Paralelo(corrida)) => corrida.push(i),
+            _ => lotes.push(Lote::Paralelo(vec![i])),
+        }
+    }
+    lotes
+        .into_iter()
+        .map(|lote| match lote {
+            Lote::Paralelo(corrida) if corrida.len() < 2 => Lote::Serial(corrida[0]),
+            outro => outro,
+        })
+        .filter(|lote| match lote {
+            Lote::Paralelo(corrida) => !corrida.is_empty(),
+            Lote::Serial(_) => true,
+        })
+        .collect()
+}
+
+/// Roda uma chamada e cronometra do jeito que o cartão mostra. Um `Err` é
+/// resultado, não fim de turno: o modelo precisa ler que a ferramenta não rodou
+/// para não afirmar que rodou.
+fn roda_uma(
+    call: &ToolCall,
+    run_tool: &(dyn Fn(&ToolCall) -> Result<ToolOutcome> + Sync),
+    cancel: &AtomicBool,
+) -> Execucao {
+    if cancel.load(Ordering::Relaxed) {
+        return Execucao::falha(tr("erros.pedidoCancelado", &[]), 0, true);
+    }
+    let inicio = std::time::Instant::now();
+    let (ok, texto, vista) = match run_tool(call) {
+        Ok(saida) => (true, saida.text, saida.vista),
+        Err(error) => (false, format!("{error:#}"), None),
+    };
+    let ms = inicio.elapsed().as_millis() as u64;
+    // O token pode ter caído enquanto a ferramenta trabalhava: o executor já corta
+    // por dentro, e aqui o lote inteiro fica sabendo que aquele buraco é
+    // cancelamento e não resposta.
+    let cancelada = cancel.load(Ordering::Relaxed);
+    Execucao { ok, texto, vista, ms, cancelada }
+}
+
+/// As chamadas de leitura de uma corrida, juntas. O resultado sai **na ordem
+/// pedida**, não na ordem de término: o histórico e os cartões são numerados pelo
+/// índice da corrida, e uma thread que termina antes não tem o direito de trocar
+/// de lugar com a irmã.
+///
+/// `thread::scope` é o que garante que o lote fecha com todas as threads dele
+/// mortas: sair daqui com uma thread solta seria escrever no histórico por fora
+/// do turno. Uma chamada que entra em pânico vira resultado errado em vez de
+/// derrubar as irmãs que já terminaram — no caminho serial o pânico sempre caiu
+/// no chão do turno, e aqui ele não pode levar os cartões das outras.
+fn roda_em_lote(
+    calls: &[ToolCall],
+    indices: &[usize],
+    cancel: &AtomicBool,
+    run_tool: &(dyn Fn(&ToolCall) -> Result<ToolOutcome> + Sync),
+) -> Vec<Execucao> {
+    std::thread::scope(|escopo| {
+        let alças: Vec<(usize, _)> = indices
+            .iter()
+            .map(|&i| {
+                let alça = escopo.spawn(move || {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        roda_uma(&calls[i], run_tool, cancel)
+                    }))
+                    .unwrap_or_else(|_| {
+                        let ms = 0;
+                        Execucao::falha(
+                            format!("a ferramenta {} caiu antes de devolver resultado", calls[i].name),
+                            ms,
+                            cancel.load(Ordering::Relaxed),
+                        )
+                    })
+                });
+                (i, alça)
+            })
+            .collect();
+        let mut saída = Vec::with_capacity(alças.len());
+        for (i, alça) in alças {
+            // `join` só devolve `Err` se o próprio `catch_unwind` tiver caído junto
+            // com a thread; o buraco continua marcado como erro de ferramenta.
+            saída.push(alça.join().unwrap_or_else(|_| {
+                Execucao::falha(
+                    format!("a ferramenta {} caiu antes de devolver resultado", calls[i].name),
+                    0,
+                    cancel.load(Ordering::Relaxed),
+                )
+            }));
+        }
+        saída
+    })
+}
+
 /// Um turno completo: gera, executa as ferramentas que o modelo pediu e volta a
 /// gerar com os resultados, até responder em prosa ou atingir o teto de rodadas.
+///
+/// `somente_leitura` são os nomes qualificados das ferramentas cujo efeito
+/// declarado é `ReadOnly`: só estes se sobrepem dentro de uma rodada. Quem
+/// escreve, apaga ou sai pela rede continua uma por vez, porque o gate Ask é uma
+/// fila de uma resposta por vez e porque o efeito de uma chamada pode ser justamente
+/// o que a próxima ia ler.
 pub fn run_turn(
-    engine: &mut Engine,
+    gerador: &mut dyn Gerador,
     template: &ChatTemplate,
     history: &Mutex<Vec<ChatMessage>>,
     config: &TurnConfig<'_>,
     turn_id: u64,
     cancel: &AtomicBool,
+    somente_leitura: &HashSet<String>,
     mut emit: impl FnMut(SessionEventKind),
-    mut run_tool: impl FnMut(&ToolCall) -> Result<ToolOutcome>,
+    run_tool: impl Fn(&ToolCall) -> Result<ToolOutcome> + Sync,
     mut persistir_resumo: impl FnMut(&Resumo, &FeitoDeDobra) -> Result<()>,
 ) -> Result<TurnOutcome> {
     // O que fecha um turno é o vocabulário do modelo que está em memória, e não
     // um marcador suposto: um arquivo cujo EOS é outro token pararia sempre no
     // limite de tokens. O marcador de turno continua na lista porque um modelo
     // que desanda a repetir ChatML precisa de onde cair.
-    let mut stop: Vec<String> = engine.paradas().to_vec();
+    let mut stop: Vec<String> = gerador.paradas();
     if !stop.iter().any(|s| s == TURN_MARKER) {
         stop.push(TURN_MARKER.to_string());
     }
@@ -780,17 +929,17 @@ pub fn run_turn(
         // A conversa viva, fora do lock: dobrar é um turno de geração, e segurar
         // o histórico enquanto o modelo escreve é prender a tela que o lê.
         let conversa = trava_historico(history).to_vec();
-        let (ids, dobradas) = loop {
+        let (prompt, dobradas) = loop {
             let decidido =
-                encaixe(engine, template, &conversa, config, cabecilha.as_deref(), resumo.as_ref())?;
+                encaixe(gerador, template, &conversa, config, cabecilha.as_deref(), resumo.as_ref())?;
             match decidido {
-                Encaixe::Cabe { ids, dobradas } => break (ids, dobradas),
+                Encaixe::Cabe { prompt, dobradas } => break (prompt, dobradas),
                 Encaixe::Dobre { desde, ate } => {
                     if cancel.load(Ordering::Relaxed) {
                         bail!(tr("erros.pedidoCancelado", &[]));
                     }
                     let (texto, gasto, lidas) = compactacao::dobrar(
-                        engine,
+                        gerador,
                         template,
                         config.params,
                         resumo.as_ref().map(|r| r.texto.as_str()),
@@ -848,40 +997,45 @@ pub fn run_turn(
         // A cabeceira já é o começo da chamada: o que vem dela em diante não é
         // prosa para mostrar, são o caminho e o corpo do arquivo.
         let em_chamada = cabecilha.is_some();
-        let generation = engine.generate(&ids, config.params, &stop, cancel, |emission| {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let replaced = match emission {
-                Emission::Delta(piece) => {
-                    raw.push_str(&piece);
-                    false
+        // O escopo existe pelo empréstimo: `ao_emitir` segura `raw` e `emit` por
+        // mutável, e os dois continuam sendo lidos logo abaixo, depois da geração.
+        let generation = {
+            let mut ao_emitir = |emission: Emission| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
                 }
-                Emission::Replace(text) => {
-                    raw = text;
-                    true
+                let replaced = match emission {
+                    Emission::Delta(piece) => {
+                        raw.push_str(&piece);
+                        false
+                    }
+                    Emission::Replace(text) => {
+                        raw = text;
+                        true
+                    }
+                };
+                if em_chamada {
+                    return;
                 }
+                let start = answer_start(&raw, config.enable_thinking);
+                if config.enable_thinking {
+                    let close = raw.find(THINK_CLOSE).unwrap_or(raw.len());
+                    let open = raw.find(THINK_OPEN).map(|i| i + THINK_OPEN.len()).unwrap_or(0);
+                    if close > open && close > thought {
+                        emit(SessionEventKind::Thinking { text: raw[open..close].to_string() });
+                        thought = close;
+                    }
+                }
+                let end = visible_end(&raw, start);
+                if replaced {
+                    emit(SessionEventKind::Replace { text: raw[start..end].to_string() });
+                } else if end > shown {
+                    emit(SessionEventKind::Delta { text: raw[shown..end].to_string() });
+                }
+                shown = end;
             };
-            if em_chamada {
-                return;
-            }
-            let start = answer_start(&raw, config.enable_thinking);
-            if config.enable_thinking {
-                let close = raw.find(THINK_CLOSE).unwrap_or(raw.len());
-                let open = raw.find(THINK_OPEN).map(|i| i + THINK_OPEN.len()).unwrap_or(0);
-                if close > open && close > thought {
-                    emit(SessionEventKind::Thinking { text: raw[open..close].to_string() });
-                    thought = close;
-                }
-            }
-            let end = visible_end(&raw, start);
-            if replaced {
-                emit(SessionEventKind::Replace { text: raw[start..end].to_string() });
-            } else if end > shown {
-                emit(SessionEventKind::Delta { text: raw[shown..end].to_string() });
-            }
-            shown = end;
-        })?;
+            gerador.gerar(&prompt, config.params, &stop, cancel, &mut ao_emitir)?
+        };
         let cabecilha_usada = cabecilha.take();
         // O texto do assistente é a chamada inteira, não o pedaço que saiu
         // depois da cabeceira: é assim que o histórico renderiza o mesmo prompt.
@@ -919,7 +1073,7 @@ pub fn run_turn(
             && retomada_cabe(
                 generation.prompt_tokens,
                 generation.generated_tokens,
-                engine.context(),
+                gerador.janela(),
                 config.params.max_tokens,
                 continuacoes,
             )
@@ -978,6 +1132,7 @@ pub fn run_turn(
                 decode_ms,
                 generation.stop,
                 dobradas,
+                gerador.conta_estimada(),
             );
             emit(SessionEventKind::Done { text: text.clone(), rounds, medicao });
             return Ok(TurnOutcome { turn_id, text, thinking, rounds, medicao, resumo });
@@ -993,35 +1148,79 @@ pub fn run_turn(
 
         push(history, assistente_da_chamada(&answer, &calls, &nomes));
 
-        for call in &calls {
-            if cancel.load(Ordering::Relaxed) {
-                bail!(tr("erros.pedidoCancelado", &[]));
+        for lote in lotes_de(&calls, somente_leitura) {
+            match lote {
+                Lote::Serial(i) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        bail!(tr("erros.pedidoCancelado", &[]));
+                    }
+                    let call = &calls[i];
+                    emit(SessionEventKind::ToolCall {
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                    });
+                    let execução = roda_uma(call, &run_tool, cancel);
+                    if cancel.load(Ordering::Relaxed) || execução.cancelada {
+                        // Interrompido no meio do lote: nada desta chamada entra no
+                        // histórico, como entrava antes.
+                        bail!(tr("erros.pedidoCancelado", &[]));
+                    }
+                    let Execucao { ok, texto, vista, ms, .. } = execução;
+                    emit(SessionEventKind::ToolResult {
+                        name: call.name.clone(),
+                        ok,
+                        text: texto.clone(),
+                        vista,
+                        ms,
+                    });
+                    // A pessoa vê o resultado inteiro; o histórico recebe uma janela
+                    // declarada como janela, com o corpo guardado atrás do id.
+                    let para_modelo = texto_para_modelo(config.derrame.as_ref(), ok, texto);
+                    push(history, ChatMessage::new("tool", para_modelo));
+                }
+                Lote::Paralelo(indices) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        bail!(tr("erros.pedidoCancelado", &[]));
+                    }
+                    // Os cartões abrem na ordem pedida, antes de qualquer resultado:
+                    // um cartão fora de ordem é o defeito que a frente de identidade
+                    // passou dias fechando, e aqui ele nasceria do término.
+                    for &i in &indices {
+                        emit(SessionEventKind::ToolCall {
+                            name: calls[i].name.clone(),
+                            arguments: calls[i].arguments.clone(),
+                        });
+                    }
+                    let execuções = roda_em_lote(&calls, &indices, cancel, &run_tool);
+                    // A espera aqui é pelo `join` de cada thread, não pelo resto do
+                    // lote: o `CancellationToken` do turno corta por dentro do
+                    // executor, então uma chamada em voo devolve erro de cancelamento
+                    // em vez de terminarmos o trabalho. Não é parada instantânea de
+                    // um processo já começado — é o mesmo teto que o caminho serial
+                    // sempre teve.
+                    if cancel.load(Ordering::Relaxed)
+                        || execuções.iter().any(|e| e.cancelada)
+                    {
+                        // Lote cancelado não entra no histórico nem por metade: as
+                        // linhas `tool` desta rodada são todas escritas depois do
+                        // join, e aqui elas são descartadas juntas.
+                        bail!(tr("erros.pedidoCancelado", &[]));
+                    }
+                    for (i, execução) in indices.iter().zip(execuções) {
+                        let call = &calls[*i];
+                        let Execucao { ok, texto, vista, ms, .. } = execução;
+                        emit(SessionEventKind::ToolResult {
+                            name: call.name.clone(),
+                            ok,
+                            text: texto.clone(),
+                            vista,
+                            ms,
+                        });
+                        let para_modelo = texto_para_modelo(config.derrame.as_ref(), ok, texto);
+                        push(history, ChatMessage::new("tool", para_modelo));
+                    }
+                }
             }
-            emit(SessionEventKind::ToolCall {
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
-            });
-            let inicio = std::time::Instant::now();
-            let (ok, text, vista) = match run_tool(call) {
-                Ok(saida) => (true, saida.text, saida.vista),
-                // O erro real vai ao modelo: ele precisa saber que a ferramenta
-                // não rodou para não afirmar que rodou.
-                Err(error) => (false, format!("{error:#}"), None),
-            };
-            if cancel.load(Ordering::Relaxed) {
-                bail!(tr("erros.pedidoCancelado", &[]));
-            }
-            emit(SessionEventKind::ToolResult {
-                name: call.name.clone(),
-                ok,
-                text: text.clone(),
-                vista,
-                ms: inicio.elapsed().as_millis() as u64,
-            });
-            // A pessoa vê o resultado inteiro; o histórico recebe uma janela
-            // declarada como janela, com o corpo guardado atrás do id.
-            let para_modelo = texto_para_modelo(config.derrame.as_ref(), ok, text);
-            push(history, ChatMessage::new("tool", para_modelo));
         }
     }
 }
@@ -1565,5 +1764,261 @@ mod tests {
         assert!(!retomada_cabe(7500, 400, 4096, 400, 0));
         // A rede de segurança continua valendo com espaço de sobra.
         assert!(!retomada_cabe(1988, 400, 8192, 400, CONTINUACOES_MAX));
+    }
+
+    // ---- O lote paralelo de uma rodada -------------------------------------
+    //
+    // Nenhuma destas provas dorme. Onde a fixture precisa ter certeza de que a
+    // irmã está de pé, ela espera um contador compartilhado até um teto declared
+    // (`TETO_DE_ESPERA`), que só é alcançado no caso quebrado — e aí o teste falha
+    // em vez de pendurar a suíte.
+
+    const TETO_DE_ESPERA: std::time::Duration = std::time::Duration::from_millis(4_000);
+
+    use std::sync::atomic::AtomicUsize;
+
+    fn chamada(nome: &str) -> ToolCall {
+        ToolCall { name: nome.to_string(), arguments: serde_json::Value::Object(serde_json::Map::new()) }
+    }
+
+    /// Trabalho de verdade, com largura medível: não é `sleep`, é aritmética que o
+    /// otimizador não apaga (`black_box` na entrada e na saída).
+    fn ofega(volts: u64) -> u64 {
+        let mut acc = std::hint::black_box(volts);
+        for i in 0..volts {
+            acc = std::hint::black_box(acc.wrapping_mul(31).wrapping_add(i));
+        }
+        acc
+    }
+
+    /// Espera até `cond` ou o teto. Devolve `true` se a condição pegou.
+    fn espere(cond: impl Fn() -> bool) -> bool {
+        let prazo = std::time::Instant::now() + TETO_DE_ESPERA;
+        while !cond() {
+            if std::time::Instant::now() >= prazo {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    /// (a) Duas chamadas de leitura de uma mesma rodada se sobrepõem de fato: cada
+    /// uma registra o instante em que entrou e saiu. A fixture só devolve o
+    /// resultado depois de ver as duas dentro — o que é impossível no laço série,
+    /// onde a segunda chamada só começa quando a primeira já saiu.
+    #[test]
+    fn duas_leituras_da_mesma_rodada_se_sobpoem() {
+        let chamadas = vec![chamada("a"), chamada("b")];
+        let indices = vec![0usize, 1usize];
+        let cancel = AtomicBool::new(false);
+        let dentro = AtomicUsize::new(0);
+        let linhas = Mutex::new(Vec::<(String, std::time::Instant, std::time::Instant)>::new());
+
+        let executora = |call: &ToolCall| -> Result<ToolOutcome> {
+            let entrada = std::time::Instant::now();
+            dentro.fetch_add(1, Ordering::SeqCst);
+            let viu_as_duas = espere(|| dentro.load(Ordering::SeqCst) >= chamadas.len());
+            let largura = ofega(200_000);
+            linhas.lock().unwrap().push((call.name.clone(), entrada, std::time::Instant::now()));
+            Ok(ToolOutcome { text: format!("{}:{largura}:{viu_as_duas}", call.name), vista: None })
+        };
+
+        let saídas = roda_em_lote(&chamadas, &indices, &cancel, &executora);
+
+        assert_eq!(saídas.len(), 2);
+        assert!(saídas.iter().all(|e| e.ok), "o lote devolveu erro: {:?}", saídas.iter().map(|e| &e.texto).collect::<Vec<_>>());
+        // A prova da sobreposição, sem depender de sorte de agendador: a última a
+        // entrar tem de ter entrado antes da primeira a sair.
+        let marcadas = linhas.lock().unwrap();
+        let mais_tardia = marcadas.iter().map(|(_, e, _)| *e).max().expect("duas linhas");
+        let mais_cedo = marcadas.iter().map(|(_, _, s)| *s).min().expect("duas linhas");
+        assert!(
+            mais_tardia < mais_cedo,
+            "as duas leituras não se sobrepuseram: entradas e saídas {:?}",
+            marcadas
+                .iter()
+                .map(|(n, e, s)| (n.clone(), e.elapsed().as_micros(), s.elapsed().as_micros()))
+                .collect::<Vec<_>>()
+        );
+        // E cada uma realmente esperou a irmã: no laço série isto seria `false`.
+        assert!(
+            saídas.iter().all(|e| e.texto.ends_with(":true")),
+            "uma das chamadas terminou sem ver a irmã dentro: {:?}",
+            saídas.iter().map(|e| &e.texto).collect::<Vec<_>>()
+        );
+    }
+
+    /// (b) A ordem no histórico é a ordem em que o modelo pediu, e não a de
+    /// término. A fixture inverte o término de caso pensado: a primeira chamada
+    /// pedida é a última a acabar, porque espera as duas irmãs concluírem.
+    #[test]
+    fn a_ordem_devolvida_e_a_pedida_mesmo_com_o_termino_invertido() {
+        let chamadas = vec![chamada("a"), chamada("b"), chamada("c")];
+        let indices = vec![0usize, 1usize, 2usize];
+        let cancel = AtomicBool::new(false);
+        let concluidas = AtomicUsize::new(0);
+        let fins = Mutex::new(Vec::<(String, std::time::Instant)>::new());
+
+        let executora = |call: &ToolCall| -> Result<ToolOutcome> {
+            if call.name == "a" {
+                // "a" foi pedida primeiro e termina por último, por construção.
+                let esperou = espere(|| concluidas.load(Ordering::SeqCst) >= 2);
+                assert!(esperou, "a fixture não inverteu o término: b e c não concluíram antes de a");
+            } else {
+                let largura = ofega(120_000);
+                concluidas.fetch_add(1, Ordering::SeqCst);
+                std::hint::black_box(largura);
+            }
+            fins.lock().unwrap().push((call.name.clone(), std::time::Instant::now()));
+            Ok(ToolOutcome { text: call.name.clone(), vista: None })
+        };
+
+        let saídas = roda_em_lote(&chamadas, &indices, &cancel, &executora);
+
+        // O que o laço vai empurrar no histórico, linha a linha: índice 0 é "a".
+        assert_eq!(
+            saídas.iter().map(|e| e.texto.clone()).collect::<Vec<_>>(),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()],
+            "o lote devolveu os resultados na ordem de término"
+        );
+        // E a inversão aconteceu mesmo, senão o teste de cima não provou nada.
+        let ordem_de_fim = {
+            let mut marcadas = fins.lock().unwrap().clone();
+            marcadas.sort_by_key(|(_, fim)| *fim);
+            marcadas.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ordem_de_fim.last().map(String::as_str),
+            Some("a"),
+            "a primeira chamada pedida não foi a última a terminar: {ordem_de_fim:?}"
+        );
+    }
+
+    /// (c) O que escreve, apaga ou sai pela rede nunca entra no lote paralelo: o
+    /// recorte só conhece o efeito declarado pelo chamador. E a corrida de uma
+    /// chamada só volta a ser serial, porque não há com quem se sobrepor.
+    #[test]
+    fn quem_tem_efeito_nao_e_leitura_nunca_entra_no_lote_paralelo() {
+        let somente_leitura: HashSet<String> = ["computador__ler_arquivo", "computador__listar_pasta"]
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        let chamadas = vec![
+            chamada("computador__ler_arquivo"),
+            chamada("computador__escrever_arquivo"), // Mutating
+            chamada("computador__ler_arquivo"),
+            chamada("computador__listar_pasta"),
+            chamada("computador__apagar"), // Destructive
+            chamada("computador__buscar_na_web"), // Rede
+            chamada("computador__listar_pasta"),
+            chamada("servidor_terceiro__ler"), // sem declaração: não é leitura
+        ];
+
+        let lotes = lotes_de(&chamadas, &somente_leitura);
+
+        // Cobertura exata: todo índice aparece uma vez, na ordem pedida.
+        let planos = lotes
+            .iter()
+            .flat_map(|lote| match lote {
+                Lote::Serial(i) => vec![*i],
+                Lote::Paralelo(corrida) => corrida.clone(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(planos, (0..chamadas.len()).collect::<Vec<_>>(), "o recorte perdeu ou duplicou chamada");
+
+        for lote in &lotes {
+            match lote {
+                Lote::Paralelo(corrida) => {
+                    assert!(corrida.len() >= 2, "corrida paralela de uma chamada: {corrida:?}");
+                    for i in corrida {
+                        assert!(
+                            somente_leitura.contains(&chamadas[*i].name),
+                            "{} entrou no lote paralelo",
+                            chamadas[*i].name
+                        );
+                    }
+                }
+                Lote::Serial(i) => {
+                    // Uma leitura sozinha pode cair aqui (corrida de uma); o que
+                    // não é leitura jamais foi para o outro lado.
+                    let _ = i;
+                }
+            }
+        }
+        // A forma exata do recorte: [0] série, [1] série, [2,3] juntos, [4] série,
+        // [5] série, [6] série (a leitura depois do `apagar` não tem irmã), [7] série.
+        let formatos = lotes
+            .iter()
+            .map(|lote| match lote {
+                Lote::Serial(i) => format!("s{i}"),
+                Lote::Paralelo(c) => {
+                    let corrida = c.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("+");
+                    format!("p{corrida}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(formatos, "s0,s1,p2+3,s4,s5,s6,s7");
+    }
+
+    /// (d) Cancelamento no meio do lote: o `join` espera as threads do lote
+    /// acabarem (nenhuma fica solta escrevendo depois do turno), todas as
+    /// chamadas voltam marcadas como canceladas — o laço não escreve metade das
+    /// linhas `tool` daquela rodada — e nenhum resultado é contado como sucesso.
+    #[test]
+    fn cancelar_no_meio_do_lote_devolve_tudo_marcado_e_nenhuma_thread_solta() {
+        let chamadas = vec![chamada("a"), chamada("b")];
+        let indices = vec![0usize, 1usize];
+        let cancel = AtomicBool::new(false);
+        let rodadas = AtomicUsize::new(0);
+        let ultimo_fim = Mutex::new(None::<std::time::Instant>);
+
+        let executora = |call: &ToolCall| -> Result<ToolOutcome> {
+            if call.name == "a" {
+                // O dono da máquina apertou parar enquanto "a" rodava.
+                cancel.store(true, Ordering::SeqCst);
+                std::hint::black_box(ofega(50_000));
+            } else {
+                // "b" pode já ter entrado ou não: ou corta na chegada — sem chegar
+                // a tocar na ferramenta — ou espera o token que já caiu. Os dois
+                // caminhos têm de voltar cancelados.
+                let viu = espere(|| cancel.load(Ordering::SeqCst));
+                assert!(viu, "a fixture não viu o cancelamento chegar");
+            }
+            rodadas.fetch_add(1, Ordering::SeqCst);
+            *ultimo_fim.lock().unwrap() = Some(std::time::Instant::now());
+            Ok(ToolOutcome { text: call.name.clone(), vista: None })
+        };
+
+        let saídas = roda_em_lote(&chamadas, &indices, &cancel, &executora);
+        let devolveu = std::time::Instant::now();
+
+        assert!(rodadas.load(Ordering::SeqCst) >= 1, "a chamada que cortou o turno não rodou");
+        // A thread do lote que estava de fato trabalhando terminou **antes** de o
+        // lote devolver: é o `join` do `thread::scope`, não a espera do resto da
+        // rodada. Uma thread solta escreveria aqui depois do turno ter caído fora.
+        let gravado = ultimo_fim.lock().unwrap().take();
+        let fim = gravado.expect("nenhuma ferramenta do lote devolveu antes do lote devolver");
+        assert!(fim <= devolveu, "o lote devolveu com a thread da ferramenta dentro");
+        assert_eq!(saídas.len(), 2);
+        assert!(
+            saídas.iter().all(|e| e.cancelada),
+            "havia resultado não cancelado num lote cancelado: {:?}",
+            saídas.iter().map(|e| (e.texto.clone(), e.ok, e.cancelada)).collect::<Vec<_>>()
+        );
+        // É isto que o laço confere antes de empurrar qualquer linha no
+        // histórico: um lote cancelado não entra nem por metade.
+        assert!(saídas.iter().any(|e| e.cancelada));
+    }
+
+    /// O recorte sem nada declarado como leitura é o laço de antes, chamada por
+    /// chamada: a concorrência é um acréscimo, não uma troca de caminho.
+    #[test]
+    fn sem_leituras_declaradas_a_rodada_continua_serie() {
+        let chamadas = vec![chamada("x"), chamada("y")];
+        let lotes = lotes_de(&chamadas, &HashSet::new());
+        assert!(matches!(lotes[0], Lote::Serial(0)));
+        assert!(matches!(lotes[1], Lote::Serial(1)));
     }
 }

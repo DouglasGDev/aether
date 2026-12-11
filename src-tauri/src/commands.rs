@@ -19,7 +19,7 @@ use crate::mcp::manager::McpManager;
 use crate::mcp::{servidor, tool::ToolInfo};
 use crate::permissions::{AgentMode, ToolEffect};
 use crate::runtime;
-use crate::state::{AiRuntime, AppState};
+use crate::state::{self, AiRuntime, AppState};
 use crate::voz::{self, Ajustes, EstadoVoz, VozEvento};
 use rmcp::model::CallToolResult;
 use serde::Serialize;
@@ -222,18 +222,41 @@ pub struct PastaView {
     pub nome: String,
 }
 
+/// O nome pelo qual a pessoa chama uma pasta concedida: o último trecho do
+/// caminho, ou o caminho inteiro quando ele não tem último trecho (letra de
+/// unidade, `/`). É a mesma função nos dois lados do `@` — a etiqueta que a
+/// barra oferece e o handle que o prompt ensina — porque duas contas de um mesmo
+/// nome é como a barra passa a escrever uma palavra que o modelo não conhece.
+fn nome_da_raiz(raiz: &std::path::Path) -> String {
+    raiz.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| raiz.display().to_string())
+}
+
 fn vista_pastas(pastas: &Pastas) -> Vec<PastaView> {
     pastas
         .raizes
         .iter()
         .map(|raiz| PastaView {
-            nome: raiz
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| raiz.display().to_string()),
+            nome: nome_da_raiz(raiz),
             caminho: raiz.display().to_string(),
         })
         .collect()
+}
+
+/// Como uma pasta concedida entra no prompt: o nome com que a pessoa a chama na
+/// barra (`@nome`) e o caminho que a ferramenta aceita, na mesma linha. O `@`
+/// escreve texto puro — se o prompt só tem o caminho, o nome que a pessoa
+/// escolheu é uma palavra que o modelo nunca viu, e ele responde com um caminho
+/// inventado que a contenção recusa.
+fn pasta_nomendada(raiz: &std::path::Path) -> String {
+    let caminho = raiz.display().to_string();
+    let nome = nome_da_raiz(raiz);
+    if nome == caminho {
+        caminho
+    } else {
+        format!("{nome} ({caminho})")
+    }
 }
 
 #[tauri::command]
@@ -667,13 +690,33 @@ pub async fn model_download(
     let spec = catalog::find(&id)
         .ok_or_else(|| tr("erros.modeloNaoCatalogado", &[("id", &id)]))?;
     let ai = Arc::clone(&state.ai);
-    let cancel = ai
-        .begin_download(&id, spec.dir)
-        .ok_or_else(|| tr("erros.modeloBaixando", &[]))?;
+    // O volume responde antes de o primeiro byte sair da máquina: uma remessa de
+    // dezenas de gigabytes que morre por disco cheio no fim não perde só a espera,
+    // perde também o `.part` que ela mesma escreveu. Sem medição — fora do Windows
+    // — não há conta, e a ausência não vira recusa.
+    if let Some((livre, precisa)) = download::recusa_de_remessa(
+        &ai.models_root,
+        spec,
+        local::sistema::espaco_livre(&ai.models_root),
+    ) {
+        return Err(tr(
+            "erros.discoCurto",
+            &[
+                ("nome", spec.display),
+                ("livre", &crate::ai::alojamento::gibs(livre)),
+                ("precisa", &crate::ai::alojamento::gibs(precisa)),
+            ],
+        ));
+    }
+    let remessa = ai.begin_download(&id, spec.dir).map_err(|recusa| match recusa {
+        state::Recusa::EmCurso => tr("erros.modeloBaixando", &[]),
+        state::Recusa::Pasta { por } => tr("erros.pastaEmCurso", &[("nome", &por)]),
+    })?;
     let root = ai.models_root.clone();
     let done = Arc::clone(&ai);
     let job_id = id.clone();
     tauri::async_runtime::spawn(async move {
+        let cancel = remessa.cancel();
         let emit = {
             let app = app.clone();
             move |event: download::DownloadEvent| {
@@ -690,7 +733,13 @@ pub async fn model_download(
         // `cabecalho::ler`.
         catalog::invalidar(&root, spec);
         done.descartar_ficha(spec);
-        done.end_download(&job_id);
+        // A pasta volta a estar livre antes do evento terminal: a `refresh` que a
+        // tela faz ao receber `done`/`failed` leria o slot ainda ocupado e
+        // recusaria a tentativa que o usuário faz a seguir. Se este corpo morrer
+        // por panic no meio, o `Drop` da remessa devolve a pasta do mesmo jeito —
+        // é por isso que ela não é mais um `end_download` que alguém precisa
+        // lembrar de chamar em cada saída.
+        remessa.concluir();
         match outcome {
             Ok(()) => {}
             // O flag é a prova de que foi o usuário que parou, não uma falha de
@@ -823,6 +872,10 @@ pub async fn chat_reset(state: State<'_, AppState>) -> Result<(), String> {
             // tela e cheia no disco voltaria cheia no próximo arranque.
             if let Some(id) = state.conversas.estado().ativa {
                 state.conversas.gravar(&id, &[], None)?;
+                // E limpar na tela tem de limpar na memória pelo mesmo motivo do
+                // apagar: o texto que não está mais em lugar nenhum não pode ser o
+                // que o índice responde para outra janela.
+                let _ = state.memoria.esquecer_conversa(&id);
             }
             Ok(())
         })
@@ -902,8 +955,19 @@ pub fn conversa_renomear(
     state.conversas.renomear(&id, &titulo).map_err(report)
 }
 
+/// Apagar uma conversa tira o arquivo, o buffer vivo e a **lembrança** dela. As
+/// três pontas, porque as duas primeiras sem a terceira deixariam o texto
+/// vectorizado respondendo em outras janelas: o índice é compartilhado, e ele não
+/// sabe que conversa é apagada até alguém dizer.
+///
+/// Async de propósito: a regravação do índice é um arquivo de dezenas de
+/// megabytes, e um comando síncrono faria esse trabalho na thread da janela — o
+/// clique congelaria a tela exatamente enquanto ela espera a lista nova.
 #[tauri::command]
-pub fn conversa_apagar(state: State<'_, AppState>, id: String) -> Result<conversas::Estado, String> {
+pub async fn conversa_apagar(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<conversas::Estado, String> {
     state
         .ai
         .troca_exclusiva(|| {
@@ -918,6 +982,12 @@ pub fn conversa_apagar(state: State<'_, AppState>, id: String) -> Result<convers
                 session::trava_historico(&state.ai.history).clear();
                 *session::trava_resumo(&state.ai.resumo) = None;
             }
+            // Depois do arquivo: apagar é a promessa que tem de valer mesmo se o
+            // índice estiver ocupado ou o disco recusar a regravação. O motivo da
+            // regravação que não foi fica na tela de memória, onde os outros erros
+            // dela já aparecem; o próximo turno, ou a varredura que estiver em
+            // curso, re-apaga.
+            let _ = state.memoria.esquecer_conversa(&id);
             Ok(state.conversas.estado())
         })
         .map_err(report)
@@ -954,21 +1024,66 @@ pub async fn chat_send(
         return Err(tr("erros.pedidoVazio", &[]));
     }
     let ai = Arc::clone(&state.ai);
-    let manager = Arc::clone(&state.manager);
-    let memoria = Arc::clone(&state.memoria);
-    let pastas = Arc::clone(&state.pastas);
-    let conversas = Arc::clone(&state.conversas);
-    let derrame = state.derrame_path.clone();
-    let compactacoes = state.compactacoes_path.clone();
     let Some(reserva) = ai.reservar_dono() else {
         return Err(tr("erros.turnoEmAndamento", &[]));
     };
-    let turn_id = reserva.id();
-    let cancel = reserva.cancel();
-    let token = reserva.token();
     // A conversa tem de existir antes do turno: é nela que este histórico fica,
     // e um pedido sem conversa seria um pedido perdido ao fechar a janela.
-    let id = conversas.garantir().map_err(report)?;
+    let id = state.conversas.garantir().map_err(report)?;
+    let voz = Arc::clone(&state.voz);
+    let app_fala = app.clone();
+    let joined = lancar_turno(
+        app,
+        ai,
+        Arc::clone(&state.manager),
+        Arc::clone(&state.memoria),
+        Arc::clone(&state.pastas),
+        Arc::clone(&state.conversas),
+        state.derrame_path.clone(),
+        state.compactacoes_path.clone(),
+        id,
+        text,
+        reserva,
+    )
+    .await;
+    let resultado =
+        joined.map_err(|e| tr("erros.turnoNaoTerminou", &[("detalhe", &e.to_string())]))?;
+
+    // Ler a resposta é escolha do usuário, e o pedido de fala é barato: entra na
+    // fila e sai no ritmo do alto-falante. Um erro de voz não pode estragar um
+    // turno que deu certo — ele vira evento, e a tela mostra.
+    if let Ok(desfecho) = &resultado && voz.ajustes().auto_falar {
+        if let Err(erro) = voz.dizer(&desfecho.text) {
+            let _ = app_fala.emit(
+                "voz-evento",
+                VozEvento::Falhou {
+                    id: voz.ajustes().modelo_fala,
+                    erro,
+                },
+            );
+        }
+    }
+    resultado
+}
+
+/// O corpo de um turno: a identidade publicada antes de qualquer trabalho e o
+/// trabalho movido para um `spawn_blocking` que é dono da reserva. Chamado pelo
+/// pedido digitado e pelo que a agenda dispara — os dois são o mesmo turno, e uma
+/// segunda cópia do corpo seria um segundo acordo sobre quando a conversa é gravada.
+fn lancar_turno(
+    app: AppHandle,
+    ai: Arc<AiRuntime>,
+    manager: Arc<McpManager>,
+    memoria: Arc<Custodio>,
+    pastas: Arc<RwLock<Pastas>>,
+    conversas: Arc<conversas::Conversas>,
+    derrame: std::path::PathBuf,
+    compactacoes: std::path::PathBuf,
+    id: String,
+    text: String,
+    reserva: crate::state::ReservaDona,
+) -> tauri::async_runtime::JoinHandle<Result<TurnOutcome, String>> {
+    let turn_id = reserva.id();
     // A identidade do turno é publicada antes de qualquer trabalho. Um `started`
     // emitido lá dentro do corpo bloqueante chega depois de a tela ter vinculado
     // outro turno — e os deltas deste iriam para a bolha errada.
@@ -976,9 +1091,9 @@ pub async fn chat_send(
         "chat-event",
         &session::SessionEvent::new(turn_id, &id, SessionEventKind::Started),
     );
-    let voz = Arc::clone(&state.voz);
-    let app_fala = app.clone();
-    let joined = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = reserva.cancel();
+        let token = reserva.token();
         let registro = RegistroTurnoMcp::novo(Arc::clone(&manager), turn_id, token.clone());
         let resultado = run_chat_turn(
             &app, &ai, &manager, &memoria, &pastas, &conversas, &derrame, &compactacoes, &id,
@@ -1003,25 +1118,88 @@ pub async fn chat_send(
         drop(reserva);
         resultado
     })
-    .await;
-    let resultado =
-        joined.map_err(|e| tr("erros.turnoNaoTerminou", &[("detalhe", &e.to_string())]))?;
+}
 
-    // Ler a resposta é escolha do usuário, e o pedido de fala é barato: entra na
-    // fila e sai no ritmo do alto-falante. Um erro de voz não pode estragar um
-    // turno que deu certo — ele vira evento, e a tela mostra.
-    if let Ok(desfecho) = &resultado && voz.ajustes().auto_falar {
-        if let Err(erro) = voz.dizer(&desfecho.text) {
-            let _ = app_fala.emit(
-                "voz-evento",
-                VozEvento::Falhou {
-                    id: voz.ajustes().modelo_fala,
-                    erro,
-                },
-            );
-        }
+/// O turno que a agenda dispara, pela mesma porta do `chat_send`.
+///
+/// A reserva do slot acontece aqui, no fio do toque, e não dentro do corpo: se já
+/// há um turno em curso a recusa volta na hora, na frase que `rodar_com` reconhece
+/// como adiamento, e a tarefa fica na lista para o próximo toque. O que não pode
+/// acontecer é a agenda esperar sentada dentro do relógio de 30 segundos.
+///
+/// Ninguém espera o desfecho — a pessoa não está olhando. Ele volta como
+/// `agenda-evento`, com a conversa, para a janela que estiver aberta reler.
+pub fn turno_agendado(app: &AppHandle, tarefa: &str, pedido: &str) -> Result<(), String> {
+    let text = pedido.trim().to_string();
+    if text.is_empty() {
+        return Err(tr("erros.pedidoVazio", &[]));
     }
-    resultado
+    let state = app.state::<AppState>();
+    let ai = Arc::clone(&state.ai);
+    let Some(reserva) = ai.reservar_dono() else {
+        return Err(tr("erros.agendaSlotOcupado", &[]));
+    };
+    let id = state.conversas.garantir().map_err(report)?;
+    let handle = lancar_turno(
+        app.clone(),
+        ai,
+        Arc::clone(&state.manager),
+        Arc::clone(&state.memoria),
+        Arc::clone(&state.pastas),
+        Arc::clone(&state.conversas),
+        state.derrame_path.clone(),
+        state.compactacoes_path.clone(),
+        id.clone(),
+        text,
+        reserva,
+    );
+    drop(state);
+    let tarefa = tarefa.to_string();
+    let app_evento = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (ok, erro) = match handle.await {
+            Ok(Ok(_)) => (true, String::new()),
+            Ok(Err(erro)) => (false, erro),
+            Err(erro) => (
+                false,
+                tr("erros.turnoNaoTerminou", &[("detalhe", &erro.to_string())]),
+            ),
+        };
+        let _ = app_evento.emit(
+            "agenda-evento",
+            &crate::agenda::Evento::Turno { tarefa, conversa: id, ok, erro },
+        );
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn agenda_listar() -> Result<crate::agenda::Painel, String> {
+    let caminho = crate::agenda::arquivo().map_err(report)?;
+    Ok(crate::agenda::painel(&caminho))
+}
+
+/// A tela marca a tarefa pela mesma função que a ferramenta usa: uma segunda
+/// validação na porta da janela é um acordo que a ferramenta não assina.
+#[tauri::command]
+pub fn agenda_criar(
+    titulo: String,
+    em_minutos: i64,
+    recorrer_minutos: Option<i64>,
+    acao: String,
+    texto: String,
+) -> Result<crate::agenda::Painel, String> {
+    let tarefa =
+        crate::agenda::nova(&titulo, em_minutos, recorrer_minutos.unwrap_or(0), &acao, &texto)
+            .map_err(report)?;
+    let caminho = crate::agenda::arquivo().map_err(report)?;
+    crate::agenda::marcar(&caminho, &tarefa).map_err(report)
+}
+
+#[tauri::command]
+pub fn agenda_cancelar(id: String) -> Result<crate::agenda::Painel, String> {
+    let caminho = crate::agenda::arquivo().map_err(report)?;
+    crate::agenda::desmarcar(&caminho, &id).map_err(report)
 }
 
 fn run_chat_turn(
@@ -1071,6 +1249,24 @@ fn run_chat_turn(
         })
         .collect();
 
+    // O efeito chega ao laço de ferramentas por aqui, e não pelo `ToolSpec`: este
+    // é o único ponto onde o `ToolInfo` (o cadastro, com o efeito declarado pela
+    // ferramenta) ainda existe inteiro. O `alvo` já era o índice do esquema, e um
+    // campo de política dentro do que é serializado ao modelo mudaria o prompt.
+    //
+    // Só `ReadOnly` entra: `tool::classify_effect` dá o efeito do laço interno e
+    // teto `Mutating` a qualquer servidor de terceiros, e `buscar_na_web` se
+    // declara `Rede` (`local/web.rs:310`) — nenhum dos dois chega aqui, então o
+    // que se sobrepõe é a leitura que o próprio aplicativo sabe executar. O que
+    // escreve, apaga ou fala com o mundo continua uma por vez: o gate Ask é uma
+    // aprovação por vez, e o efeito de uma chamada pode ser justamente o que a
+    // próxima ia ler.
+    let somente_leitura: std::collections::HashSet<String> = tools
+        .iter()
+        .filter(|t| t.effect == ToolEffect::ReadOnly)
+        .map(|t| t.qualified_name.clone())
+        .collect();
+
     let available: Vec<&'static ModelSpec> = catalog::CATALOG
         .iter()
         .filter(|m| catalog::status(&ai.models_root, m).complete)
@@ -1087,10 +1283,12 @@ fn run_chat_turn(
     // pessoa vê o assistente esbarrar três vezes na mesma parede — medido no app
     // real. É estado do pedido, não memória: entra na renderização e nunca no
     // histórico, então revogar uma pasta muda o prompt no turno seguinte.
+    // Cada uma entra com o nome ao lado do caminho porque a barra de pedido
+    // oferece o nome: `@Documentos` tem de ser algo que ele leu aqui.
     let raizes: Vec<String> = crate::state::trava_leitura(pastas)
         .raizes
         .iter()
-        .map(|r| r.display().to_string())
+        .map(|r| pasta_nomendada(r))
         .collect();
     let bloco_pastas = if raizes.is_empty() {
         None
@@ -1301,6 +1499,7 @@ fn run_chat_turn(
         &config,
         turn_id,
         cancel,
+        &somente_leitura,
         emit,
         run_tool,
         &mut persistir_resumo,
@@ -1796,7 +1995,13 @@ pub async fn rag_indexar(app: AppHandle, state: State<'_, AppState>) -> Result<(
         let emit = move |evento: memoria::Evento| {
             let _ = app.emit("memoria-evento", &evento);
         };
-        let _ = memoria.indexar(&conversas.para_memoria(), emit);
+        // O leitor, e não a lista: a varredura é longa, e ela relê o histórico no
+        // fim — o que foi apagado durante ela não volta pelo texto velho.
+        let leitor = {
+            let conversas = Arc::clone(&conversas);
+            move || conversas.para_memoria()
+        };
+        let _ = memoria.indexar(leitor, emit);
     })
     .await
     .map_err(|e| tr("erros.memoriaIndexacaoNaoTerminou", &[("detalhe", &e.to_string())]))?;
@@ -2173,6 +2378,54 @@ pub fn bancada_cancelar(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Rede
+// ---------------------------------------------------------------------------
+
+/// O estado da porta, como a tela o vê: se a busca existe e de quais hosts ela
+/// aceita voltar. Não há texto explicativo aqui de propósito — a política desta
+/// casa é que um interruptor se nomeia sozinho. Os hosts são dados, não prosa: é
+/// a allowlist real de `web.rs`, lida da mesma lista que o validador usa.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstadoRede {
+    pub ativa: bool,
+    pub hosts: Vec<&'static str>,
+    /// Quantas consultas o cache desta sessão segura agora. É um estado lido, não
+    /// uma promessa: um número que ninguém lê é o cache que pode estar morto sem
+    /// que a tela diga.
+    pub consultas: usize,
+}
+
+fn estado_rede() -> EstadoRede {
+    EstadoRede {
+        ativa: local::web::habilitada(),
+        hosts: local::web::hosts_permitidos(),
+        consultas: local::web::consultas_guardadas(),
+    }
+}
+
+#[tauri::command]
+pub fn rede_estado() -> EstadoRede {
+    estado_rede()
+}
+
+/// Liga ou desliga a busca. Escreve no arquivo que o catálogo leu na abertura —
+/// `state.rede_path` — e não em segunda cópia nenhuma: dois lugares a marcar a
+/// mesma escolha é a escolha que diverge no próximo boot.
+///
+/// Síncrono como `set_locale` e pelo mesmo motivo: gravar um JSON de uma chave e
+/// remontar o catálogo embutido não espera motor nem rede, e um comando de tela
+/// que espera o motor é a janela que congela.
+#[tauri::command]
+pub fn rede_ajustar(state: State<'_, AppState>, ativa: bool) -> Result<EstadoRede, String> {
+    local::web::definir(&state.rede_path, ativa).map_err(report)?;
+    // O catálogo é montado com a escolha em memória: sem isto a ferramenta
+    // continuaria anunciada (ou ausente) até o próximo idioma trocado.
+    state.manager.recarregar_embutido();
+    Ok(estado_rede())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2194,5 +2447,43 @@ mod tests {
             serde_json::Value::Bool(true),
             "a vista conta à tela o canal que o cadastro guarda: {vista}"
         );
+    }
+
+    /// Os dois lados do `@`: a etiqueta que a barra oferece vem de `vista_pastas`,
+    /// o handle que o modelo lê vem de `pasta_nomendada`. Se divergirem, a pessoa
+    /// escolhe um nome que o modelo nunca viu — e a resposta dele é um caminho que
+    /// ninguém escreveu, que a contenção recusa. A barra não tem como conferir
+    /// isso sozinha: o outro lado é o prompt.
+    #[test]
+    fn a_barra_e_o_prompt_chamam_a_pasta_pelo_mesmo_nome() {
+        let raiz = std::path::PathBuf::from("C:").join("concedida").join("docs");
+        let vista = vista_pastas(&Pastas {
+            raizes: vec![raiz.clone()],
+        });
+        let linha = pasta_nomendada(&raiz);
+        assert_eq!(vista[0].nome, "docs");
+        assert_eq!(linha, format!("docs ({})", raiz.display()));
+        assert!(
+            linha.starts_with(&vista[0].nome),
+            "a barra oferece {}, o prompt ensina {linha}",
+            vista[0].nome
+        );
+        // A linha inteira, como ela é entregue ao modelo: se o texto do idioma
+        // perder o `{lista}`, o nome volta a não chegar a lugar nenhum.
+        let frase = tr("conversa.pastasConcedidas", &[("lista", &linha)]);
+        assert!(
+            frase.contains(&format!("docs ({})", raiz.display())),
+            "o prompt não carrega o nome junto do caminho: {frase}"
+        );
+    }
+
+    /// Uma raiz sem último trecho não tem nome a prometer: entra pelo caminho, e
+    /// é esse mesmo texto que a barra mostra. Duas escritas para a raiz de unidade
+    /// — uma com parênteses vazios, outra sem — é como um handle mentiroso nasce.
+    #[test]
+    fn a_raiz_sem_nome_entra_so_pelo_caminho() {
+        let raiz = std::path::Path::new("/");
+        assert_eq!(nome_da_raiz(raiz), raiz.display().to_string());
+        assert_eq!(pasta_nomendada(raiz), raiz.display().to_string());
     }
 }

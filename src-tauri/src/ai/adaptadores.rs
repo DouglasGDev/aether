@@ -511,8 +511,20 @@ mod tests {
         caminho
     }
 
+    /// Raiz de teste isolada por rótulo **e por processo**, limpa na entrada e na
+    /// saída — o contrato de `raiz_de_teste` (`state.rs`) e de `pasta_temporaria`
+    /// (`mcp/instalador.rs`). Sem o pid, dois processos rodando a mesma suíte
+    /// escreviam no mesmo `aether-adaptadores-ficha`: o `remove_dir_all` do
+    /// teardown de um apagava o fixture que o outro ainda ia ler, e o vermelho
+    /// caía como `Os { code: 3, kind: NotFound }` — aleatório porque dependia só
+    /// do entrelaçamento das duas corridas, nunca do código sob teste.
     fn pasta_de_teste(rotulo: &str) -> PathBuf {
-        let pasta = std::env::temp_dir().join(format!("aether-adaptadores-{rotulo}"));
+        let pasta = std::env::temp_dir().join(format!(
+            "aether-adaptadores-{}-{}",
+            std::process::id(),
+            rotulo
+        ));
+        let _ = std::fs::remove_dir_all(&pasta);
         std::fs::create_dir_all(&pasta).unwrap();
         pasta
     }
@@ -686,7 +698,10 @@ mod tests {
         let pasta = pasta_de_teste("recusas");
         let destino = pasta.join("x.gguf");
         std::fs::write(&destino, gguf(&[("adapter.type", "lora")], 1)).unwrap();
-        let fora = std::env::temp_dir().join("aether-adaptadores-fora.gguf");
+        let fora = std::env::temp_dir().join(format!(
+            "aether-adaptadores-{}-fora.gguf",
+            std::process::id()
+        ));
         std::fs::write(&fora, gguf(&[("adapter.type", "lora")], 1)).unwrap();
 
         assert!(importar(&pasta, &pasta.join("nao-existe.gguf")).is_err());

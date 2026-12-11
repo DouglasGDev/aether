@@ -1,4 +1,4 @@
-import type { TelaAjuste } from "../components/AppMenu";
+import { TELAS, type TelaAjuste } from "./telas";
 
 /// O que a barra pode mencionar: uma pasta concedida ou o modelo que está em
 /// memória. A menção é texto puro do pedido — quem a lê é o agente, e o núcleo
@@ -35,15 +35,24 @@ export interface Mãos {
   compactar: () => void;
 }
 
+/// As portas que a barra abre sem sair do pedido. Uma tela do menu que não está
+/// aqui é uma porta que só existe para quem sabe onde fica no menu — por isso a
+/// folha vem da tabela de `lib/telas` e não de uma lista copiada ao lado: `rede`
+/// abriu porta no menu e continuou invisível na barra. `bancada` fica de fora da
+/// derivação porque o nome é da ação de rodar, não da tela: apertar `/bancada` é
+/// a mesma mão que aperta o botão.
 export function listaDeAtalhos(maos: Mãos): Atalho[] {
+  const telas = TELAS.filter((item) => item.tela !== "bancada").map((item) => ({
+    nome: item.tela,
+    chave: item.chave,
+    icon: item.icon,
+    onDisparar: () => maos.abrir(item.tela),
+  }));
   return [
     { nome: "bancada", chave: "bancada.rodar", icon: "bancada", onDisparar: maos.rodarBancada },
     { nome: "parar", chave: "bancada.cancelar", icon: "stop", onDisparar: maos.pararBancada },
     { nome: "compactar", chave: "compactacao.atalho", icon: "camadas", onDisparar: maos.compactar },
-    { nome: "modelos", chave: "modelos.titulo", icon: "cube", onDisparar: () => maos.abrir("modelos") },
-    { nome: "bancos", chave: "bancos.titulo", icon: "banco", onDisparar: () => maos.abrir("bancos") },
-    { nome: "memoria", chave: "memoria.titulo", icon: "memoria", onDisparar: () => maos.abrir("memoria") },
-    { nome: "base", chave: "base.titulo", icon: "file", onDisparar: () => maos.abrir("base") },
+    ...telas,
     { nome: "grafo", chave: "app.grafo", icon: "nodes", onDisparar: maos.grafico },
   ];
 }

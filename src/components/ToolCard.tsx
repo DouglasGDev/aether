@@ -414,6 +414,60 @@ export function ToolCard({ vista, falha = false }: Props) {
         </div>
       );
 
+    case "notificacao":
+      return (
+        <div className={classe}>
+          <Cabecalho
+            icone="sino"
+            tipo={t("cartao.aviso")}
+            alvo={vista.titulo}
+            fatos={
+              vista.cortado > 0 ? [t("cartao.cortadoN", { n: vista.cortado })] : []
+            }
+          />
+          <p className="card-aviso">{vista.corpo}</p>
+        </div>
+      );
+
+    case "agenda":
+      return (
+        <div className={classe}>
+          <Cabecalho
+            icone="clock"
+            tipo={t("cartao.agenda")}
+            fatos={[inteiro(vista.itens.length, id)]}
+          />
+          {vista.itens.length === 0 ? (
+            <p className="card-note">{t("agenda.vazia")}</p>
+          ) : (
+            <ul className="card-rows">
+              {vista.itens.map((item) => (
+                <li key={item.id} className="card-row">
+                  <Icon name="clock" />
+                  <span className="row-label">{item.titulo}</span>
+                  <span className="row-value" title={data(item.quando, id)}>
+                    {data(item.quando, id)}
+                  </span>
+                  <span className="row-size">
+                    {item.acao === "avisar"
+                      ? t("agenda.avisar")
+                      : t("agenda.executar")}
+                    {item.repetir > 0
+                      ? ` · ${t("agenda.emMinutos", { n: item.repetir })}`
+                      : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {vista.ilegiveis > 0 && (
+            <p className="card-note">
+              {t("agenda.ilegiveis", { n: vista.ilegiveis })}
+            </p>
+          )}
+        </div>
+      );
+
     case "bancoConexoes":
       return (
         <div className={classe}>

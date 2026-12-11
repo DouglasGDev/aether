@@ -352,6 +352,12 @@ impl Config {
                 if entrada.arquivo.trim().is_empty() {
                     bail!(crate::idiomas::tr("erros.bancoArquivoFaltando", &[]));
                 }
+                // O arquivo também tem relógio, e ele é do motor: o
+                // `progress_handler` do SQLite interrompe a varredura no meio
+                // (ver `motor::sqlite`). Guardar o número é o que faz a tela
+                // prometer algo que o motor cumpre. O que espera por lock é
+                // outro teto, fixo do motor (`ESPERA_BLOQUEIO`), e não se confunde
+                // com este.
             }
             _ => {
                 if entrada.host.trim().is_empty() {
@@ -497,7 +503,9 @@ mod tests {
 
     /// O prazo é do dono e é opcional: sem número, não há prazo a escrever em
     /// ficha nenhuma; com número, ele vale — e zero vira um segundo, porque
-    /// zero seria uma espera que nunca começa.
+    /// zero seria uma espera que nunca começa. Vale nos seis motores, arquivo
+    /// incluído: o SQLite corta a varredura pelo `progress_handler`, os outros
+    /// pelo relógio de rede ou do driver.
     #[test]
     fn o_prazo_da_conexao_e_opcional_e_tem_teto() {
         let mut config = Config::default();
@@ -519,6 +527,20 @@ mod tests {
         entrada.prazo_segundos = Some(30);
         config.upsert(&mut entrada).expect("cadastra");
         assert_eq!(config.conexoes[0].prazo_segundos, Some(30));
+
+        // SQLite é arquivo, e o arquivo tem relógio próprio: o `progress_handler`
+        // do motor interrompe a varredura no meio, então o número que o dono
+        // escreve é o número que vale — guardá-lo é o que a tela promete.
+        let mut arquivo = conexao("Inventario");
+        arquivo.tipo = Tipo::Sqlite;
+        arquivo.arquivo = "C:/dados/inventario.db".into();
+        arquivo.prazo_segundos = Some(45);
+        config.upsert(&mut arquivo).expect("cadastra");
+        assert_eq!(
+            config.conexoes[1].prazo_segundos,
+            Some(45),
+            "arquivo tem relógio no motor, e o cadastro tinha de guardar o número"
+        );
     }
 
     #[test]
@@ -705,12 +727,12 @@ mod tests {
         assert_eq!(guarda.senha().expect("abre a cifra"), "NWDMCE5xdipIjRrp");
         assert!(!guarda.tls_verificado, "a escolha do cadastro sobrevive ao disco");
 
-        let mut motor = motor::abrir_para(guarda, Operacao::Ler).expect("abre o Postgres público");
+        let mut motor = motor::abrir_para(guarda, Operacao::Ler, None).expect("abre o Postgres público");
         // Com a marca ligada o mesmo servidor é recusado, e a frase diz o que
         // a rede respondeu — é o falhar fechado, medido de verdade.
         let mut exigente = guarda.clone();
         exigente.tls_verificado = true;
-        let erro = motor::abrir_para(&exigente, Operacao::Ler)
+        let erro = motor::abrir_para(&exigente, Operacao::Ler, None)
             .err()
             .expect("com a marca, um servidor sem TLS não abre");
         let texto = erro.to_string();

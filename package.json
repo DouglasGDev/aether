@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node -e \"const fs=require('fs');const d='dist/assets';const TETO=160000;const nomes=fs.readdirSync(d).filter(x=>/^index-.*\\.js$/.test(x));let maior=0;for(const f of nomes){maior=Math.max(maior,fs.statSync(d+'/'+f).size);}if(maior>TETO){console.error('chunk de entrada '+maior+' B acima do teto '+TETO+' B: as tabelas de idioma podem ter voltado para dentro do index (medido 77.73 kB);');process.exit(1);}console.log('chunk de entrada '+maior+' B <= teto '+TETO+' B');\"",
     "preview": "vite preview",
     "tauri": "tauri"
   },

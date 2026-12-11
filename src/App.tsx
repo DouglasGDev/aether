@@ -1,6 +1,7 @@
 import { Component, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { AppMenu, type Marca, type TelaAjuste } from "./components/AppMenu";
+import { AppMenu, type Marca } from "./components/AppMenu";
+import { type TelaAjuste } from "./lib/telas";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { ArgumentForm } from "./components/ArgumentForm";
 import { CapabilityCards } from "./components/CapabilityCards";
@@ -13,11 +14,12 @@ import { Icon } from "./components/Icon";
 import { IntentBar } from "./components/IntentBar";
 import { ResultCard } from "./components/ResultCard";
 import { TrustDial } from "./components/TrustDial";
-import { api, message, onBancadaEvent, onChatEvent, onMcpEvent, onMcpLagged, onVozEvent } from "./lib/api";
+import { api, message, onAgendaEvent, onBancadaEvent, onChatEvent, onMcpEvent, onMcpLagged, onVozEvent } from "./lib/api";
 import { listaDeAtalhos, resolverAtalho, type Mencao } from "./lib/atalhos";
 import { toolTitle } from "./lib/display";
 import { useIdioma } from "./lib/i18n";
 import type {
+  AgendaEvento,
   AgentMode,
   AjustesGeracao,
   BancadaEvento,
@@ -27,6 +29,7 @@ import type {
   ConexaoBanco,
   Connector,
   EstadoConversas,
+  EstadoRede,
   EstadoVoz,
   GrantedFolder,
   McpEvent,
@@ -46,6 +49,9 @@ const GrafoNeural = lazy(() =>
 );
 const AdaptadoresDialog = lazy(() =>
   import("./components/AdaptadoresDialog").then((m) => ({ default: m.AdaptadoresDialog })),
+);
+const AgendaDialog = lazy(() =>
+  import("./components/AgendaDialog").then((m) => ({ default: m.AgendaDialog })),
 );
 const BancadaDialog = lazy(() =>
   import("./components/BancadaDialog").then((m) => ({ default: m.BancadaDialog })),
@@ -70,6 +76,9 @@ const ModelManager = lazy(() =>
 );
 const PastasDialog = lazy(() =>
   import("./components/PastasDialog").then((m) => ({ default: m.PastasDialog })),
+);
+const RedeDialog = lazy(() =>
+  import("./components/RedeDialog").then((m) => ({ default: m.RedeDialog })),
 );
 const RuntimeDialog = lazy(() =>
   import("./components/RuntimeDialog").then((m) => ({ default: m.RuntimeDialog })),
@@ -160,6 +169,8 @@ export default function App() {
   const [showVoz, setShowVoz] = useState(false);
   const [showRuntime, setShowRuntime] = useState(false);
   const [showBancada, setShowBancada] = useState(false);
+  const [showRede, setShowRede] = useState(false);
+  const [showAgenda, setShowAgenda] = useState(false);
   /// A linha da rodada na conversa. Ocultar não apaga a medição: a folha continua
   /// com os mesmos números, e a próxima rodada faz a linha voltar sozinha.
   const [rodadaOculta, setRodadaOculta] = useState(false);
@@ -174,6 +185,9 @@ export default function App() {
   /// O runtime nativo nas pastas do carregador. Incompleto é o estado de um PC
   /// novo: os pesos baixam e a inferência não abre porque a DLL não está lá.
   const [runtime, setRuntime] = useState<RuntimePacote[]>([]);
+  /// Se a porta de saída está ligada. `null` é "ainda não se sabe", nunca
+  /// "desligada": o ponto do menu não acende sobre uma suposição.
+  const [rede, setRede] = useState<EstadoRede | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [talking, setTalking] = useState(false);
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -333,6 +347,21 @@ export default function App() {
   useEffect(() => {
     void atualizarBancos();
   }, [atualizarBancos]);
+
+  /// A escolha da porta de saída mora num arquivo do núcleo, e a tela só a lê:
+  /// um estado próprio no `App` seria o segundo interruptor que o
+  /// `CONTRIBUTING.md` proíbe. Muda de valor em um clique, e em mais nada.
+  const refreshRede = useCallback(async () => {
+    try {
+      setRede(await api.redeEstado());
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRede();
+  }, [refreshRede]);
 
   // Trocar o idioma remonta o catálogo no núcleo: os nomes que voltam daqui já
   // vêm na língua nova, e os cartões se redrawem com eles.
@@ -954,6 +983,31 @@ export default function App() {
     }
   }, []);
 
+  /// O turno que a agenda dispara não passa por esta janela: ele nasce no
+  /// relógio do núcleo, com outra identidade, e a conversa viva descarta eventos
+  /// de turno que não lançou. O que chega aqui é o aviso de que terminou — e a
+  /// leitura do arquivo é o que põe o par novo na tela.
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const handle = (event: AgendaEvento) => {
+      if (cancelled || event.type !== "turno" || !event.ok) return;
+      // A conversa que a pessoa está vendo ganha o par novo lido do disco; as
+      // outras só precisam aparecer na lista com o título certo. Os guardas de
+      // turno em curso são do próprio `abrirConversa`.
+      if (event.conversa === conversaVisivel.current) void abrirConversa(event.conversa);
+      else void refresh();
+    };
+    void onAgendaEvent(handle).then((un) => {
+      if (cancelled) un();
+      else unlisten = un;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [abrirConversa, refresh]);
+
   /// Abre o microfone; a transcrição vem depois, no segundo clique.
   const startMic = useCallback(async () => {
     setError(null);
@@ -1107,6 +1161,9 @@ export default function App() {
   const marcasMenu = useMemo<Partial<Record<TelaAjuste, Marca>>>(() => {
     const marcas: Partial<Record<TelaAjuste, Marca>> = {};
     if (runtimeFalta) marcas.runtime = "aviso";
+    // A porta ligada se vê do lado de fora da folha: fechar o sheet não apaga o
+    // que está valendo, e o interruptor é justamente o que este ponto conta.
+    if (rede?.ativa === true) marcas.rede = "ligada";
     if (medidor.falando) marcas.voz = "pulso";
     if (ajustado) marcas.ajuste = "ligada";
     if (
@@ -1122,7 +1179,7 @@ export default function App() {
     )
       marcas.bancada = "aviso";
     return marcas;
-  }, [runtimeFalta, medidor.falando, ajustado, ajustes, bancada]);
+  }, [runtimeFalta, rede?.ativa, medidor.falando, ajustado, ajustes, bancada]);
 
   /// Uma linha por tela: o Record completo é o que impede o menu de anunciar
   /// uma porta que o app não abre. É a mesma mão que o atalho da barra aperta.
@@ -1134,11 +1191,13 @@ export default function App() {
       ajuste: () => setShowAjuste(true),
       servidores: () => setShowServers(true),
       bancos: () => setShowBancos(true),
+      rede: () => setShowRede(true),
       pastas: () => setShowPastas(true),
       memoria: () => setShowMemoria(true),
       base: () => setShowBase(true),
       voz: () => setShowVoz(true),
       idioma: () => setShowIdioma(true),
+      agenda: () => setShowAgenda(true),
       bancada: () => setShowBancada(true),
     };
     aberturas[tela]();
@@ -1582,6 +1641,20 @@ export default function App() {
             )}
 
             {showIdioma && <IdiomaDialog onClose={() => setShowIdioma(false)} />}
+
+            {showRede && (
+              <RedeDialog
+                onClose={() => setShowRede(false)}
+                onChange={() => {
+                  // O estado novo é o que o núcleo escreveu, e o catálogo também
+                  // mudou: a ferramenta entra ou sai da lista que o modelo lê.
+                  void refreshRede();
+                  void refresh();
+                }}
+              />
+            )}
+
+            {showAgenda && <AgendaDialog onClose={() => setShowAgenda(false)} />}
 
             {showRuntime && (
               <RuntimeDialog onClose={() => setShowRuntime(false)} onChange={refresh} />

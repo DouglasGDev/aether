@@ -611,6 +611,38 @@ async fn tentativa_de_escrever(
     Ok(received)
 }
 
+/// Os arquivos de apoio não têm tamanho publicado no catálogo — só o SHA, quando
+/// o repositório expõe — e a remessa os escreve antes do peso. A reserva é o que
+/// a conta não pode afirmar: medido em 2026-11-27 nesta máquina, o maior conjunto
+/// de apoios baixados é o do `ornith-1.5-9b` — 12.807.982 bytes de `tokenizer.json`
+/// mais 16.710 de `tokenizer_config.json` e um template de 9 kB —, e dez vezes
+/// esse teto é a folga para a conta errar para o lado caro. Numa remessa de 20 GB
+/// isso são 0,6 % a mais exigidos do volume; num disco que não tem nem isso, a
+/// recusa antecipada é a verdade mesma.
+const RESERVA_APOIO: u64 = 128 * 1024 * 1024;
+
+/// Bytes que ainda faltam para este modelo fechar: o peso inteiro, menos o que já
+/// está no disco — contando o `.part`, que é justamente o que a retomada não vai
+/// baixar de novo. O maior dos dois vence: uma tentativa interrompida pode ter
+/// publicado o peso e parado num apoio, ou deixado o `.part` maior que nada.
+pub fn falta_para_fechar(root: &Path, spec: &ModelSpec) -> u64 {
+    let peso = catalog::model_dir(root, spec).join(spec.weights_file);
+    let ja_escrito = catalog::Assinatura::de_arquivo(&peso)
+        .bytes()
+        .max(catalog::Assinatura::de_arquivo(&part_path(&peso)).bytes());
+    spec.weights_bytes.saturating_add(RESERVA_APOIO).saturating_sub(ja_escrito)
+}
+
+/// A resposta do volume antes de o primeiro byte sair da máquina: `Some((livre,
+/// precisa))` quando o disco não tem onde escrever a remessa, `None` quando cabe
+/// ou quando não há medição nenhuma nesta plataforma. Recusar cedo é o que
+/// economiza a hora de download e o `.part` órfão que ela deixaria.
+pub fn recusa_de_remessa(root: &Path, spec: &ModelSpec, livre: Option<u64>) -> Option<(u64, u64)> {
+    let livre = livre?;
+    let precisa = falta_para_fechar(root, spec);
+    (livre < precisa).then_some((livre, precisa))
+}
+
 /// Baixa o que falta de um modelo: apoio primeiro (falha rápido e barato), depois
 /// os pesos. Emite eventos reais; nunca inventa progresso.
 pub async fn fetch(
@@ -810,6 +842,64 @@ mod tests {
 
         assert!(!part_path(&weights).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conta da remessa desconta o que a tentativa anterior deixou em disco: a
+    /// retomada não paga duas vezes pelos mesmos bytes, e o maior entre o peso
+    /// publicado e o `.part` vence — uma tentativa que publicou o peso e morreu num
+    /// apoio não tem de cobrar o peso de novo.
+    #[test]
+    fn a_conta_da_remessa_desconta_o_que_ja_esta_em_disco() {
+        let raiz =
+            std::env::temp_dir().join(format!("aether-conta-remessa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).unwrap();
+        let spec = catalog::find("granite-4.2-3b-Q4_K_M").unwrap();
+        let pasta = catalog::model_dir(&raiz, spec);
+        std::fs::create_dir_all(&pasta).unwrap();
+        let peso = pasta.join(spec.weights_file);
+        let um_mib: u64 = 1024 * 1024;
+
+        // Nada em disco: o peso inteiro mais a reserva dos apoios.
+        assert_eq!(falta_para_fechar(&raiz, spec), spec.weights_bytes + RESERVA_APOIO);
+        std::fs::write(part_path(&peso), vec![0u8; um_mib as usize]).unwrap();
+        assert_eq!(
+            falta_para_fechar(&raiz, spec),
+            spec.weights_bytes + RESERVA_APOIO - um_mib,
+            "o `.part` já recebido não é byte a baixar de novo"
+        );
+        std::fs::write(&peso, vec![0u8; (4 * um_mib) as usize]).unwrap();
+        assert_eq!(
+            falta_para_fechar(&raiz, spec),
+            spec.weights_bytes + RESERVA_APOIO - 4 * um_mib,
+            "o maior dos dois conta: os 4 MiB, não os 1 MiB do resíduo"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// O volume diz não antes de o primeiro byte sair da máquina — e só diz quando
+    /// há medição. `None` é plataforma sem `GetDiskFreeSpaceExW`, não disco cheio:
+    /// virar recusa ali recusaria uma remessa que cabe. O limite é da conta, então
+    /// livre exatamente igual ao precisa cabe.
+    #[test]
+    fn o_volume_curto_recusa_a_remessa_que_nao_cabe() {
+        let raiz =
+            std::env::temp_dir().join(format!("aether-volume-curto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).unwrap();
+        let spec = catalog::find("granite-4.2-3b-Q4_K_M").unwrap();
+        let precisa = falta_para_fechar(&raiz, spec);
+        assert!(precisa > 0, "um catálogo sem peso não prova a recusa");
+
+        assert_eq!(recusa_de_remessa(&raiz, spec, None), None);
+        assert_eq!(recusa_de_remessa(&raiz, spec, Some(precisa)), None);
+        assert_eq!(
+            recusa_de_remessa(&raiz, spec, Some(precisa - 1)),
+            Some((precisa - 1, precisa)),
+            "a recusa devolve os dois lados da conta, para a tela nomear os números"
+        );
+        assert_eq!(recusa_de_remessa(&raiz, spec, Some(0)), Some((0, precisa)));
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     /// Rede real. Um arquivo de apoio pequeno prova o caminho HTTP inteiro sem

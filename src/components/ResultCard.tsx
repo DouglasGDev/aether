@@ -27,6 +27,8 @@ const TIPOS_VISTA: Record<Vista["type"], true> = {
   apagado: true,
   comando: true,
   sistema: true,
+  notificacao: true,
+  agenda: true,
   resultado: true,
   bancoConexoes: true,
   bancoFontes: true,

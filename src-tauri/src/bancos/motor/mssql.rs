@@ -25,6 +25,8 @@ pub struct Mssql {
     cliente: ClienteTds,
     /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
     prazo: Option<std::time::Duration>,
+    /// O «já pode parar» de quem abriu; `None` é a chamada de ninguém que pare.
+    parada: Option<Parada>,
 }
 
 /// Como ler uma coluna do resultado. `Texto` cobre também o que o SELECT
@@ -258,52 +260,64 @@ fn ficha_de(conexao: &Conexao, senha: &str) -> Config {
     ficha
 }
 
-/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
-/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
-/// constrói fora de um agendador.
+/// A espera com o prazo do dono — e com o «já pode parar» de quem chamou. Sem
+/// prazo nenhum quando ele não escreveu um. O `timeout` nasce DENTRO do
+/// `block_on`: o `Sleep` do prazo não se constrói fora de um agendador.
+///
+/// A parada não é um terceiro relógio: não tem número e vence os outros dois
+/// porque é o dono da conversa dizendo que a resposta não vale mais.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
     prazo: Option<std::time::Duration>,
+    parada: Option<Parada>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    runtime.block_on(async move {
+    runtime.block_on(correndo_com_parada(parada, async move {
         match prazo {
             Some(prazo) => tokio::time::timeout(prazo, futuro)
                 .await
                 .map_err(|_| erro_de_prazo(prazo))?,
             None => futuro.await,
         }
-    })
+    }))?
 }
 
 fn esperar<T>(
     runtime: &'static tokio::runtime::Runtime,
+    parada: Option<Parada>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    esperar_prazo(runtime, None, futuro)
+    esperar_prazo(runtime, None, parada, futuro)
 }
 
 impl Mssql {
-    pub fn abrir(conexao: &Conexao) -> Result<Self> {
+    pub fn abrir(conexao: &Conexao, parada: Option<Parada>) -> Result<Self> {
         let senha = conexao.senha()?;
         let ficha = ficha_de(conexao, senha.as_str());
         let runtime = super::agendador()?;
-        let cliente = esperar(runtime, async {
-            let tcp = TcpStream::connect(ficha.get_addr())
-                .await
-                .map_err(|e| anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())])))?;
-            tcp.set_nodelay(true)
-                .map_err(|e| anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())])))?;
-            Client::connect(ficha, tcp.compat_write()).await.map_err(erro_abrir)
-        })?;
-        Ok(Self { runtime, cliente, prazo: super::prazo_de(conexao) })
+        // A parada vale na abertura: aqui ela pega os dois tempos — o
+        // `TcpStream::connect` de um host mudo e o `Client::connect` do aperto de
+        // mão TDS, que é onde uma instância nomeada demora.
+        let cliente = esperar(
+            runtime,
+            parada.clone(),
+            async {
+                let tcp = TcpStream::connect(ficha.get_addr())
+                    .await
+                    .map_err(|e| anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())])))?;
+                tcp.set_nodelay(true)
+                    .map_err(|e| anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())])))?;
+                Client::connect(ficha, tcp.compat_write()).await.map_err(erro_abrir)
+            },
+        )?;
+        Ok(Self { runtime, cliente, prazo: super::prazo_de(conexao), parada })
     }
 
     /// Uma consulta com parâmetros, lendo o primeiro resultado inteiro. O que se
     /// materializa aqui é o que o próprio SQL pediu — `TOP (teto)` em toda
     /// leitura — e nunca o que o servidor resolveu mandar.
     fn linhas(&mut self, sql: &str, refs: &[&dyn tiberius::ToSql]) -> Result<Vec<Row>> {
-        esperar_prazo(self.runtime, self.prazo, async {
+        esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async {
             let stream = self.cliente.query(sql, refs).await.map_err(erro)?;
             stream.into_first_result().await.map_err(erro)
         })
@@ -312,7 +326,7 @@ impl Mssql {
     /// Uma escrita com parâmetros, com o total de linhas afetadas que o banco
     /// reportou.
     fn escrita(&mut self, sql: &str, refs: &[&dyn tiberius::ToSql]) -> Result<u64> {
-        esperar_prazo(self.runtime, self.prazo, async {
+        esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async {
             let resultado: ExecuteResult = self.cliente.execute(sql, refs).await.map_err(erro)?;
             Ok(resultado.total())
         })
@@ -385,8 +399,8 @@ impl Mssql {
 }
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, erro_de_prazo, ordem_de, teto_de_leitura,
+    Comparacao, Consulta, Cronometro, Filtro, Motor, Parada, ResultadoSql, aparar_no_teto,
+    correndo_com_parada, erro_coluna_invalida, erro_de_prazo, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
@@ -666,6 +680,20 @@ mod tests {
         }
     }
 
+    /// A coluna sem apelido é o único caso do SQL livre em que não há como
+    /// embrulhar a declaração: sem nome não há como citar a coluna no SELECT de
+    /// fora, e o `CAST` por tipo que o motor faz depende dessa citação. O que se
+    /// resolve sem servidor é o erro ensinar o conserto — `SELECT COUNT(*) FROM
+    /// vendas` é a primeira forma que o modelo escreve, e ela tem de voltar com o
+    /// `AS` pedido na frase.
+    #[test]
+    fn a_coluna_sem_apelido_diz_como_apela() {
+        let erro = tr("erros.bancoSqlSemNome", &[]);
+        for trecho in ["AS", "COUNT(*) AS total", "SQL Server"] {
+            assert!(erro.contains(trecho), "{trecho} falta em: {erro}");
+        }
+    }
+
     /// O catálogo de uma fonte cabe numa declaração: a tabela conferida e as
     /// colunas dela na mesma junta. Duas viagens — a lista inteira e depois as
     /// colunas — é o que fazia cada leitura pagar duas idas antes de ler nada.
@@ -700,11 +728,170 @@ mod tests {
     #[test]
     fn uma_ida_longa_volta_com_o_resultado() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
-        let resultado = esperar(runtime, async {
+        let resultado = esperar(runtime, None, async {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Ok::<u32, anyhow::Error>(7)
         });
         assert_eq!(resultado.expect("sem prazo, a ida termina"), 7);
+    }
+
+    /// Os cinco motores de rede recebiam a parada do turno e faziam de conta: o
+    /// `block_on` ia até o próprio fim, e um `Parar` apertado no meio de uma
+    /// consulta devolvia a conversa deixando a ida correr. A corrida mora em
+    /// `motor::correndo_com_parada`; os quatro testes abaixo são dela daqui de
+    /// dentro, no mesmo desenho medido em `mysql.rs` — sem servidor, porque a
+    /// espera de um servidor mudo é justamente um futuro que não acaba.
+    #[test]
+    fn a_parada_do_turno_corta_a_espera_de_um_servidor_mudo() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let partida = std::time::Instant::now();
+        let erro = esperar(
+            runtime,
+            Some(std::sync::Arc::new(|| true)),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("parada acesa não espera o servidor");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A parada que acende durante a espera — o `Parar` apertado no meio da
+    /// consulta. O contador de leituras é a prova de que a espera pergunta de
+    /// novo: uma leitura única devolveria a mesma resposta trinta segundos depois.
+    #[test]
+    fn a_parada_acendida_no_meio_da_espera_corta_a_espera() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let lidas = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contador = lidas.clone();
+        let parada: super::super::Parada = std::sync::Arc::new(move || {
+            contador.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3
+        });
+        let partida = std::time::Instant::now();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("a parada acendeu no meio da espera");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(5),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+        assert!(
+            lidas.load(std::sync::atomic::Ordering::Relaxed) >= 3,
+            "a parada foi lida {} vezes",
+            lidas.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    /// A parada baixa deixa a ida chegar; sem este teste, um `ate_parada` que
+    /// acorda sem olhar quem chamou cortaria toda consulta normal.
+    #[test]
+    fn a_parada_baixa_deixa_a_consulta_chegar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let parada: super::super::Parada = std::sync::Arc::new(|| false);
+        let resultado = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        );
+        assert_eq!(resultado.expect("a ida termina"), 7);
+    }
+
+    /// O `poll` da viagem é onde o driver fala com o mundo: uma parada já acesa
+    /// não pode deixar a ida começar. É o teste que entrega a ordem leitura/tick
+    /// dentro de `ate_parada`.
+    #[test]
+    fn uma_parada_ja_acendida_nao_deixa_a_ida_comecar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let polida = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = polida.clone();
+        let erro = esperar(
+            runtime,
+            Some(std::sync::Arc::new(|| true)),
+            async move {
+                marca.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("parada acesa devolve resultado mesmo assim");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            !polida.load(std::sync::atomic::Ordering::Relaxed),
+            "a viagem foi polida com a parada já acesa"
+        );
+    }
+
+    /// O outro lado do fio, e o único que não se prova com um futuro emprestado:
+    /// a parada que `abrir_para` entrega é a mesma que a própria abertura
+    /// disputa. Contra uma porta fechada de `127.0.0.1` — que não é servidor de
+    /// ninguém e devolve recusa em vez de silenciar — a abertura sem guarda leva
+    /// dois segundos e `erros.bancoAbrir`; com a parada acesa volta
+    /// `pedidoCancelado` antes de um segundo: `correndo_com_parada` olha a parada
+    /// antes de polir a viagem.
+    #[test]
+    fn a_parada_corta_antes_de_abrir_o_canal() {
+        let mut conexao = conexao_de_teste(Tipo::Mssql);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        // `Mssql` não é `Debug` (o cliente TDS não é), então a recusa é lida à mão.
+        let erro = match Mssql::abrir(&conexao, Some(std::sync::Arc::new(|| true))) {
+            Ok(_) => panic!("com a parada acesa, o canal não deveria abrir"),
+            Err(erro) => erro,
+        };
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A outra metade do par, e ela é o que dá sentido ao `< 1 s` do teste
+    /// anterior: com a parada baixa, o mesmo endereço chega ao `tiberius` e
+    /// demora. Medido nesta máquina — 2,066 s até o `os error 10061` que a
+    /// abertura embrulha em `erros.bancoAbrir`. A frase do soquete é do Windows e
+    /// sai no idioma da máquina, então o que se confer aqui é o invólucro nosso,
+    /// não a palavra do sistema.
+    #[test]
+    fn sem_a_parada_o_mesmo_endereco_chega_ao_driver() {
+        let mut conexao = conexao_de_teste(Tipo::Mssql);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        let erro = match Mssql::abrir(&conexao, Some(std::sync::Arc::new(|| false))) {
+            Ok(_) => panic!("não há SQL Server nesta porta"),
+            Err(erro) => erro,
+        };
+        let espera = partida.elapsed();
+        assert!(!erro.to_string().contains("cancelado"), "parada baixa: {erro}");
+        assert!(
+            erro.to_string().starts_with(&tr("erros.bancoAbrir", &[("detalhe", "")]).trim_end()),
+            "quem respondeu não foi o motorista: {erro}"
+        );
+        assert!(
+            espera >= std::time::Duration::from_millis(1500),
+            "sem a guarda a ida levou {espera:?}: se o soquete recusa em milissegundos, \
+             o `< 1 s` do teste irmão não prova nada"
+        );
     }
 
     /// A confiança sai da flag, e de nada mais. Numeral de porta e host são
@@ -757,15 +944,17 @@ mod tests {
     /// O que só um servidor de verdade responde: com a flag ligada, um SQL
     /// Server de certificado auto-assinado tem de ser recusado no certificado
     /// antes de qualquer SQL; desligada, a ligação tem de continuar de pé.
-    /// Fica ignorado porque esta máquina não tem SQL Server — medir isto aqui
-    /// seria fingir.
+    /// Fica ignorado porque o endereço do cadastro não é um servidor — medir
+    /// aqui seria fingir. A versão de verdade rodou: `com_a_flag_ligada_o_mssql_auto_assinado_e_recusado`,
+    /// em `motor::vivo`, contra um SQL Server 2022 de contêiner (§8 de
+    /// `docs/melhorias/BANCOS.md`).
     #[ignore = "precisa de um SQL Server real com certificado auto-assinado; sem ele a handshake não existe"]
     #[test]
     fn um_servidor_auto_assinado_e_recusado_com_a_flag_ligada() {
         let mut conferida = conexao_de_teste(Tipo::Mssql);
         conferida.tls_verificado = true;
         assert!(
-            Mssql::abrir(&conferida).is_err(),
+            Mssql::abrir(&conferida, None).is_err(),
             "com a marca, o certificado que a máquina não reconhece tem de barrar a ligação"
         );
 

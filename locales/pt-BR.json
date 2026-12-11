@@ -111,7 +111,7 @@
   },
   "conversa": {
     "promptSistema": "Você é Aether, um assistente local que roda no computador do usuário. Responda em {idioma}, de forma breve e direta. Aja com as ferramentas em vez de descrever a ação: quem aprova cada ação é a tela de aprovação, então não peça confirmação na resposta. As conversas passadas ficam no índice de memória local: antes de dizer que não lembra de um assunto, procure em buscar_memoria.",
-    "pastasConcedidas": "Pastas concedidas — os únicos caminhos que existem para você: {lista}. Use caminho absoluto dentro delas; fora delas você não tem acesso a nada.",
+    "pastasConcedidas": "Pastas concedidas — os únicos caminhos que existem para você: {lista}. Cada uma é `nome (caminho)`: quando o pedido chama uma pasta pelo nome, é ela que a pessoa quer, e o caminho entre parênteses é onde ela está. Use caminho absoluto dentro delas; fora delas você não tem acesso a nada.",
     "raciocinio": "Raciocínio",
     "ferramentas": "Ferramentas",
     "memoria": "Memória do pedido",
@@ -464,6 +464,10 @@
     "depositoVazio": "o depósito está vazio: nenhum resultado longo foi guardado ainda",
     "guardados": "os resultados guardados mais novos são {lista}"
   },
+  "notifica": {
+    "enviado": "Aviso «{titulo}» escrito na central de notificações do sistema com {caracteres} caracteres.",
+    "cortado": " {n} caracteres da mensagem ficaram de fora do teto de 500."
+  },
   "cartao": {
     "resultado": "Resultado",
     "pedaco": "caracteres {desde} a {ate} de {total}",
@@ -481,6 +485,9 @@
     "apagado": "Apagado",
     "comando": "Comando",
     "sistema": "Sistema",
+    "aviso": "Aviso",
+    "agenda": "Agenda",
+    "cortadoN": "{n} de fora",
     "criado": "Criado",
     "atualizado": "Atualizado",
     "previa": "Prévia",
@@ -582,6 +589,22 @@
       "titulo": "Informações do sistema",
       "descricao": "Mostra o sistema operacional, o processador, a memória e o espaço em disco. Apenas leitura."
     },
+    "criarTarefa": {
+      "titulo": "Criar tarefa da agenda",
+      "descricao": "Marca um aviso ou um pedido para rodar sozinho depois de alguns minutos, uma vez ou a cada recorrência. O prazo é sempre contado a partir de agora."
+    },
+    "listarTarefas": {
+      "titulo": "Listar a agenda",
+      "descricao": "Mostra o que está marcado, na ordem do prazo, com o id de cada tarefa. Apenas leitura."
+    },
+    "cancelarTarefa": {
+      "titulo": "Cancelar tarefa da agenda",
+      "descricao": "Tira uma tarefa da agenda pelo id que a listagem devolveu."
+    },
+    "notificar": {
+      "titulo": "Notificar no sistema",
+      "descricao": "Escreve um aviso na central de notificações do sistema operacional, que aparece fora da janela do aplicativo e mesmo com ela escondida ou sem foco. Pede título e mensagem. A mensagem tem teto de 500 caracteres: o que passa disso é cortado, e o cartão diz quantos ficaram de fora. Use no fim de um trabalho longo, num aviso que a pessoa precisa ver sem abrir o aplicativo."
+    },
     "criarMcpLocal": {
       "titulo": "Abrir conexão MCP local",
       "descricao": "Publica as ferramentas do Aether como um servidor MCP no endereço local do aplicativo e conecta o próprio Aether nele. Nada escuta fora da máquina, e cada chamada passa pela aprovação."
@@ -600,7 +623,7 @@
     },
     "bancosConsultar": {
       "titulo": "Consultar tabela",
-      "descricao": "Lê linhas de uma tabela exposta, com colunas escolhidas, filtro opcional, ordenação e limite. A ordem aceita uma única coluna real, com ordemDesc ou o sufixo legado ASC/DESC, sem SQL bruto. O limite pedido nunca passa do teto que o dono cadastrou."
+      "descricao": "Lê linhas de uma tabela exposta, com colunas escolhidas, filtro opcional, ordenação e limite. A ordem aceita uma única coluna real, com ordemDesc ou o sufixo legado ASC/DESC, sem SQL bruto. Num banco de documentos, a coluna aceita caminho pontuado (Perfil.cidade) e o filtro também. O limite pedido nunca passa do teto que o dono cadastrou."
     },
     "bancosContar": {
       "titulo": "Contar linhas",
@@ -620,7 +643,7 @@
     },
     "bancosSql": {
       "titulo": "Executar SQL",
-      "descricao": "Executa uma declaração SQL numa conexão que tenha SQL livre ligado. Uma declaração por chamada. A conexão decide se devolve consulta ou linhas afetadas."
+      "descricao": "Executa uma declaração SQL numa conexão que tenha SQL livre ligado. Uma declaração por chamada. A conexão decide se devolve consulta ou linhas afetadas. No SQL Server, toda expressão do SELECT precisa de AS: um COUNT(*) sem apelido não tem nome para o leitor citar."
     }
   },
   "argumentos": {
@@ -632,6 +655,10 @@
     "notaDescricao": "O id de uma nota já existente, para reescrevê-la em vez de criar outra. Ausente, a nota é nova e o id sai do título.",
     "fixar": "Fixar",
     "fixarDescricao": "Verdadeiro prende a nota: ela entra em todo turno sem ser buscada. Ausente, a decisão anterior continua.",
+    "aviso": "Título do aviso",
+    "avisoDescricao": "A primeira linha do aviso, em poucas palavras: é o que aparece em destaque na central de notificações.",
+    "mensagem": "Mensagem",
+    "mensagemDescricao": "O corpo do aviso. Até 500 caracteres; o resto é cortado e o cartão informa quanto ficou de fora.",
     "consultaRede": "Consulta",
     "consultaRedeDescricao": "O texto a procurar. Ele entra como valor de um parâmetro de uma URL fixa: endereço, host e caminho não são escolha do modelo.",
     "maximoResultados": "Máximo de resultados",
@@ -691,7 +718,54 @@
     "valores": "Valores",
     "valoresDescricao": "Objeto coluna → valor para gravar. Exemplo: {\"nome\": \"Ana\", \"idade\": 30}. Chame bancos_colunas para ver os tipos.",
     "sql": "SQL",
-    "sqlDescricao": "Uma declaração SQL por chamada, sem ponto e vírgula no fim."
+    "sqlDescricao": "Uma declaração SQL por chamada, sem ponto e vírgula no fim.",
+    "tituloTarefa": "Título da tarefa",
+    "tituloTarefaDescricao": "Nome curto do que a agenda vai fazer: é o que aparece no cartão e a primeira linha do aviso.",
+    "emMinutos": "Em quantos minutos",
+    "emMinutosDescricao": "Quantos minutos se passam até a tarefa disparar. Zero dispara no próximo toque do relógio, em até 30 segundos.",
+    "recorrerMinutos": "Repetir a cada quantos minutos",
+    "recorrerMinutosDescricao": "Ausente ou zero, a tarefa dispara uma vez e sai da lista. Qualquer outro valor é o passo, em minutos, entre um disparo e o próximo.",
+    "acao": "O que fazer",
+    "acaoDescricao": "\"avisar\" escreve o texto na central de notificações do sistema. \"executar\" põe o texto para rodar como se fosse um pedido digitado, com ferramentas e resposta na conversa.",
+    "texto": "Texto",
+    "textoDescricao": "A mensagem do aviso, ou o pedido a executar. Sem texto não há tarefa.",
+    "idTarefa": "Id da tarefa",
+    "idTarefaDescricao": "O id que a listagem devolveu, exatamente como veio. Um título não serve: duas tarefas podem ter o mesmo nome."
+  },
+  "agenda": {
+    "titulo": "Agenda",
+    "vazia": "Nenhuma tarefa marcada",
+    "lista": "Tarefas marcadas",
+    "linha": "{titulo} · {quando} · {acao}",
+    "ilegiveis": " ({n} entradas ilegíveis no arquivo)",
+    "agora": "agora",
+    "emMinutos": "em {n} min",
+    "emHoras": "em {n} h",
+    "emDias": "em {n} dias",
+    "criada": "Marcado {titulo}: dispara {quando}",
+    "recorre": ", e repete a cada {n} min",
+    "cancelada": "{titulo} saiu da agenda",
+    "nova": "Nova tarefa",
+    "nome": "Nome da tarefa",
+    "minutos": "Em quantos minutos",
+    "acao": "Ação",
+    "recorrer": "Repetir a cada (min)",
+    "conteudo": "Aviso ou pedido",
+    "umaVez": "Uma vez",
+    "avisar": "Avisar",
+    "executar": "Executar",
+    "marcar": "Marcar",
+    "sair": "Sair da agenda",
+    "proximo": "Próximo disparo",
+    "erro": {
+      "tituloVazio": "A tarefa precisa de um nome",
+      "prazoPassado": "O prazo não pode estar no passado",
+      "prazoNumero": "O prazo precisa ser um número de minutos",
+      "textoVazio": "O aviso e o pedido precisam de texto",
+      "acaoInvalida": "A ação {valor} não existe; as reais são {lista}",
+      "idAusente": "Não há tarefa com o id {id}; as marcadas são {lista}",
+      "numeroIlegivel": "{nome} precisa ser um número de minutos"
+    }
   },
   "sistema": {
     "sistemaOperacional": "Sistema operacional",
@@ -904,6 +978,15 @@
     "foraDaMaquina": "Fora da máquina",
     "vazio": "Nenhum resultado chegou",
     "falha": "O fornecedor {fornecedor} não respondeu",
+    "cache": "Consulta repetida: nada saiu da máquina agora, os resultados são do cache desta sessão",
+    "titulo": "Rede",
+    "ligar": "Ligar",
+    "desligar": "Desligar",
+    "ligada": "Ligada",
+    "desligada": "Desligada",
+    "estado": "Estado",
+    "hosts": "Hosts",
+    "consultas": "Consultas guardadas",
     "motivo": {
       "esquema": "Esquema recusado: só https sai desta máquina",
       "host": "Host fora da lista permitida",
@@ -918,7 +1001,29 @@
     }
   },
   "erros": {
-    "redeDesligada": "A busca na web está desligada: ligue em rede.json",
+    "notificacaoSemIdentidade": "O aplicativo ainda não registrou a identidade que a central de notificações do Windows usa para dizer quem avisou",
+    "agendaSemArquivo": "A agenda ainda não sabe em que pasta escreve as tarefas",
+    "agendaSlotOcupado": "Já existe um turno em curso, e a tarefa ficou marcada para o próximo toque",
+    "provedoresSemArquivo": "Os provedores ainda não sabem em que pasta leem o cadastro",
+    "provedorSemNome": "O provedor precisa de um nome para a lista",
+    "provedorSemModelo": "Diga a {nome} qual modelo o servidor deve ler",
+    "provedorUrlInvalida": "Este endereço não é uma URL: {base}",
+    "provedorEsquema": "Só http e https servem um pedido de inferência ({esquema} não)",
+    "provedorCredencialNaUrl": "A chave mora no cofre, não dentro do endereço",
+    "provedorUrlComConsulta": "O endereço não pode levar consulta nem âncora: o pedido já carrega o corpo",
+    "provedorContextoCurto": "Uma janela de {contexto} tokens não cabe nem o prompt fixo (mínimo {minimo})",
+    "provedorContextoGrande": "{contexto} tokens é maior que qualquer serviço conhecido (máximo {maximo}); a régua passaria a mentir",
+    "provedorTemplateVazio": "O template Jinja foi escolhido, mas o texto está vazio",
+    "provedorTemplateJinja": "O Jinja não compilou: {motivo}",
+    "provedorIdAusente": "Não há provedor com o id {id} no cadastro",
+    "provedorCliente": "Não foi possível preparar o cliente de {nome}: {detalhe}",
+    "provedorResposta": "{nome} respondeu {codigo}: {mensagem}",
+    "provedorConexao": "Não foi possível falar com {nome}: {detalhe}",
+    "provedorSilencio": "{nome} ficou {segundos} segundos sem enviar nada; a resposta foi interrompida",
+    "provedorRespostaVazia": "{nome} encerrou a resposta sem enviar texto nenhum",
+    "provedorRespostaIlegivel": "{nome} devolveu uma resposta que não abre no formato combinado",
+    "notificacaoFalhou": "O sistema recusou o aviso: {motivo}",
+    "redeDesligada": "A busca na web está desligada: ligue em Configurações › Rede",
     "redeMotor": "Não foi possível abrir o motor de rede",
     "redeTodosFalharam": "Nenhum fornecedor respondeu: {detalhe}",
     "redeResposta": "O servidor respondeu com erro {codigo}",
@@ -966,6 +1071,8 @@
     "servidorSemResposta": "o servidor {id} não respondeu ao aperto de mão em {segundos}s; ele inicia, mas não fala",
     "downloadCancelado": "download cancelado",
     "modeloBaixando": "este modelo já está sendo baixado",
+    "pastaEmCurso": "{nome} está sendo baixado nesta mesma pasta; cancele aquele download antes de pedir este",
+    "discoCurto": "não há onde escrever {nome}: a remessa pede {precisa} GiB e o volume tem {livre} GiB livres",
     "modeloEmUso": "o modelo está em uso; comece outra conversa antes de excluí-lo",
     "motorOcupado": "o motor está ocupado carregando ou trocando o modelo; tente de novo em instantes",
     "motorEnvenenado": "a trava do motor ficou envenenada por um erro interno; o modelo em memória foi descartado e será carregado de novo no próximo pedido",
@@ -1174,6 +1281,7 @@
     "memoriaSemIndice": "ainda não há índice; indexe as pastas antes de procurar",
     "memoriaIndexando": "a memória está indexando as pastas agora",
     "memoriaOcupada": "a memória já está trabalhando; espere a varredura atual terminar",
+    "memoriaTrocouModelo": "a memória trocou de codificador no meio do trabalho; indexe as pastas de novo",
     "memoriaVetorZero": "o codificador devolveu um vetor de norma zero",
     "memoriaDimensao": "o índice tem {esperada} dimensões e a consulta veio com {recebida}",
     "semPastaIndice": "não consegui gravar o arquivo do índice de memória",
@@ -1198,14 +1306,13 @@
     "bancoAbrir": "não foi possível abrir a conexão com o banco: {detalhe}",
     "bancoTls": "o canal TLS desta conexão não fechou: {detalhe}",
     "bancoHostInvalido": "\"{host}\" não é um endereço de servidor: informe só o IP ou o nome — a porta tem campo próprio, e o esquema é sempre o do banco",
-    "bancoSemTls": "o conector {tipo} não sabe falar TLS neste aplicativo: a ligação foi recusada em vez de seguir em texto puro",
     "bancoErro": "o banco recusou a operação: {detalhe}",
     "bancoArquivoFaltando": "conexão SQLite precisa do arquivo do banco",
     "bancoValoresVazios": "os valores estão vazios: informe ao menos uma coluna",
     "bancoOndeObrigatorio": "filtro obrigatório para esta operação: sem ele, todas as linhas seriam atingidas",
     "bancoSqlVazio": "a declaração SQL está vazia",
     "bancoSqlMultipla": "uma declaração SQL por chamada: o texto tem mais de uma",
-    "bancoSqlSemNome": "o banco não devolveu o nome de uma coluna do resultado",
+    "bancoSqlSemNome": "o banco não devolveu o nome de uma coluna do resultado: no SQL Server toda expressão do SELECT precisa de um apelido. Reescreva a declaração com AS, como em `SELECT COUNT(*) AS total FROM vendas`.",
     "bancoUsuarioFaltando": "a conexão precisa de um usuário",
     "bancoNomeBancoFaltando": "a conexão precisa do nome do banco",
     "filtroInvalido": "o filtro precisa ser um objeto de coluna → valor ou coluna → comparação",
@@ -1291,7 +1398,6 @@
     "hostReduzido": "será gravado como {host}",
     "dicaTlsLigado": "o canal tem de ser cifrado e o certificado conferido",
     "dicaTlsDesligado": "cifra quando o servidor souber; texto puro quando não",
-    "tlsIndisponivel": "este motor ainda não faz TLS neste aplicativo: com a marca ligada, a ligação é recusada",
     "chipTls": "TLS",
     "chipSemTls": "sem TLS",
     "campoPrazo": "Prazo (s)",

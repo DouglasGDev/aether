@@ -9,13 +9,14 @@
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::types::Type;
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, erro_de_prazo, ordem_de, prazo_em_ms,
-    teto_de_leitura,
+    Comparacao, Consulta, Corte, Cronometro, Filtro, Motor, Parada, ResultadoSql, aparar_no_teto,
+    correndo_com_corte, correndo_com_parada, detalhe_de, erro_coluna_invalida, erro_de_prazo,
+    ordem_de, prazo_de_espera, prazo_em_ms, teto_de_leitura,
 };
 use super::tls::TlsDoSistema;
 use crate::bancos::config::Conexao;
@@ -26,6 +27,11 @@ pub struct Postgres {
     cliente: tokio_postgres::Client,
     /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
     prazo: Option<std::time::Duration>,
+    /// O «já pode parar» de quem abriu; `None` é a chamada de ninguém que pare.
+    parada: Option<Parada>,
+    /// O «párate aí também» desta conexão: vazio enquanto não há cliente, cheio
+    /// a partir da abertura.
+    corte: Option<Corte>,
 }
 
 /// Como ler uma coluna do resultado. `TextoConvertido` é coluna que chega com
@@ -187,58 +193,108 @@ fn ficha_de(conexao: &Conexao, senha: &str) -> tokio_postgres::Config {
     ficha
 }
 
-/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
-/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
-/// constrói fora de um agendador, e montá-lo antes fazia toda chamada paniar na
-/// primeira consulta.
+/// A espera com o prazo do dono — e com o «já pode parar» de quem chamou. Sem
+/// prazo nenhum quando o dono não escreveu um. O `timeout` nasce DENTRO do
+/// `block_on`: o `Sleep` do prazo não se constrói fora de um agendador, e montá-lo
+/// antes fazia toda chamada paniar na primeira consulta.
+///
+/// Os dois relógios têm de ficar fora de ordem de propósito. Este motor é o único
+/// que escreve o prazo no servidor (`statement_timeout`, em `ficha_de`), então o do
+/// cliente bate UM SEGUNDO DEPOIS do do banco, para que o erro que chega primeiro
+/// seja o de Postgres — que sabe qual expiração foi. Igualar os dois fazia o
+/// cliente cortar primeiro e apagar o diagnóstico com a frase genérica. O número
+/// que a frase carrega continua sendo o do cadastro.
+///
+/// A parada não é um terceiro relógio: ela não tem número, e vence os outros dois
+/// porque é o dono da conversa dizendo que a resposta não vale mais.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
     prazo: Option<std::time::Duration>,
+    parada: Option<Parada>,
+    corte: Option<Corte>,
     futuro: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
 ) -> Result<T> {
-    runtime.block_on(async move {
-        match prazo {
-            Some(prazo) => tokio::time::timeout(prazo, futuro)
-                .await
-                .map_err(|_| erro_de_prazo(prazo))?
-                .map_err(erro),
-            None => futuro.await.map_err(erro),
-        }
+    runtime
+        .block_on(correndo_com_corte(parada, corte, async move {
+            match prazo {
+                Some(prazo) => {
+                    // Nunca menos que o número do dono, sempre um segundo acima dele.
+                    let espera = prazo_de_espera(Some(prazo)).unwrap_or(prazo);
+                    tokio::time::timeout(espera, futuro)
+                        .await
+                        .map_err(|_| erro_de_prazo(prazo))?
+                        .map_err(erro)
+                }
+                None => futuro.await.map_err(erro),
+            }
+        }))?
+}
+
+/// O «párate aí» que o próprio Postgres entende, sem credencial e sem SQL.
+///
+/// `cancel_token()` carrega o pid e a chave secreta que o servidor mandou no aperto
+/// de mão, e `cancel_query` entrega isso num soquete novo — é o CancelRequest da
+/// especificação, a mesma viagem que `pg_cancel_backend` faz por dentro. A
+/// alternativa escrita em SQL (`SELECT pg_cancel_backend(pid)`) precisaria de uma
+/// segunda conexão **autenticada** aberta no instante em que a conversa mais quer
+/// acabar logo, e o pid sozinho não basta: o servidor confere a chave.
+///
+/// A viagem vai para o agendador do processo e o turno não espera por ela. O
+/// servidor não informa se o cancelamento pegou — a doc do motorista diz isso —,
+/// então esperar seria pagar um round trip por uma resposta que não existe, e um
+/// endereço mudo seguraria a conversa que já desistiu.
+fn corte_de(
+    runtime: &'static tokio::runtime::Runtime,
+    cliente: &tokio_postgres::Client,
+    servidor: &str,
+) -> Corte {
+    let alça = cliente.cancel_token();
+    let servidor = servidor.to_string();
+    Arc::new(move || {
+        let (alça, servidor) = (alça.clone(), servidor.clone());
+        runtime.spawn(async move {
+            let _ = alça.cancel_query(TlsDoSistema { servidor }).await;
+        });
     })
 }
 
 impl Postgres {
-    pub fn abrir(conexao: &Conexao) -> Result<Self> {
+    pub fn abrir(conexao: &Conexao, parada: Option<Parada>) -> Result<Self> {
         let senha = conexao.senha()?;
         let runtime = super::agendador()?;
         let canal = TlsDoSistema { servidor: conexao.host.trim().to_string() };
-        let (cliente, driver) = runtime
-            .block_on(async { ficha_de(conexao, senha.as_str()).connect(canal).await })
-            .map_err(|e| {
-                // Com a marca ligada, um erro de aperto de mão não é o banco
-                // recusando a operação: é o canal que não fechou, e o dono
-                // precisa saber qual dos dois foi.
-                // O driver embrulha a causa do canal; o texto de cima («error
-                // performing TLS handshake») não diz o que consertar, então a
-                // cadeia inteira vai junto.
-                let mut detalhe = e.to_string();
-                let mut causa: Option<&(dyn std::error::Error + 'static)> =
-                    std::error::Error::source(&e);
-                while let Some(origem) = causa {
-                    detalhe.push_str(&format!(": {origem}"));
-                    causa = std::error::Error::source(origem);
-                }
-                if conexao.tls_verificado && detalhe.to_ascii_lowercase().contains("tls") {
-                    anyhow!(tr("erros.bancoTls", &[("detalhe", &detalhe)]))
-                } else {
-                    erro_abrir(e)
-                }
-            })?;
+        // A parada do turno vale também para a abertura: um endereço que não
+        // responde deixa o `connect` na mão do sistema operacional, e era ali que
+        // o `Parar` mais esperava. O `?` do corte vem antes do `map_err` de
+        // propósito — uma viagem cortada não é um erro de banco, e reescrevê-la
+        // como `erro_abrir` (ou como canal TLS) mentiria sobre o que aconteceu.
+        let viagem = runtime.block_on(correndo_com_parada(
+            parada.clone(),
+            async { ficha_de(conexao, senha.as_str()).connect(canal).await },
+        ))?;
+        let (cliente, driver) = viagem.map_err(|e| {
+            // Com a marca ligada, um erro de aperto de mão não é o banco
+            // recusando a operação: é o canal que não fechou, e o dono
+            // precisa saber qual dos dois foi. O `detalhe_de` leva a cadeia
+            // inteira porque o texto de cima («error performing TLS handshake»)
+            // não diz o que consertar.
+            let detalhe = detalhe_de(&e);
+            if conexao.tls_verificado && detalhe.to_ascii_lowercase().contains("tls") {
+                anyhow!(tr("erros.bancoTls", &[("detalhe", &detalhe)]))
+            } else {
+                erro_abrir(e)
+            }
+        })?;
         // O driver da conexão é uma tarefa à parte: sem ela rodando, nenhuma
         // consulta é respondida. Vive no agendador do processo e morre quando a
         // conexão cai, no fim da chamada.
         let _driver = runtime.spawn(driver);
-        Ok(Self { runtime, cliente, prazo: super::prazo_de(conexao) })
+        // A alça de cancelamento nasce aqui porque é o `Client` que carrega o pid e
+        // a chave. Sem ela, o `Parar` derrubava só a espera daqui: medido contra um
+        // Postgres vivo, o backend seguiu `active` por 7,59 s depois de a ferramenta
+        // ter devolvido `pedido cancelado`.
+        let corte = corte_de(runtime, &cliente, conexao.host.trim());
+        Ok(Self { runtime, cliente, prazo: super::prazo_de(conexao), parada, corte: Some(corte) })
     }
 
     /// A espera de quem já tem `statement_timeout` do lado do servidor: um
@@ -249,7 +305,7 @@ impl Postgres {
         &self,
         futuro: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
     ) -> Result<T> {
-        esperar_prazo(self.runtime, self.prazo, futuro)
+        esperar_prazo(self.runtime, self.prazo, self.parada.clone(), self.corte.clone(), futuro)
     }
 
     /// A única ida ao catálogo que uma leitura precisa: a tabela conferida e as
@@ -606,11 +662,11 @@ impl Motor for Postgres {
 }
 
 fn erro_abrir(e: tokio_postgres::Error) -> anyhow::Error {
-    anyhow!(tr("erros.bancoAbrir", &[("detalhe", &e.to_string())]))
+    anyhow!(tr("erros.bancoAbrir", &[("detalhe", &detalhe_de(&e))]))
 }
 
 fn erro(e: tokio_postgres::Error) -> anyhow::Error {
-    anyhow!(tr("erros.bancoErro", &[("detalhe", &e.to_string())]))
+    anyhow!(tr("erros.bancoErro", &[("detalhe", &detalhe_de(&e))]))
 }
 
 #[cfg(test)]
@@ -734,9 +790,13 @@ mod tests {
         );
     }
 
-    /// O prazo é o do dono: sem número no cadastro, uma ida longa volta com o
-    /// resultado; com número, o relógio corta e a frase diz o número dele. O
-    /// `timeout` nasce dentro do `block_on`, então não há reactor a exigir.
+    /// O prazo é o do dono, e o relógio que corta primeiro é o do banco: sem
+    /// número no cadastro uma ida longa volta com o resultado; com número, uma
+    /// ida que acaba depois dele CONTINUA voltando — quem expira é o
+    /// `statement_timeout` do servidor, e o cliente só entra em cena quando o
+    /// servidor não responde nem ao cancelamento. A frase que o modelo lê carrega
+    /// o número do cadastro, não o da espera do cliente. O `timeout` nasce dentro
+    /// do `block_on`, então não há reactor a exigir.
     #[test]
     fn a_espera_obedece_ao_prazo_do_cadastro() {
         let runtime = super::super::agendador().expect("o agendador do processo nasce");
@@ -745,24 +805,340 @@ mod tests {
             Ok::<u32, tokio_postgres::Error>(7)
         };
         assert_eq!(
-            esperar_prazo(runtime, None, ida()).expect("sem prazo, a ida termina"),
+            esperar_prazo(runtime, None, None, None, ida()).expect("sem prazo, a ida termina"),
             7
         );
-        let erro = esperar_prazo(runtime, Some(std::time::Duration::from_millis(20)), ida())
-            .expect_err("com prazo, o relógio do dono corta");
-        assert!(erro.to_string().contains('0'), "a frase do prazo diz o número: {erro}");
+        assert_eq!(
+            esperar_prazo(
+                runtime,
+                Some(std::time::Duration::from_millis(20)),
+                None,
+                None,
+                ida()
+            )
+            .expect("o prazo é do servidor: o cliente espera um segundo mais"),
+            7
+        );
+        let muda = || async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            Ok::<u32, tokio_postgres::Error>(7)
+        };
+        let erro = esperar_prazo(
+            runtime,
+            Some(std::time::Duration::from_millis(20)),
+            None,
+            None,
+            muda(),
+        )
+        .expect_err("um servidor que não responde não segura a conversa");
+        assert_eq!(
+            erro.to_string(),
+            tr("erros.tempoEsgotado", &[("segundos", "0")]),
+            "a frase traz o número que está no cadastro, não o da espera do cliente"
+        );
+    }
+
+    /// A parada do turno corta a espera de um servidor mudo, e corta sem prazo no
+    /// cadastro: os dois relógios são independentes, e o `Parar` não precisa que o
+    /// dono tenha escrito um número para valer. A `muda` de 30 s é a medida — uma
+    /// resposta em menos de um segundo só existe porque a outra ponta da corrida
+    /// venceu.
+    #[test]
+    fn a_parada_do_turno_corta_a_espera_de_um_servidor_mudo() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let partida = std::time::Instant::now();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(std::sync::Arc::new(|| true)),
+            None,
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, tokio_postgres::Error>(7)
+            },
+        )
+        .expect_err("parada acesa não espera o servidor");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A parada que acende durante a espera, e não antes: é o `Parar` apertado no
+    /// meio de uma consulta. O contador de leituras é o que prova que a espera
+    /// pergunta de novo — um `ate_parada` que olha o predicado uma vez e dorme até
+    /// o fim devolve a mesma resposta, só que trinta segundos depois.
+    #[test]
+    fn a_parada_acendida_no_meio_da_espera_corta_a_espera() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let lidas = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contador = lidas.clone();
+        let parada: super::super::Parada = std::sync::Arc::new(move || {
+            contador.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3
+        });
+        let partida = std::time::Instant::now();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            None,
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, tokio_postgres::Error>(7)
+            },
+        )
+        .expect_err("a parada acendeu no meio da espera");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(5),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+        assert!(
+            lidas.load(std::sync::atomic::Ordering::Relaxed) >= 3,
+            "a parada foi lida {} vezes",
+            lidas.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    /// A parada baixa deixa a ida chegar: a corrida não engole a resposta de quem
+    /// não parou. Sem este teste, um `select!` com o ramo errado primeiro — ou um
+    /// predicado que lê o slot errado — cortaria toda consulta normal.
+    #[test]
+    fn a_parada_baixa_deixa_a_consulta_chegar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let parada: super::super::Parada = std::sync::Arc::new(|| false);
+        assert_eq!(
+            esperar_prazo(runtime, None, Some(parada), None, ida_curta()).expect("a ida termina"),
+            7
+        );
+    }
+
+    /// O `poll` da viagem é onde o driver fala com o mundo, então o que importa é
+    /// que uma parada já acesa não deixe a viagem começar. A marca abaixo é a
+    /// prova: o `select!` enviesado fecha o outro ramo sem polí-lo nenhuma vez. É
+    /// o teste que a roda de `local/web.rs:2815` escreve para o mesmo defeito, do
+    /// lado do banco.
+    #[test]
+    fn uma_parada_ja_acendida_nao_deixa_a_ida_comecar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let polida = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = polida.clone();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(std::sync::Arc::new(|| true)),
+            None,
+            async move {
+                marca.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok::<u32, tokio_postgres::Error>(7)
+            },
+        )
+        .expect_err("parada acesa devolve resultado mesmo assim");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            !polida.load(std::sync::atomic::Ordering::Relaxed),
+            "a viagem foi polida com a parada já acesa"
+        );
+    }
+
+    /// A parada que vence não devolve só `pedido cancelado` ao turno: ela avisa o
+    /// servidor. Este é o teste do fio inteiro — `correndo_com_corte` dispara a
+    /// alça, `esperar_prazo` a entrega, e `abrir` a constrói com o que a conexão tem.
+    /// Sem ele, a alça pode existir no `Postgres` e nunca chegar a uma viagem, e a
+    /// suíte continua verde enquanto o backend dorme os oito segundos inteiros.
+    #[test]
+    fn a_viagem_cortada_pede_para_o_servidor_parar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let pedidos = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let marcado = pedidos.clone();
+        let corte: super::super::Corte =
+            std::sync::Arc::new(move || {
+                marcado.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(std::sync::Arc::new(|| true)),
+            Some(corte.clone()),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, tokio_postgres::Error>(7)
+            },
+        )
+        .expect_err("a parada tinha de vencer");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert_eq!(
+            pedidos.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "a viagem foi abandonada sem pedir ao servidor que parasse"
+        );
+
+        // O mesmo corte com a parada baixa não dispara nada: ninguém pede cancelamento
+        // de uma consulta que respondeu.
+        let outros = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let marcado = outros.clone();
+        let corte: super::super::Corte =
+            std::sync::Arc::new(move || {
+                marcado.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        assert_eq!(
+            esperar_prazo(runtime, None, Some(std::sync::Arc::new(|| false)), Some(corte), ida_curta())
+                .expect("a ida termina"),
+            7
+        );
+        assert_eq!(
+            outros.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "o corte rodou numa viagem que não foi cortada"
+        );
+    }
+
+    /// A alça tem de nascer na abertura e sair em cada espera. Os dois pontos são
+    /// texto deste arquivo, e a régua é o texto: o que ela protege não é a sintaxe,
+    /// é a ligação entre as duas pontas — uma `espera` que esquecesse o `self.corte`
+    /// compila, passa em todos os testes acima (que passam `None`) e devolve o
+    /// defeito medido da §8 no primeiro servidor vivo.
+    #[test]
+    fn a_conexao_constroi_a_alca_e_a_espera_a_usa() {
+        let arquivo = include_str!("postgres.rs");
+        let abrir = arquivo
+            .split("pub fn abrir(conexao: &Conexao, parada: Option<Parada>) -> Result<Self> {")
+            .nth(1)
+            .and_then(|depois| depois.split("\n    }").next())
+            .expect("abrir existe neste arquivo");
+        assert!(
+            abrir.contains("corte_de(runtime, &cliente"),
+            "a abertura não constrói a alça de cancelamento da conexão"
+        );
+        assert!(
+            abrir.contains("corte: Some("),
+            "a alça construída não chega ao `Postgres`"
+        );
+        let espera = arquivo
+            .split("fn espera<T>(")
+            .nth(1)
+            .and_then(|depois| depois.split("\n    }").next())
+            .expect("espera existe neste arquivo");
+        assert!(
+            espera.contains("self.corte.clone()"),
+            "a espera descarta a alça: o Parar voltaria a derrubar só o lado daqui"
+        );
+    }
+
+    /// Quem é cortado no meio é deixado no chão: o futuro da ida corre até o fim
+    /// do `block_on` só se ninguém mandar parar. A bandeira de `Drop` é a única
+    /// forma de ver isso sem servidor — com um de verdade, a medição seria o
+    /// soquete fechado, que é o §medido-depois deste dossiê.
+    #[test]
+    fn a_ida_cortada_e_deixada_no_chao() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let largada = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let viagem = Largada {
+            largada: largada.clone(),
+        };
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(std::sync::Arc::new(|| true)),
+            None,
+            async move {
+                let _viagem = viagem;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, tokio_postgres::Error>(7)
+            },
+        );
+        assert!(erro.is_err(), "a ida não foi cortada: {erro:?}");
+        assert!(
+            largada.load(std::sync::atomic::Ordering::Relaxed),
+            "a viagem cortada seguiu viva depois do corte"
+        );
+    }
+
+    struct Largada {
+        largada: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Drop for Largada {
+        fn drop(&mut self) {
+            self.largada.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    async fn ida_curta() -> std::result::Result<u32, tokio_postgres::Error> {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        Ok(7)
+    }
+
+    /// O outro lado do fio, e o único que um futuro emprestado não prova: a
+    /// parada que `abrir_para` entrega é a mesma que a própria abertura disputa.
+    /// Contra uma porta fechada de `127.0.0.1` — não é servidor de ninguém e
+    /// devolve recusa em vez de silenciar — a abertura sem guarda leva dois
+    /// segundos e a frase do motorista; com a parada acesa volta
+    /// `pedidoCancelado` antes de um segundo, e a ligação nunca é tentada.
+    #[test]
+    fn a_parada_corta_antes_de_abrir_o_canal() {
+        let mut conexao = conexao_de_teste(Tipo::Postgres);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        // `Postgres` não é `Debug` (o cliente do driver não é), então a recusa é lida à mão.
+        let erro = match Postgres::abrir(&conexao, Some(std::sync::Arc::new(|| true))) {
+            Ok(_) => panic!("com a parada acesa, o canal não deveria abrir"),
+            Err(erro) => erro,
+        };
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A outra metade do par, e ela é o que dá sentido ao `< 1 s` do teste
+    /// anterior: com a parada baixa, o mesmo endereço chega ao `tokio_postgres` e
+    /// demora. Medido nesta máquina — 2,048 s até a recusa do soquete, que o
+    /// driver embrulha em `erros.bancoAbrir`. Uma porta que silenciasse em vez de
+    /// recusar esticaria esta espera, e é por isso que o endereço é o de casa.
+    #[test]
+    fn sem_a_parada_o_mesmo_endereco_chega_ao_driver() {
+        let mut conexao = conexao_de_teste(Tipo::Postgres);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        let erro = match Postgres::abrir(&conexao, Some(std::sync::Arc::new(|| false))) {
+            Ok(_) => panic!("não há Postgres nesta porta"),
+            Err(erro) => erro,
+        };
+        let espera = partida.elapsed();
+        assert!(!erro.to_string().contains("cancelado"), "parada baixa: {erro}");
+        assert!(
+            erro.to_string().starts_with(&tr("erros.bancoAbrir", &[("detalhe", "")]).trim_end()),
+            "quem respondeu não foi o motorista: {erro}"
+        );
+        assert!(
+            espera >= std::time::Duration::from_millis(1500),
+            "sem a guarda a ida levou {espera:?}: se o soquete recusa em milissegundos, \
+             o `< 1 s` do teste irmão não prova nada"
+        );
     }
 
     /// O que só um servidor de verdade responde: com a flag ligada contra um
-    /// Postgres que não fala TLS, a ligação tem de falhar — nunca cair para
-    /// texto puro. Ignorado porque não há Postgres nesta máquina.
+    /// Postgres que não fala TLS, a ligação tem de falhar — nunca cair para texto
+    /// puro. Este teste continua apontando para o endereço de mentira; a versão
+    /// medida é `com_a_flag_ligada_o_postgres_de_texto_puro_e_recusado`, em
+    /// `motor::vivo`, que rodou contra um Postgres 17.11 vivo e devolveu «o canal
+    /// TLS desta conexão não fechou: error performing TLS handshake: server does
+    /// not support TLS» (§8 de `docs/melhorias/BANCOS.md`).
     #[ignore = "precisa de um Postgres real; sem servidor não há aperto de mão para medir, e um falso diria o contrário do que a rede faz"]
     #[test]
     fn com_a_flag_ligada_texto_puro_nunca_e_aceito() {
         let mut conferida = conexao_de_teste(Tipo::Postgres);
         conferida.tls_verificado = true;
         assert!(
-            Postgres::abrir(&conferida).is_err(),
+            Postgres::abrir(&conferida, None).is_err(),
             "a marca exige canal cifrado: sem TLS no servidor, a ligação é recusada"
         );
     }

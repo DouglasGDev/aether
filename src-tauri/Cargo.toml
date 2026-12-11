@@ -12,6 +12,14 @@ default-run = "aether"
 name = "aether_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Os testes que só medem com um servidor na rede (o `call_timeout` do Oracle, por
+# exemplo) ficam atrás desta porta: sem ela o `#[cfg]` os desliga e o `#[ignore]`
+# os cala; com ela, `cargo test --features oracle-real -- --ignored` é quem lê o
+# número de volta. Uma feature declarada é o que faz o `#[cfg]` significar algo —
+# sem ela a condição é sempre falsa e o cargo avisa.
+[features]
+oracle-real = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 serde_json = "1"
@@ -55,7 +63,9 @@ libloading = "0.9.1"
 sha2 = "0.10"
 # Conector de bancos de dados: um driver por família, todos em Rust puro —
 # nenhum cliente nativo no meio, na mesma regra dos motores de inferência.
-rusqlite = { version = "0.37", features = ["bundled"] }
+# `hooks` só liga o `progress_handler`, o relógio que interrompe uma varredura
+# no meio: sem ele o prazo do cadastro não tem como valer num motor síncrono.
+rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 # O canal TLS do postgres, em Rust puro: o driver não traz adaptador, e sem ele
 # `SslMode::Require` falhava sempre e `Prefer` caía em texto puro calado. As
@@ -83,9 +93,16 @@ base64 = "0.22"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+    # O toast: a central de notificações e o documento XML que ela lê. As duas
+    # famílias são WinRT puro, chamadas pela API do próprio sistema — sem plugin,
+    # sem runtime de janela no meio do caminho do aviso.
+    "UI_Notifications",
+    "Data_Xml_Dom",
 ] }
 
 [[bin]]

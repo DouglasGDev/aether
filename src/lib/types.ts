@@ -678,6 +678,14 @@ export type Vista =
     }
   | { type: "sistema"; linhas: VistaPar[] }
   | {
+      /** O aviso que saiu para a central de notificações do sistema. `cortado` é
+       * o que o teto de 500 caracteres deixou de fora. */
+      type: "notificacao";
+      titulo: string;
+      corpo: string;
+      cortado: number;
+    }
+  | {
       /** Um pedaço de um resultado que o laço guardou no depósito de `resultados`. */
       type: "resultado";
       id: string;
@@ -707,7 +715,41 @@ export type Vista =
       operacao: string;
       linhas: number;
       duracaoMs: number;
-    };
+    }
+  | { type: "agenda"; itens: TarefaCartao[]; ilegiveis: number };
+
+/** Uma tarefa da agenda como o núcleo a devolve. O prazo vai cru, em
+ * milissegundos: é a tela que formata na data do idioma, e `acao` é palavra de
+ * máquina pela mesma razão — um cartão que embute texto traduzido congelaria a
+ * língua do arquivo para toda as telas. */
+export interface TarefaCartao {
+  id: string;
+  titulo: string;
+  quando: number;
+  /** Minutos do passo; zero é uma vez só. */
+  repetir: number;
+  acao: "avisar" | "executar";
+}
+
+/** O painel que `agenda_listar` devolve: os cartões na ordem do prazo e o censo
+ * do arquivo que não é tarefa. */
+export interface PainelAgenda {
+  itens: TarefaCartao[];
+  ilegiveis: number;
+}
+
+/** O que a agenda publica. O balanço de um toque do relógio e o desfecho de um
+ * turno que ela pôs para rodar — a janela descarta o `chat-event` de um turno que
+ * não pediu, então é por aqui que ela sabe que a conversa mudou. */
+export type AgendaEvento =
+  | {
+      type: "toque";
+      disparadas: string[];
+      adiadas: string[];
+      erros: string[];
+      ilegiveis: number;
+    }
+  | { type: "turno"; tarefa: string; conversa: string; ok: boolean; erro: string };
 
 /** Um conector de banco cadastrado, como o núcleo devolve: a cifra nunca
  * atravessa a fronteira de volta, só o aviso de que existe. */
@@ -1099,4 +1141,13 @@ export interface EstadoAdaptadores {
   modelo: string | null;
   naPlaca: boolean;
   itens: ItemAdaptador[];
+}
+
+/// O estado da porta de saída: o botão que vale e os hosts que o validador
+/// aceita. Não há campo de texto aqui — o que a tela mostra é o que o núcleo
+/// consulta, lido do mesmo arquivo que `web.rs` leu na abertura.
+export interface EstadoRede {
+  ativa: boolean;
+  hosts: string[];
+  consultas: number;
 }

@@ -12,6 +12,7 @@ pub mod geracao;
 pub mod ggml;
 pub mod granite;
 pub mod memoria;
+pub mod provedores;
 pub mod router;
 pub mod session;
 

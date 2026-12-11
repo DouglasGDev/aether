@@ -12,7 +12,7 @@
 //! o tipo de sucesso inventado que o produto proíbe.
 
 use super::chat::{ChatMessage, ChatTemplate};
-use super::engine::{Engine, Generation, SamplingParams, StopReason};
+use super::engine::{Generation, Gerador, Prompt, SamplingParams, StopReason};
 use super::session::TURN_MARKER;
 use crate::idiomas::tr;
 use anyhow::{Context, Result, bail};
@@ -196,16 +196,6 @@ pub fn limite_macio(janela: usize, resposta: usize) -> usize {
         .max(1)
 }
 
-/// Tokens do texto como o modelo os lê. Uma medida de encaixe que não usa este
-/// caminho está contando caracteres, não a janela.
-pub fn codificar(engine: &Engine, texto: &str) -> Result<Vec<u32>> {
-    engine
-        .tokenizer()
-        .encode(texto, false)
-        .map_err(|e| anyhow::anyhow!(tr("erros.tokenizar", &[("detalhe", &e.to_string())])))
-        .map(|t| t.get_ids().to_vec())
-}
-
 /// O pedido que produz o resumo: a instrução, o que já estava resumido, as
 /// mensagens a dobrar e a ordem de fechar. As mensagens entram com os papéis
 /// originais porque é assim que o modelo as viu — e um resumo escrito sobre uma
@@ -223,15 +213,14 @@ fn pedido_de_resumo(anterior: Option<&str>, corpo: &[ChatMessage]) -> Vec<ChatMe
     conversa
 }
 
-/// Os ids do pedido de resumo. O trecho inteiro entra ou não há resumo: cortar
-/// a ponta antiga deixaria um buraco entre o resumo anterior e as mensagens que
-/// continuam no prompt.
+/// Os ids do pedido de resumo, já medidos por quem vai escrevê-lo. O trecho
+/// inteiro entra ou não há resumo: cortar a ponta antiga deixaria um buraco entre
+/// o resumo anterior e as mensagens que continuam no prompt.
 fn ids_do_resumo(
     trecho: &[ChatMessage],
+    ids: Vec<u32>,
     teto: usize,
-    medir: &dyn Fn(&[ChatMessage]) -> Result<Vec<u32>>,
 ) -> Result<(Vec<u32>, usize)> {
-    let ids = medir(trecho)?;
     if ids.len() > teto {
         bail!(tr(
             "erros.promptForaDaJanela",
@@ -241,16 +230,30 @@ fn ids_do_resumo(
     Ok((ids, trecho.len()))
 }
 
+/// O prompt do resumo renderizado e medido. Renderizar aqui, uma vez, e devolver
+/// as duas formas é o que faz o texto enviado ao serviço ser o mesmo que a régua
+/// contou.
+fn pedido_medido(
+    gerador: &dyn Gerador,
+    template: &ChatTemplate,
+    anterior: Option<&str>,
+    trecho: &[ChatMessage],
+) -> Result<(String, Vec<u32>)> {
+    let prompt = template
+        .render(&pedido_de_resumo(anterior, trecho), &[], false)
+        .context(tr("erros.renderizarConversa", &[]))?;
+    let ids = gerador.codificar(prompt.as_str())?;
+    Ok((prompt, ids))
+}
+
 pub fn resumo_cabe(
-    engine: &Engine,
+    gerador: &dyn Gerador,
     template: &ChatTemplate,
     anterior: Option<&str>,
     trecho: &[ChatMessage],
 ) -> Result<bool> {
-    let prompt = template
-        .render(&pedido_de_resumo(anterior, trecho), &[], false)
-        .context(tr("erros.renderizarConversa", &[]))?;
-    Ok(codificar(engine, prompt.as_str())?.len() <= limite(engine.context(), TETO_TOKENS))
+    Ok(pedido_medido(gerador, template, anterior, trecho)?.1.len()
+        <= limite(gerador.janela(), TETO_TOKENS))
 }
 
 /// Dobra `trecho` dentro do resumo e devolve o texto novo com o que o motor
@@ -261,7 +264,7 @@ pub fn resumo_cabe(
 /// é enfeite: quem mostra "mensagens dobradas" na tela tem de mostrar este, e
 /// não o tamanho do trecho.
 pub fn dobrar(
-    engine: &mut Engine,
+    gerador: &mut dyn Gerador,
     template: &ChatTemplate,
     params: &SamplingParams,
     anterior: Option<&str>,
@@ -275,21 +278,15 @@ pub fn dobrar(
     // curta. A gramática de chamada custaria tokens e convidaria o modelo a
     // executar em vez de narrar o que já foi executado.
     let amostra = SamplingParams { max_tokens: TETO_TOKENS, ..params.clone() };
-    let (ids, lidas) = ids_do_resumo(trecho, limite(engine.context(), TETO_TOKENS), &|corpo| {
-        Ok(codificar(
-            engine,
-            template
-                .render(&pedido_de_resumo(anterior, corpo), &[], false)
-                .context(tr("erros.renderizarConversa", &[]))?
-                .as_str(),
-        )?)
-    })?;
+    let (texto, ids) = pedido_medido(gerador, template, anterior, trecho)?;
+    let (ids, lidas) = ids_do_resumo(trecho, ids, limite(gerador.janela(), TETO_TOKENS))?;
 
-    let mut stop = engine.paradas().to_vec();
+    let mut stop = gerador.paradas();
     if !stop.iter().any(|s| s == TURN_MARKER) {
         stop.push(TURN_MARKER.to_string());
     }
-    let generation = engine.generate(&ids, &amostra, &stop, cancel, |_| {})?;
+    let generation =
+        gerador.gerar(&Prompt { texto, ids }, &amostra, &stop, cancel, &mut |_| {})?;
     if generation.stop == StopReason::Cancelled {
         bail!(tr("erros.pedidoCancelado", &[]));
     }
@@ -478,7 +475,7 @@ mod testes {
         let trecho: Vec<ChatMessage> = (0..5)
             .map(|_| ChatMessage::new("user", "100"))
             .collect();
-        let erro = ids_do_resumo(&trecho, 300, &medir_por_corpo)
+        let erro = ids_do_resumo(&trecho, medir_por_corpo(&trecho).unwrap(), 300)
             .expect_err("um pedido de resumo truncado não pode ser aprovado");
         assert!(erro.to_string().contains("500"), "{erro}");
         assert!(erro.to_string().contains("300"), "{erro}");
@@ -489,7 +486,7 @@ mod testes {
         let trecho: Vec<ChatMessage> = (0..5)
             .map(|_| ChatMessage::new("user", "100"))
             .collect();
-        let (ids, lidas) = ids_do_resumo(&trecho, 900, &medir_por_corpo).unwrap();
+        let (ids, lidas) = ids_do_resumo(&trecho, medir_por_corpo(&trecho).unwrap(), 900).unwrap();
         assert_eq!(lidas, 5);
         assert_eq!(ids.len(), 500);
     }
@@ -497,7 +494,7 @@ mod testes {
     #[test]
     fn uma_mensagem_acima_da_regua_tambem_falha_sem_fingir_que_foi_lida() {
         let trecho = vec![ChatMessage::new("tool", "900")];
-        let erro = ids_do_resumo(&trecho, 100, &medir_por_corpo)
+        let erro = ids_do_resumo(&trecho, medir_por_corpo(&trecho).unwrap(), 100)
             .expect_err("não há resumo possível de uma mensagem que não cabe inteira");
         assert!(erro.to_string().contains("900"), "{erro}");
         assert!(erro.to_string().contains("100"), "{erro}");

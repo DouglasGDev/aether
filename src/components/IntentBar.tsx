@@ -59,6 +59,7 @@ export function IntentBar({
   const t = useT();
   const raiz = useRef<HTMLFormElement | null>(null);
   const campo = useRef<HTMLInputElement | null>(null);
+  const lista = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState(0);
   const [ativo, setAtivo] = useState(0);
   /// Comprimento do pedido no momento em que a pessoa fechou a folha de
@@ -112,6 +113,23 @@ export function IntentBar({
     (dispensadoEm === null || value.length <= dispensadoEm);
 
   useEffect(() => setAtivo(0), [sugestoes]);
+
+  /// A folha tem teto de altura (`max-height` em `styles.css`), e a lista de
+  /// atalhos nasceu maior que ele no dia em que passou a acompanhar o menu: quem
+  /// aperta a seta para baixo anda o `.ativo` para uma linha que não está na
+  /// tela. O quadro não anda sozinho, então a conta é a do "nearest" — só que
+  /// feita sobre a folha, para o palco não rolar junto com a lista.
+  useEffect(() => {
+    const quadro = lista.current;
+    if (quadro === null) return;
+    const linha = quadro.children[ativo];
+    if (!(linha instanceof HTMLElement)) return;
+    const caixa = quadro.getBoundingClientRect();
+    const topo = linha.getBoundingClientRect().top - caixa.top;
+    const fim = linha.getBoundingClientRect().bottom - caixa.bottom;
+    if (topo < 0) quadro.scrollTop += topo;
+    else if (fim > 0) quadro.scrollTop += fim;
+  }, [ativo, folha]);
 
   useEffect(() => {
     if (posicao.current === null) return;
@@ -205,6 +223,7 @@ export function IntentBar({
       />
       {folha && (
         <div
+          ref={lista}
           id="intent-folha"
           className="intent-folha"
           role="listbox"

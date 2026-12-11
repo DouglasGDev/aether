@@ -92,7 +92,9 @@ fn main() -> anyhow::Result<()> {
         return kv_consistency(&dir, &weights, context, path, max_tokens);
     }
     // O esquecimento entre turnos: a mesma janela, dois turnos seguidos, sem
-    // recarregar nada. É a miniatura do segundo turno de uma conversa real.
+    // recarregar nada, com `engine.reset()` entre eles — o modo esquece de
+    // verdade e imprime `reused_tokens` por turno. É a miniatura do segundo turno
+    // de uma conversa real depois de limpar a janela.
     if let Some(path) = prompt.strip_prefix("esquecer:") {
         return dois_turnos(&dir, &weights, context, max_tokens, path);
     }
@@ -101,6 +103,12 @@ fn main() -> anyhow::Result<()> {
     // tudo antes de cada geração.
     if let Some(path) = prompt.strip_prefix("prefixo:") {
         return prefixo_reutilizado(&dir, &weights, context, max_tokens, path);
+    }
+    // A causa da divergência argmax, medida no vetor de logits e não no texto:
+    // prefill frio × prefill frio fatiado × cache vivo, sobre o mesmo prompt e as
+    // mesmas posições. Não é gate — é instrumento.
+    if let Some(path) = prompt.strip_prefix("causa:") {
+        return causa_divergencia(&dir, &weights, context, max_tokens, path);
     }
     // O veredito de alojamento previsto, contra o delta de VRAM que a carga real
     // produz. `alojar:` traz as janelas separadas por vírgula.
@@ -410,11 +418,29 @@ fn alojamento(dir: &PathBuf, weights: &str, janelas: &[usize], forcadas: Option<
     Ok(())
 }
 
+/// A diferença entre duas leituras do próprio processo, na moeda da sonda. `None`
+/// é plataforma que não mede, e vira a palavra "não medida" — nunca um zero que a
+/// linha leria como "a carga não custou nada".
+fn delta_processo(atual: Option<u64>, partida: Option<u64>) -> String {
+    match (atual, partida) {
+        (Some(atual), Some(partida)) => {
+            let cruzado = atual as i64 - partida as i64;
+            format!("{}{}", if cruzado < 0 { "-" } else { "+" }, mib(cruzado.unsigned_abs()))
+        }
+        _ => "não medida".to_string(),
+    }
+}
+
 /// A mesma biblioteca contando no processador, combo por combo: uma carga por
 /// escala, prefill e decode guloso no mesmo lote de ids. O número que sai daqui
 /// é o que `Destino::Sistema` obedece no aplicativo, e é por isso que ele é
 /// medido em vez de escolhido — threads de mais paga troca de contexto, lote de
 /// mais paga DRAM, e qual dos dois dói mais é propriedade desta máquina.
+///
+/// A memória sai junto com o tempo de parede porque as duas perguntas são da
+/// mesma carga: `caber_no_sistema` publica um total de pesos + cache + estado que
+/// nunca foi conferido contra as páginas que a biblioteca realmente pisa, e o
+/// degrau sem placa decide a janela por ele.
 fn cpu_sweep(
     dir: &PathBuf,
     weights: &str,
@@ -423,6 +449,9 @@ fn cpu_sweep(
     combos: &str,
     texto: Option<&str>,
 ) -> anyhow::Result<()> {
+    use aether_lib::ai::alojamento::{
+        caber_no_sistema, fichar, memoria_do_processo, memoria_do_sistema,
+    };
     use aether_lib::ai::ggml::{self, Destino, Escala};
     use tokenizers::Tokenizer;
 
@@ -447,7 +476,7 @@ fn cpu_sweep(
         .map(|n| n.get())
         .unwrap_or(0);
     println!(
-        "cpu: arquivo={} janela={} prompt={} tokens | decode={} passos | threads lógicas={} | escala da máquina={:?} | combo=threads[,threads_lote],lote,fa | fixo para todos os combos",
+        "cpu: arquivo={} janela={} prompt={} tokens | decode={} passos | threads lógicas={} | escala da máquina={:?} | combo=threads[,threads_lote],lote,fa[,reempacotar] | fixo para todos os combos",
         weights,
         context,
         ids.len(),
@@ -459,16 +488,50 @@ fn cpu_sweep(
         // Uma lista vazia de combos corre só esta linha.
         Escala::da_maquina(),
     );
+    // A conta que o degrau sem placa obedece, para a MESMA janela que esta
+    // varredura carrega. É ela que se quer conferir contra as páginas reais: se o
+    // residente que a carga ocupa passa do total previsto, `caber_no_sistema` está
+    // dizendo "cabe" para uma RAM que não cabe.
+    let ficha = fichar(&caminho).ok();
+    let sistema = memoria_do_sistema();
+    let cabimento = ficha
+        .as_ref()
+        .zip(sistema.as_ref())
+        .map(|(ficha, s)| caber_no_sistema(ficha, s.livre, context));
+    match (&cabimento, sistema.as_ref()) {
+        (Some(c), Some(s)) => println!(
+            "conta de caber: pesos {} + kv {} + estado {} = {} | RAM do sistema {} livres de {}",
+            mib(c.pesos),
+            mib(c.kv),
+            mib(c.estado),
+            mib(c.total),
+            mib(s.livre),
+            mib(s.total)
+        ),
+        _ => println!(
+            "conta de caber: não medida ({})",
+            if sistema.is_none() { "sem leitura de RAM nesta plataforma" } else { "cabeçalho do arquivo ilegível" }
+        ),
+    }
     for combo in combos.split(';').map(str::trim).filter(|c| !c.is_empty()) {
         let campo: Vec<&str> = combo.split(',').map(str::trim).collect();
         // `threads,lote,fa` é a forma antiga; `threads,threads_lote,lote,fa` é a
         // que separa a decodificação do prefill, porque os dois querem números
         // opostos no mesmo processador.
-        let (t, tb, l, f) = match campo.as_slice() {
-            [t, l, f] => (*t, *t, *l, *f),
-            [t, tb, l, f] => (*t, *tb, *l, *f),
+        // `threads,lote,fa` é a forma antiga; `threads,threads_lote,lote,fa` é a
+        // que separa a decodificação do prefill, porque os dois querem números
+        // opostos no mesmo processador; o quinto campo, `reempacotar`, é o ligado
+        // (1) ou o desligado (0) dos buffer types extras que a biblioteca usa para
+        // reempacotar pesos — a alavanca que decide se o peso entra uma ou duas
+        // vezes na RAM da carga.
+        let (t, tb, l, f, r) = match campo.as_slice() {
+            [t, l, f] => (*t, *t, *l, *f, None),
+            [t, tb, l, f] => (*t, *tb, *l, *f, None),
+            [t, tb, l, f, r] => (*t, *tb, *l, *f, Some(r)),
             _ => {
-                println!("combo incompleto: {combo} (esperado threads[,threads_lote],lote,fa)");
+                println!(
+                    "combo incompleto: {combo} (esperado threads[,threads_lote],lote,fa[,reempacotar])"
+                );
                 continue;
             }
         };
@@ -478,22 +541,39 @@ fn cpu_sweep(
             l.parse::<u32>().ok(),
             f.parse::<u32>().ok(),
         ) else {
-            println!("combo ilegível: {combo} (esperado threads[,threads_lote],lote,fa)");
+            println!("combo ilegível: {combo} (esperado threads[,threads_lote],lote,fa[,reempacotar])");
             continue;
+        };
+        // Ausente no combo = o ligado da biblioteca, que é o caminho do produto.
+        let reempacotar = match r {
+            None => None,
+            Some(texto) => match texto.parse::<u32>() {
+                Ok(v) => Some(v != 0),
+                Err(_) => {
+                    println!("combo ilegível: {combo} (reempacotar tem de ser 0 ou 1)");
+                    continue;
+                }
+            },
         };
         let escala =
             Escala { threads, threads_lote, lote, atencao_rapida: fa != 0 };
+        let reemp = reempacotar.map(|r| if r { "1" } else { "0" }).unwrap_or("-");
         let rotulo = if threads == threads_lote {
-            format!("threads={threads} lote={lote} fa={fa}")
+            format!("threads={threads} lote={lote} fa={fa} reemp={reemp}")
         } else {
-            format!("threads={threads}/{threads_lote} lote={lote} fa={fa}")
+            format!("threads={threads}/{threads_lote} lote={lote} fa={fa} reemp={reemp}")
         };
+        // A linha de partida do processo, antes de qualquer página da carga: os
+        // combos rodam no MESMO processo, então só a diferença sobre a partida é
+        // custo desta carga.
+        let partida = memoria_do_processo();
         let inicio = Instant::now();
-        let mut motor = match ggml::Motor::novo(
+        let mut motor = match ggml::Motor::novo_afinado(
             &pastas,
             &caminho,
             context,
             Destino::Sistema(escala),
+            ggml::ffi::Afinacao { reempacotar, ..ggml::ffi::Afinacao::nenhuma() },
         ) {
             Ok(motor) => motor,
             Err(e) => {
@@ -502,6 +582,7 @@ fn cpu_sweep(
             }
         };
         let carga = inicio.elapsed().as_secs_f64();
+        let apos_carga = memoria_do_processo();
         let (lote_aceito, janela_aceita, dispositivo) =
             (motor.lote(), motor.janela, motor.dispositivo.clone());
         let inicio = Instant::now();
@@ -513,6 +594,7 @@ fn cpu_sweep(
             }
         };
         let prefill_ms = inicio.elapsed().as_secs_f64() * 1000.0;
+        let apos_prefill = memoria_do_processo();
         let inicio = Instant::now();
         let mut emitidos = 0usize;
         for _ in 0..passos {
@@ -534,6 +616,7 @@ fn cpu_sweep(
             emitidos += 1;
         }
         let decode_ms = inicio.elapsed().as_secs_f64() * 1000.0;
+        let apos_decode = memoria_do_processo();
         println!(
             "{rotulo} → device={} lote aceito={} janela aceita={} | carga {:.2}s | prefill {} tokens em {:.0}ms ({:.1} t/s) | decode {} tokens em {:.0}ms ({:.2} t/s)",
             dispositivo,
@@ -547,6 +630,17 @@ fn cpu_sweep(
             decode_ms,
             emitidos as f64 / (decode_ms / 1000.0),
         );
+        println!(
+            "{rotulo} → RAM do processo sobre a partida: carga {} | prefill {} | decode {} (pico {}, privada {}) | sistema livre {}",
+            delta_processo(apos_carga.as_ref().map(|m| m.residente), partida.as_ref().map(|m| m.residente)),
+            delta_processo(apos_prefill.as_ref().map(|m| m.residente), partida.as_ref().map(|m| m.residente)),
+            delta_processo(apos_decode.as_ref().map(|m| m.residente), partida.as_ref().map(|m| m.residente)),
+            match apos_decode.as_ref() { Some(m) => mib(m.pico), None => "não medida".to_string() },
+            match apos_decode.as_ref() { Some(m) => mib(m.privada), None => "não medida".to_string() },
+            match memoria_do_sistema() { Some(s) => mib(s.livre), None => "não medido".to_string() },
+        );
+        // A carga vive até aqui: o `motor` cai no fim da volta, e a linha de
+        // memória é lida com ela de pé.
     }
     Ok(())
 }
@@ -1505,16 +1599,27 @@ fn dump_dequantized(dir: &PathBuf, weights: &str, names: &str) -> anyhow::Result
 }
 
 /// Dois turnos seguidos no mesmo contexto carregado, sem recarregar nada entre
-/// eles. É a miniatura do que a conversa faz: o primeiro turno preenche a janela
-/// (o texto do arquivo é repetido até não sobrar espaço para a resposta) e o
-/// segundo chega com um prompt maior que a sobra do primeiro.
+/// eles, com o motor ESQUECENDO de verdade no meio: `engine.reset()` entre o
+/// turno 1 e o turno 2, e `reused_tokens` impresso por turno. É a miniatura do
+/// que a conversa faz quando a janela é limpa entre turnos: o primeiro turno
+/// preenche a janela (o texto do arquivo é repetido até não sobrar espaço para a
+/// resposta) e o segundo chega depois do esquecimento.
+///
+/// Até 2026-11-27 este modo se chamava `esquecer:` e nunca chamou `reset()` — o
+/// único `reset` do arquivo vivia no braço B do `prefixo:`, e a linha "dois
+/// turnos na mesma janela carregada" media append com cache vivo, não o custo de
+/// esquecer (MEDICAO-19 §9.4). O conserto foi mudar o comportamento, não o nome:
+/// agora o vereditão afirma só o que é medido (KV esvaziado pelo reset, turno 2
+/// gerado com `reused_tokens = 0`), e o append sem reset continua medido pelo
+/// braço A do `prefixo:`.
 ///
 /// O que está em jogo é o esquecimento do motor. Medido no aplicativo com o
 /// Ornith 1.5 9B e a `llama.dll` vendorizada, o segundo turno morria em
 /// `decode: failed to find a memory slot for batch of size 2048` porque o
 /// `llama_memory_seq_rm(mem, -1, -1, -1)` era recusado pela biblioteca e o cache
 /// do turno anterior continuava ocupado. A sonda sai com código 1 quando o
-/// segundo turno falha — é isso que faz dela um gate e não um relatório.
+/// segundo turno falha ou quando o reset não esqueceu — é isso que faz dela um
+/// gate e não um relatório.
 fn dois_turnos(
     dir: &PathBuf,
     weights: &str,
@@ -1551,7 +1656,7 @@ fn dois_turnos(
     let stop = [concat!("<", "|im_start|>").to_string()];
     let cancel = AtomicBool::new(false);
 
-    let mut turno = |n: usize, texto: &str| -> anyhow::Result<String> {
+    let turno = |engine: &mut Engine, n: usize, texto: &str| -> anyhow::Result<Generation> {
         let ids: Vec<u32> = engine
             .tokenizer()
             .encode(texto, false)
@@ -1561,34 +1666,74 @@ fn dois_turnos(
         let inicio = Instant::now();
         let resposta = engine.generate(&ids, &params, &stop, &cancel, |_| {})?;
         println!(
-            "turno {n}: {} tokens de prompt + {} gerados em {:.2}s ({:.1} t/s) | parada={:?} | resposta={:?}{}",
+            "turno {n}: {} tokens de prompt + {} gerados em {:.2}s ({:.1} t/s) | reaproveitados={} | parada={:?} | resposta={:?}{}",
             resposta.prompt_tokens,
             resposta.generated_tokens,
             inicio.elapsed().as_secs_f64(),
             resposta.decode_tokens_per_second(),
+            resposta.reused_tokens,
             resposta.stop,
             resposta.text.chars().take(120).collect::<String>(),
             if resposta.text.contains('\u{fffd}') { " | TEM CARACTERE DE SUBSTITUIÇÃO" } else { "" },
         );
-        Ok(resposta.text)
+        Ok(resposta)
     };
 
-    turno(1, &cheio)?;
-    // O segundo turno traz texto próprio, maior que a sobra da janela: é a conta
-    // que só fecha porque o primeiro foi esquecido. Com uma pergunta de duas
-    // linhas isto passaria até sem esquecer nada, e a sonda não mediria nada.
+    let t1 = turno(&mut engine, 1, &cheio)?;
+    if t1.reused_tokens != 0 {
+        eprintln!(
+            "esquecer: FALHOU — o turno 1, logo depois da carga, reaproveitou {} tokens",
+            t1.reused_tokens
+        );
+        std::process::exit(1);
+    }
+    // É aqui que o modo esquece de verdade. Antes deste conserto o `reset` só
+    // existia no braço B do `prefixo:` (`:1747`) e o turno 2 entrava por cima do
+    // cache vivo do turno 1 — a frase "dois turnos na mesma janela" media append,
+    // não esquecimento (MEDICAO-19 §9.4). A contagem de células antes e depois é
+    // a prova impressa: `alguns mil -> 0` é o esquecimento acontecendo na placa.
+    let antes = engine.cache_ocupado();
+    engine.reset();
+    let depois = engine.cache_ocupado();
+    println!(
+        "reset: KV {} -> {} células",
+        antes.map(|n| n.to_string()).unwrap_or_else(|| "não publicado".to_string()),
+        depois.map(|n| n.to_string()).unwrap_or_else(|| "não publicado".to_string()),
+    );
+    if let Some(d) = depois {
+        if d != 0 {
+            eprintln!(
+                "esquecer: FALHOU — o reset não esvaziou o KV: {d} células ainda ocupadas"
+            );
+            std::process::exit(1);
+        }
+    }
+    // O segundo turno traz texto próprio e entra numa janela esvaziada pelo reset
+    // acima: o que ele mede é o custo de esquecer (um prefill do zero), não o
+    // append — quem mede append com cache vivo é o braço A do `prefixo:`.
     let pergunta = format!(
         "{}\nResponda com uma palavra: qual é a capital do Brasil?",
         base.trim_end()
     );
-    match turno(2, &pergunta) {
-        Ok(texto) if !texto.trim().is_empty() => {
-            println!("esquecer: OK — dois turnos na mesma janela carregada");
-            Ok(())
+    match turno(&mut engine, 2, &pergunta) {
+        Ok(t2) if t2.reused_tokens != 0 => {
+            eprintln!(
+                "esquecer: FALHOU — o segundo turno reaproveitou {} tokens do primeiro depois do reset: ele não esqueceu nada",
+                t2.reused_tokens
+            );
+            std::process::exit(1);
         }
-        Ok(_) => {
+        Ok(t2) if t2.text.trim().is_empty() => {
             eprintln!("esquecer: o segundo turno devolveu texto vazio");
             std::process::exit(1);
+        }
+        Ok(t2) => {
+            println!(
+                "esquecer: OK — reset entre os turnos: KV {} -> 0 células e o turno 2 gerado do zero (reused_tokens=0, {} tokens) na mesma janela carregada",
+                antes.map(|n| n.to_string()).unwrap_or_else(|| "não publicado".to_string()),
+                t2.generated_tokens
+            );
+            Ok(())
         }
         Err(e) => {
             eprintln!("esquecer: O SEGUNDO TURNO FALHOU: {e:#}");
@@ -1599,13 +1744,31 @@ fn dois_turnos(
 
 /// O prefixo do KV reaproveitado entre rodadas, medido contra o defeito.
 ///
-/// Dois braços exclusivos sobre a mesma janela carregada: o braço A deixa o
-/// cache viver de uma rodada para a outra (o produto), o braço B esquece tudo
-/// antes de cada geração (o comportamento anterior, que re-prefilava o histórico
-/// inteiro a cada rodada de ferramenta). A amostragem é argmax, então os dois
-/// braços têm de devolver o mesmo texto: se o recorte do cache mudasse a
-/// resposta, o tempo poupado seria mentira. O que se compara é o prefill da
-/// segunda rodada, que nos dois braços já encontra a placa quente.
+/// Três braços sobre a mesma janela carregada:
+/// - `A` — o cache vive de uma rodada para a outra (o produto);
+/// - `B` — esquece tudo antes de cada geração (o comportamento anterior, que
+///   re-prefilava o histórico inteiro a cada rodada de ferramenta);
+/// - `C` — frio, mas **cortado no MESMO ponto que A reaproveitou**: `reset`,
+///   depois `decode([0..k))`, depois `decode([k..n))` — a rota `C` do `causa:`
+///   (`rodar` com `fatia = Some(k)`), refeita por cima do mesmo
+///   `Engine::generate` do braço A, e não de um terceiro jeito de prefilar.
+///
+/// Quem decide o veredito é **A × C**, e não A × B. Como o `causa:` mediu
+/// (MEDICAO-19 §12), A e B atravessam a placa em grafos de `llama_decode`
+/// diferentes — B prefila tudo numa sequência de chamadas que termina num lote
+/// de outra largura, A reaproveita k células e decodifica só a cauda — e o
+/// Vulkan não é associativo: com margem de argmax de 1e-2, um desvio de ~0,3
+/// logit inverte um token por volta do passo 52 e o resto do texto é
+/// consequência. Exigir igualdade de texto entre dois planos de execução
+/// diferentes era um gate que não podia passar. C corta exatamente onde A
+/// cortou, com zero célula reaproveitada de verdade; se A × C divergir, aí sim
+/// o cache mudou a resposta — e o veredito é FALHOU, sem tolerância e sem
+/// limiar de similaridade.
+///
+/// A × B não desaparece: continua impresso, rotulado como **informação**, com o
+/// motivo da divergência grafada na saída — nunca como veredito. A rodada 1, que
+/// nos dois braços é o mesmo grafo frio (cache vazio, prefill inteiro), continua
+/// gate: divergir ali é o motor não ser determinista entre chamadas iguais.
 ///
 /// A segunda rodada é a de uma ferramenta de verdade: o prompt da primeira, mais
 /// a resposta do modelo, mais o resultado que voltou. É esse começo igual que a
@@ -1656,8 +1819,8 @@ fn prefixo_reutilizado(
             .get_ids()
             .to_vec())
     };
-    let medir = |engine: &mut Engine, ids: &[u32], rotulo: &str| -> anyhow::Result<Generation> {
-        let g = engine.generate(ids, &params, &stop, &cancel, |_| {})?;
+    let medir = |engine: &mut Engine, ids: &[u32], sp: &SamplingParams, rotulo: &str| -> anyhow::Result<Generation> {
+        let g = engine.generate(ids, sp, &stop, &cancel, |_| {})?;
         println!(
             "{rotulo}: prompt={} reaproveitados={} calculados={} em {}ms ({:.1} t/s) | gerados={} em {}ms ({:.2} t/s) | parada={:?} | resposta={:?}{}",
             g.prompt_tokens,
@@ -1687,14 +1850,14 @@ fn prefixo_reutilizado(
     let ids1 = ids_de(&engine, &pergunta1)?;
     cabe(&ids1, 1)?;
     println!("\n=== braço A: o cache vive entre as rodadas ===");
-    let a1 = medir(&mut engine, &ids1, "A rodada 1")?;
+    let a1 = medir(&mut engine, &ids1, &params, "A rodada 1")?;
     let pergunta2 = format!(
         "{pergunta1}{}\nResultado da ferramenta: arquivo gravado.\nPergunta: e a capital da França?",
         a1.text
     );
     let ids2 = ids_de(&engine, &pergunta2)?;
     cabe(&ids2, 2)?;
-    let a2 = medir(&mut engine, &ids2, "A rodada 2")?;
+    let a2 = medir(&mut engine, &ids2, &params, "A rodada 2")?;
     // Lido do motor, não calculado por fora: o que a rodada 3 pode reaproveitar
     // são as células que ele mesmo declara ocupadas. Somar ids + gerados seria
     // o meu palpite sobre o KV, e um palpite não serve de régua.
@@ -1717,33 +1880,87 @@ fn prefixo_reutilizado(
     );
     let ids3 = ids_de(&engine, &pergunta3)?;
     cabe(&ids3, 3)?;
-    let a3 = medir(&mut engine, &ids3, "A rodada 3 (diverge)")?;
+    let a3 = medir(&mut engine, &ids3, &params, "A rodada 3 (diverge)")?;
 
     println!("\n=== braço B: esquece tudo antes de cada rodada (o defeito) ===");
     engine.reset();
-    let b1 = medir(&mut engine, &ids1, "B rodada 1")?;
+    let b1 = medir(&mut engine, &ids1, &params, "B rodada 1")?;
     engine.reset();
-    let b2 = medir(&mut engine, &ids2, "B rodada 2")?;
+    let b2 = medir(&mut engine, &ids2, &params, "B rodada 2")?;
     engine.reset();
-    let b3 = medir(&mut engine, &ids3, "B rodada 3 (diverge)")?;
+    let b3 = medir(&mut engine, &ids3, &params, "B rodada 3 (diverge)")?;
+
+    // === braço C: a régua do veredito ===
+    // A rota `C` do `causa:` — `reset`, `decode([0..k))`, `decode([k..n))`, com k
+    // = o ponto que o braço A reaproveitou — refeita por cima do mesmo
+    // `Engine::generate`, e não de um terceiro laço de amostragem: `generate` com
+    // `max_tokens = 0` só prefila (amostra o primeiro token e para antes de
+    // empurrá-lo para a placa, `src/ai/engine.rs:800-815`), e o `generate` da
+    // rodada inteira em cima dele acha o prefixo por conteúdo
+    // (`prefixo_comum`, `src/ai/ggml/mod.rs:209`), reaproveita as k células que o
+    // próprio braço C escreveu agora e decodifica só a cauda — o MESMO plano de
+    // execução do braço A, com a única diferença de que [0..k) veio de um prefill
+    // novo em vez do cache vivo. Zero célula velha, zero posição movida.
+    println!("\n=== braço C: frio, cortado no MESMO ponto que A reaproveitou (a régua) ===");
+    let params_zero = SamplingParams { max_tokens: 0, ..params.clone() };
+    let medir_frio_cortado = |engine: &mut Engine, ids: &[u32], k: usize, rotulo: &str| -> anyhow::Result<Generation> {
+        engine.reset();
+        if k > 0 {
+            medir(engine, &ids[..k], &params_zero, &format!("{rotulo} fatia [0..{k})"))?;
+        }
+        medir(engine, ids, &params, &format!("{rotulo} cauda [{k}..{})", ids.len()))
+    };
+    let corte2 = a2.reused_tokens;
+    let c2 = medir_frio_cortado(&mut engine, &ids2, corte2, "C rodada 2")?;
+    let corte3 = a3.reused_tokens;
+    let c3 = medir_frio_cortado(&mut engine, &ids3, corte3, "C rodada 3")?;
 
     let mut falhas: Vec<String> = Vec::new();
     let curta = |t: &str| t.chars().take(60).collect::<String>();
     if a1.reused_tokens != 0 {
         falhas.push(format!("a primeira rodada reaproveitou {} tokens de antes da carga", a1.reused_tokens));
     }
+    // Rodada 1: A e B são o MESMO grafo frio (cache vazio, prefill inteiro numa
+    // sequência de chamadas idêntica). Divergir ali não é o cache — é o motor não
+    // ser determinista entre duas chamadas iguais, e isso invalida a régua toda.
+    if a1.text != b1.text {
+        falhas.push(format!(
+            "a rodada 1 divergiu entre A e B com o MESMO grafo de prefill (determinismo, não cache): A={:?} B={:?}",
+            curta(&a1.text), curta(&b1.text)
+        ));
+    }
     for (n, a, b) in [(1usize, &a1, &b1), (2, &a2, &b2), (3, &a3, &b3)] {
-        if a.text != b.text {
-            falhas.push(format!(
-                "A RODADA {n} DIVERGIU entre os braços: o cache mudou a resposta. A={:?} B={:?}",
-                curta(&a.text), curta(&b.text)
-            ));
-        }
         if a.text.contains('\u{fffd}') || b.text.contains('\u{fffd}') {
             falhas.push(format!("a rodada {n} tem caractere de substituição"));
         }
         if b.reused_tokens != 0 {
             falhas.push(format!("o braço B reaproveitou {} tokens na rodada {n}: ele não é o defeito", b.reused_tokens));
+        }
+    }
+    // O vereditão: A × C, like-for-like. Antes daqui a gate era A × B — dois
+    // grafos de decode diferentes exigidos em texto idêntico, insatisfazível por
+    // construção (MEDICAO-19 §12). Se A × C divergir, o cache mudou a resposta de
+    // verdade, e isto tem de dizer FALHOU.
+    for (n, a, c, k) in [(2usize, &a2, &c2, corte2), (3, &a3, &c3, corte3)] {
+        if c.recorte_recusado {
+            falhas.push(format!(
+                "o braço C da rodada {n} pediu recorte sobre um cache que ele mesmo acabou de escrever: instrumento quebrado, a comparação não vale"
+            ));
+        }
+        if c.reused_tokens != k {
+            falhas.push(format!(
+                "o braço C da rodada {n} não fatiou no ponto do cache: reaproveitou {} de k={k} — a comparação não é like-for-like",
+                c.reused_tokens
+            ));
+        }
+        if a.text != c.text {
+            falhas.push(format!(
+                "A RODADA {n} DIVERGIU entre o cache (A) e o frio cortado no MESMO ponto (C, k={k}): o cache mudou a resposta. A={:?} C={:?}",
+                curta(&a.text), curta(&c.text)
+            ));
+        }
+        if c.text.contains('\u{fffd}') {
+            falhas.push(format!("a rodada {n} no braço C tem caractere de substituição"));
         }
     }
     if a2.reused_tokens < ids1.len() / 2 {
@@ -1779,7 +1996,26 @@ fn prefixo_reutilizado(
         }
     }
 
+    println!("\n=== A × B: INFORMAÇÃO, não veredito ===");
+    for (n, a, b) in [(1usize, &a1, &b1), (2, &a2, &b2), (3, &a3, &b3)] {
+        println!(
+            "rodada {n}: A×B texto {} | A={:?} B={:?}",
+            if a.text == b.text { "IGUAL" } else { "divergente" },
+            curta(&a.text), curta(&b.text)
+        );
+    }
+    println!(
+        "motivo: A e B não correm o mesmo grafo de `llama_decode` — A reaproveita k células e decodifica só a cauda, B prefila tudo com outro fatiamento de lotes; o Vulkan não é associativo e o argmax guloso tem margens de 1e-2, então igualdade de texto entre os dois é insatisfazível por construção (MEDICAO-19 §12: P×C diverge no passo 52 sem cache nenhum; C×R, mesmo fatiamento, não diverge em 109 passos). Quem decide é A × C."
+    );
+
     println!("\n=== veredito ===");
+    for (n, a, c, k) in [(2usize, &a2, &c2, corte2), (3, &a3, &c3, corte3)] {
+        println!(
+            "rodada {n}: A×C texto {} | A reaproveitou {k} e decodificou a cauda [{}..{}) em {}ms | C fatiou [0..{k})+cauda igual e decodificou {} em {}ms",
+            if a.text == c.text { "IGUAL" } else { "DIVERGENTE" },
+            k, a.prompt_tokens, a.prompt_ms, c.prompt_tokens - c.reused_tokens, c.prompt_ms,
+        );
+    }
     for (n, ids, a, b) in [(2usize, &ids2, &a2, &b2), (3, &ids3, &a3, &b3)] {
         println!(
             "rodada {n}: {} tokens de prompt | A reaproveitou {} e calculou {} em {}ms | B calculou {} em {}ms | {:.2}x | {}ms poupados",
@@ -1800,6 +2036,293 @@ fn prefixo_reutilizado(
         }
         std::process::exit(1);
     }
-    println!("prefixo: OK — mesma resposta nos dois braços, prefill menor, e o braço do defeito medido ao lado");
+    println!("prefixo: OK — o braço do cache bate com o braço frio cortado no mesmo ponto (A×C), o prefill do cache é menor, e o braço do defeito fica impresso ao lado como informação");
+    Ok(())
+}
+
+/// O instrumento da causa, não da régua (MEDICAO-19 §12).
+///
+/// A gate continua no `prefixo:` — aqui não há vereditão de aprovado, há número.
+/// O que se mede é o desvio de logits, entrada por entrada, entre três rotas que
+/// **devem** dar o mesmo resultado porque nenhuma delas reaproveita célula velha
+/// nem muda posição:
+///
+/// - `P` — o prefill frio inteiro: `llama_decode` do prompt todo, uma chamada. É
+///   o braço B do `prefixo:`, o comportamento de antes do cache.
+/// - `C` — o MESMO prompt frio, as MESMAS posições, zero célula reaproveitada, e
+///   cortado em duas chamadas no ponto exato onde o cache reaproveita:
+///   `[0, k)` e `[k, n)`. A única diferença para `P` é o fatiamento — quantas
+///   chamadas atravessam o modelo e onde caem as fronteiras dos lotes. Se `C` já
+///   se separa de `P`, o argmax deste modelo não é invariante ao fatiamento e o
+///   cache não é o autor do `FALHOU`.
+/// - `R` — o produto: a rodada 1 vive na placa (prefill + um token por passo) e a
+///   rodada 2 entra como append reaproveitado, sem recorte nenhum.
+///
+/// Por passo, alinhado entre as rotas: o argmax de cada uma, a margem sobre o
+/// segundo, o logit do EOS e a distância L∞/cosseno dos vetores de logits
+/// inteiros. A primeira linha em que os argmaxes diferem é o degrau em que o
+/// ruído venceu a margem — que é a forma exata do defeito: começo igual, cauda
+/// diferente.
+fn causa_divergencia(
+    dir: &PathBuf,
+    weights: &str,
+    context: usize,
+    steps: usize,
+    path: &str,
+) -> anyhow::Result<()> {
+    use aether_lib::ai::{alojamento, ggml::Destino};
+    use aether_lib::ai::ggml;
+    use candle::{Device, Tensor};
+    use candle_transformers::utils::apply_repeat_penalty;
+
+    // As mesmas réguas do produto, não as minhas: o `eos` vem do cabeçalho do
+    // arquivo (mesma fonte de `Engine::load`), a penalidade é a do
+    // `SamplingParams::default` que o `prefixo:` herda (1,1 sobre os últimos 128)
+    // e o argmax não tem sorteio nenhum.
+    const PENALIDADE: f32 = 1.1;
+    const REPEAT_LAST_N: usize = 128;
+    let caminho = dir.join(weights);
+    // As duas alavancas da ablação, lidas do ambiente: sem elas a rota é exatamente
+    // a do produto (`lote` = padrão da biblioteca, atenção rápida ligada).
+    let lote: Option<u32> = std::env::var("AETHER_PROBE_LOTE").ok().and_then(|v| v.parse().ok());
+    let fa: Option<bool> = std::env::var("AETHER_PROBE_FA")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(|v| v != 0);
+    let afinacao =
+        ggml::ffi::Afinacao { lote, atencao_rapida: fa, reempacotar: None };
+    let ficha = alojamento::fichar(&caminho).context("falha ao ler o cabeçalho do gguf")?;
+    let eos_ids: Vec<u32> = ficha.eos.clone();
+    let tokenizer = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json"))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut motor =
+        ggml::Motor::novo_afinado(&dlls(), &caminho, context, Destino::Placa { camadas_gpu: -1 }, afinacao)
+            .context("falha ao carregar o motor")?;
+    println!(
+        "causa: {} | device={} janela={} n_batch(aceito)={} vocab={} eos={:?} | afinação: lote={lote:?} atenção_rapida={fa:?}",
+        weights, motor.dispositivo, motor.janela, motor.lote(), motor.vocabulario(), eos_ids
+    );
+    let n_batch = motor.lote();
+
+    let ids_de = |texto: &str| -> anyhow::Result<Vec<u32>> {
+        Ok(tokenizer
+            .encode(texto, false)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .get_ids()
+            .to_vec())
+    };
+    // O mesmo argmax de `kv_consistency`: em empate vence o índice menor.
+    let argmax_de = |lg: &[f32]| -> usize {
+        lg.iter().enumerate().fold(0usize, |b, (i, _)| if lg[i] > lg[b] { i } else { b })
+    };
+    let margem = |lg: &[f32]| -> (f32, f32) {
+        let mut m1 = f32::NEG_INFINITY;
+        let mut m2 = f32::NEG_INFINITY;
+        for &v in lg {
+            if v > m1 {
+                m2 = m1;
+                m1 = v;
+            } else if v > m2 {
+                m2 = v;
+            }
+        }
+        (m1, m2)
+    };
+    let top = |lg: &[f32], k: usize| -> Vec<(usize, f32)> {
+        let mut o: Vec<usize> = (0..lg.len()).collect();
+        o.sort_by(|&a, &b| lg[b].partial_cmp(&lg[a]).unwrap());
+        o.into_iter().take(k).map(|i| (i, lg[i])).collect()
+    };
+
+    // A mesma janela de penalidade do `generate`: os últimos 128 tokens do
+    // prompt + o que foi gerado. Ela é igual nas três rotas (o prompt é o mesmo
+    // vetor de ids), então não é ela que separa os braços — mas se eu não a
+    // espelhasse, a trajetória medida não seria a trajetória do produto.
+    let penalizar = |mut lg: Vec<f32>, all: &[u32]| -> anyhow::Result<Vec<f32>> {
+        if (PENALIDADE - 1.0).abs() < 1e-6 {
+            return Ok(lg);
+        }
+        let n = lg.len();
+        let t = Tensor::from_vec(lg.clone(), (n,), &Device::Cpu)?;
+        let start = all.len().saturating_sub(REPEAT_LAST_N);
+        let p = apply_repeat_penalty(&t, PENALIDADE, &all[start..])?;
+        lg = p.to_vec1::<f32>()?;
+        Ok(lg)
+    };
+
+    // A construção do histórico é a do `prefixo:`, byte a byte, para que o número
+    // medido aqui seja o mesmo que o número que falhou lá.
+    let base = std::fs::read_to_string(path).context("falha ao ler o prompt")?;
+    let janela = motor.janela;
+    let alvo = janela.saturating_sub(2 * steps + 256).max(64);
+    let mut historico = String::new();
+    let mut blocos = 0usize;
+    while tokenizer
+        .encode(historico.as_str(), false)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .get_ids()
+        .len()
+        < alvo
+    {
+        historico.push_str(base.trim_end());
+        historico.push('\n');
+        blocos += 1;
+    }
+    let pergunta1 = format!("{historico}\nPergunta: qual é a capital do Brasil?");
+    let ids1 = ids_de(&pergunta1)?;
+    println!("causa: {blocos} blocos de {} B | rodada 1 = {} tokens", base.len(), ids1.len());
+
+    // === rota R: o produto, com o cache vivo ===
+    // A rodada 1 inteira primeiro, porque é ela que enche as células que a rodada
+    // 2 vai reaproveitar. Um token por passo, como no `generate`.
+    let (mut lg, k1, _) = motor.passo_com_prefixo(&ids1)?;
+    let mut todos1 = ids1.clone();
+    let mut resposta1: Vec<u32> = Vec::new();
+    loop {
+        let proximo = argmax_de(&lg) as u32;
+        if eos_ids.contains(&proximo) || resposta1.len() >= steps {
+            break;
+        }
+        resposta1.push(proximo);
+        todos1.push(proximo);
+        lg = penalizar(motor.passo(&[proximo])?, &todos1)?;
+    }
+    let texto1 = tokenizer.decode(&resposta1, true).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let corte = ids1.len() + resposta1.len();
+    println!(
+        "rota R rodada 1: {} tokens gerados (reaproveitados da carga={k1}) | {:?}",
+        resposta1.len(),
+        texto1.chars().take(60).collect::<String>()
+    );
+
+    let pergunta2 = format!(
+        "{pergunta1}{texto1}\nResultado da ferramenta: arquivo gravado.\nPergunta: e a capital da França?"
+    );
+    let ids2 = ids_de(&pergunta2)?;
+    println!(
+        "causa: rodada 2 = {} tokens de prompt | reaproveitável = {corte} | novos = {}",
+        ids2.len(),
+        ids2.len() - corte
+    );
+    // Onde as chamadas de `llama_decode` se cortam, por rota. É isto que as três
+    // rotas trocam entre si: nem token, nem posição — só a fronteira do lote.
+    let ultima_fronteira = |n: usize| -> usize {
+        let passo = n_batch.max(1);
+        n.saturating_sub(1) / passo * passo
+    };
+    println!(
+        "causa: lotes de decode | P: {} tokens, último lote começa em {} | C: [0,{corte}) + [{corte},{fim}) | R: mesmo fatiamento de C, com [{corte},{fim}) já na placa",
+        ids2.len(),
+        ultima_fronteira(ids2.len()),
+        fim = ids2.len()
+    );
+    if ids2.len() + steps >= janela {
+        anyhow::bail!("a rodada 2 não cabe: {} + {steps} numa janela de {janela}", ids2.len());
+    }
+
+    let rodar = |motor: &mut ggml::Motor, rotulo: &str, ids: &[u32], fatia: Option<usize>,
+                 prefixo: bool| -> anyhow::Result<(Vec<Vec<f32>>, Vec<u32>)> {
+        let inicio = Instant::now();
+        let (mut lg, reaproveitado, recusado) = if prefixo {
+            motor.passo_com_prefixo(ids)?
+        } else {
+            motor.limpar();
+            match fatia {
+                Some(c) => {
+                    motor.passo(&ids[..c])?;
+                    (motor.passo(&ids[c..])?, 0, false)
+                }
+                None => (motor.passo(ids)?, 0, false),
+            }
+        };
+        let prefill_ms = inicio.elapsed().as_millis();
+        // O `cached` do motor conta a rodada 1 também: o que a rota R poupou foi
+        // só o pedaço depois do reaproveitado.
+        let calculados = ids.len() - reaproveitado;
+        println!(
+            "{rotulo}: prefill de {calculados} tokens em {prefill_ms}ms (reaproveitados={reaproveitado} recusado={recusado})"
+        );
+        let inicio = Instant::now();
+        let mut amostras: Vec<Vec<f32>> = Vec::new();
+        let mut todos: Vec<u32> = ids.to_vec();
+        let mut escolhidos: Vec<u32> = Vec::new();
+        // O primeiro token sai do prefill sem penalidade, exatamente como
+        // `Engine::generate` (`src/ai/engine.rs:797`); os seguintes com ela.
+        for passo in 0..steps {
+            let proximo = argmax_de(&lg) as u32;
+            amostras.push(lg);
+            escolhidos.push(proximo);
+            if eos_ids.contains(&proximo) {
+                println!("{rotulo}: eos no passo {passo}");
+                break;
+            }
+            todos.push(proximo);
+            lg = penalizar(motor.passo(&[proximo])?, &todos)?;
+        }
+        println!("{rotulo}: {} passos | decode em {}ms", amostras.len(), inicio.elapsed().as_millis());
+        Ok((amostras, escolhidos))
+    };
+
+    // R: append sobre o cache vivo — nenhuma célula recortada, nenhuma posição
+    // movida: `k == cached.len()`, então `apagar_de` nem é chamado.
+    let (r, r_ids) = rodar(&mut motor, "R cache-vivo", &ids2, None, true)?;
+    // P: o mesmo prompt frio, uma chamada só, sem cache.
+    let (p, p_ids) = rodar(&mut motor, "P prefill-frio", &ids2, None, false)?;
+    // C: o mesmo prompt frio, fatiado no ponto do cache, sem reaproveitar nada.
+    let (c, c_ids) = rodar(&mut motor, "C prefill-fatiado", &ids2, Some(corte), false)?;
+
+    let vocab = motor.vocabulario();
+    let compara = |a: &[Vec<f32>], b: &[Vec<f32>], na: &str, nb: &str| -> (Option<usize>, usize) {
+        let n = a.len().min(b.len());
+        let mut primeiro: Option<usize> = None;
+        println!("--- {na} × {nb} | {n} passos alinhados ---");
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            let (mut linf, mut soma, mut dot, mut nx, mut ny) = (0f32, 0f32, 0f32, 0f32, 0f32);
+            for (u, v) in x.iter().zip(y.iter()) {
+                let d = (u - v).abs();
+                if d > linf {
+                    linf = d;
+                }
+                soma += d;
+                dot += u * v;
+                nx += u * u;
+                ny += v * v;
+            }
+            let (ax, bx) = (argmax_de(x), argmax_de(y));
+            let (a1, a2) = margem(x);
+            let (b1, b2) = margem(y);
+            let e = eos_ids.first().copied().unwrap_or(0) as usize;
+            let igual = ax == bx;
+            if !igual && primeiro.is_none() {
+                primeiro = Some(i);
+            }
+            println!(
+                "{na}×{nb:<6} {i:>3} {} | argmax {ax}/{bx} L∞={linf:.5} méd={:.5} cos={:.9} | margem {:.4}/{:.4} | eos_logit {:.3}/{:.3}",
+                if igual { "IGUAL  " } else { "DIVERGE" },
+                soma / vocab as f32,
+                dot / (nx.sqrt() * ny.sqrt()),
+                a1 - a2,
+                b1 - b2,
+                x.get(e).copied().unwrap_or(0.0),
+                y.get(e).copied().unwrap_or(0.0),
+            );
+            if !igual {
+                println!("    {na} top5: {:?}", top(x, 5));
+                println!("    {nb} top5: {:?}", top(y, 5));
+                break;
+            }
+        }
+        (primeiro, n)
+    };
+
+    println!("\n=== desvio de logits, passo a passo (vocabulário {vocab}) ===");
+    let (pc, n) = compara(&p, &c, "P", "C");
+    let (pr, _) = compara(&p, &r, "P", "R");
+    let (cr, _) = compara(&c, &r, "C", "R");
+    let texto_de = |ids: &[u32]| tokenizer.decode(ids, true).unwrap_or_default().chars().take(70).collect::<String>();
+    println!(
+        "\n=== resumo ===\nP vs C (só o fatiamento, zero cache): primeiro argmax diferente em {:?} de {n} passos\nP vs R (o produto): {:?}\nC vs R: {:?}\ntexto P: {:?}\ntexto C: {:?}\ntexto R: {:?}",
+        pc, pr, cr, texto_de(&p_ids), texto_de(&c_ids), texto_de(&r_ids)
+    );
     Ok(())
 }

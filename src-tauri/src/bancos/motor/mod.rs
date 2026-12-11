@@ -9,7 +9,7 @@
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -44,6 +44,26 @@ pub fn erro_de_prazo(prazo: Duration) -> anyhow::Error {
     ))
 }
 
+/// A resposta do servidor inteira, e não só o rótulo que o driver põe em cima.
+///
+/// O `to_string()` de um erro de motorista diz o gênero — no `tokio_postgres` é
+/// literalmente `db error` — e o que o servidor respondeu mora na cadeia de
+/// causas: `canceling statement due to statement timeout`, a reclamação de
+/// constraint, o certificado que não fecha. Embalar só o rótulo devolve ao modelo
+/// uma recusa sem diagnóstico, e ele responde à pessoa com «o banco recusou a
+/// operação» sem que ninguém — nem ele — saiba qual foi a recusa. Medido contra um
+/// Postgres vivo: com o prazo de 1 s no cadastro, a ida caiu em 1,0037 s e a
+/// frase que chegava ao modelo era `o banco recusou a operação: db error`.
+pub fn detalhe_de<E: std::error::Error + ?Sized>(erro: &E) -> String {
+    let mut texto = erro.to_string();
+    let mut origem = std::error::Error::source(erro);
+    while let Some(causa) = origem {
+        texto.push_str(&format!(": {causa}"));
+        origem = std::error::Error::source(causa);
+    }
+    texto
+}
+
 /// Quantas linhas uma leitura puxa do cursor: o teto mais uma, que é a prova de
 /// que houve corte e não fim do banco. É também o ponto onde o leitor para — o
 /// que materializa a tabela inteira antes de aparar não mede nada.
@@ -56,6 +76,168 @@ pub fn teto_de_leitura(limite: usize) -> usize {
 /// o do banco, que sabe dizer o que expirou). Sem prazo no cadastro, nada.
 pub fn prazo_de_espera(prazo: Option<Duration>) -> Option<Duration> {
     prazo.map(|prazo| prazo + Duration::from_secs(1))
+}
+
+/// O «já pode parar» que quem chama empresta ao motor durante uma viagem.
+///
+/// É um predicado e não um token: o módulo de bancos não conhece o turno, e o
+/// turno não conhece os motores. O Parar de um turno já derrubava a *espera* da
+/// ferramenta (`mcp::execucao::bloqueante_cancelavel`); onde a chamada é
+/// síncrona — o arquivo SQLite — nada interrompia o passo em curso, e a varredura
+/// continuava queimando a thread depois de a conversa ter virado a página.
+///
+/// Quem obedece hoje são os seis motores, cada um do jeito que o próprio driver
+/// permite. O arquivo é olhado por dentro, no `progress_handler` do SQLite
+/// (`sqlite::Sqlite::instalar_progresso`) — o mesmo lugar onde mora o prazo do
+/// cadastro. Os quatro assíncronos disputam a viagem com a parada num `select!`
+/// chamado do `esperar_prazo` de cada arquivo (`postgres.rs`, `mysql.rs`,
+/// `mssql.rs`, `mongo.rs`): ali a parada pega a abertura do canal e cada consulta,
+/// e o que volta é `erros.pedidoCancelado`. O Oracle não tem futuro a cortar — o
+/// `oracledb` é síncuro —, então a parada é lida antes de cada chamada de rede e
+/// entre cada linha do cursor (`conferir_parada`, abaixo) — o mesmo leitor que o
+/// Mongo usa para não montar um `Client` de um turno que já desistiu. Dos quatro
+/// assíncronos, os dois que têm como pedir ao servidor — Postgres e MySQL —
+/// disputam no `correndo_com_corte` logo abaixo; os outros dois, no
+/// `correndo_com_parada`.
+///
+/// As duas metades foram medidas. Offline — o corte de um futuro que não acaba e
+/// o de uma porta fechada em `127.0.0.1`. Com servidor vivo (§8 de
+/// `docs/melhorias/BANCOS.md`, a sonda de `motor::vivo`) — um `pg_sleep(8)`, um
+/// `sleep(8)` e um `WAITFOR DELAY` de verdade, cortados em 206 ms, 212 ms e
+/// 213 ms, contra os 8,005 s e 8,002 s que os dois primeiros levam com a parada
+/// baixa.
+///
+/// E o que a medição viva mostrou de mais incômodo: **cortar a espera não é
+/// cortar o trabalho** — em dois dos três motores. O `pg_stat_activity` mostrou o
+/// backend do Postgres ainda `active` 7,59 s depois de a ferramenta ter devolvido
+/// `pedido cancelado` (a mesma dormida de 8 s corrida até o fim), e o
+/// `information_schema.processlist` do MySQL mostrou o mesmo. Quem aperta o Parar
+/// recupera a conversa na hora nos três; o banco só termina o que começou em dois.
+///
+/// Esse degrau existe agora, e está abaixo: [`Corte`], disputado no
+/// [`correndo_com_corte`] pela chamada de cada motor. Com servidor vivo (§9 de
+/// `docs/melhorias/BANCOS.md`) a mesma varredura mede o backend do Postgres
+/// deixando de existir **5,2 ms** depois de a parada vencer, e a linha do MySQL no
+/// `processlist` sumindo **254,7 ms** depois — contra os 7,59 s e os ~7,8 s da
+/// corrida com o degrau desligado, que é o mutante que apaga o `corte()` e devolve
+/// as duas sondas vermelhas. Oracle e Mongo seguem sem medida: o primeiro não tem
+/// futuro a cortar (o `oracledb` é síncrono), o segundo não tem primitiva de
+/// dormida ligada na sondagem.
+///
+/// O SQL Server é o caso que a medição de §9 desfez a explicação de §8: lá os dez
+/// amostras seguintes ao corte não achavam a sessão em `sys.dm_exec_requests`, e
+/// isso foi lido como «o servidor parou sozinho». As duas pontas de §9 mostram o
+/// mecanismo — com o soquete aberto a sessão continua `1` sob o `WAITFOR`, e cai a
+/// `0` no `drop` da conexão. É fechar o canal que interrompe aquele driver, que não
+/// escreve o pacote de atenção; os outros dois precisavam do pedido.
+pub type Parada = Arc<dyn (Fn() -> bool) + Send + Sync>;
+
+/// O passo com que a espera pergunta do turno de novo. Cinquenta milésimos: o
+/// `Parar` tem de sumir do mapa num piscar, e perguntar custa uma leitura atômica.
+pub const PASSO_PARADA: Duration = Duration::from_millis(50);
+
+/// O «párate aí também» que o motor dispara no servidor quando a parada vence.
+///
+/// Ele existe porque cortar a espera não corta o trabalho do outro lado — e isso
+/// foi medido, não suposto (§8 de `docs/melhorias/BANCOS.md`): o `pg_sleep(8)` do
+/// Postgres continuou `active` no `pg_stat_activity` por **7,59 s** depois de a
+/// ferramenta ter devolvido `pedido cancelado`, e o `sleep(8)` do MySQL fez o
+/// mesmo. Fechar o soquete não resolve nesses dois: um backend dormindo só olha a
+/// conexão quando acorda, e acorda com o trabalho já feito. O SQL Server é a
+/// exceção, e por isso não ganha um destes — lá o que derruba o `WAITFOR` é
+/// exatamente o canal fechando (§9).
+///
+/// É um fechamento sem argumento e sem resultado esperado. A viagem de cancelamento
+/// é apartada da que está sendo abandonada — no Postgres é o `CancelToken` que o
+/// próprio motorista constrói com o pid e a chave secreta do aperto de mão (o
+/// CancelRequest da especificação, que é o que `pg_cancel_backend` faz por dentro);
+/// no MySQL é um `KILL QUERY` numa ligação nova, porque o motorista não tem nada.
+/// Quem constrói é o motor, na abertura, porque é ele que conhece o protocolo.
+///
+/// O turno não espera a resposta: o servidor não informa se o cancelamento pegou
+/// (a doc do `CancelToken` diz isso com todas as letras), e um endereço mudo não
+/// pode segurar a conversa que já desistiu. Por isso o tipo é `Fn()`, e cada motor
+/// entrega o pedido a uma tarefa própria.
+pub type Corte = Arc<dyn Fn() + Send + Sync>;
+
+/// O «já pode parar» virado futuro, que dorme só entre uma pergunta e outra.
+///
+/// A primeira leitura acontece **antes** de qualquer tick. Num `select!` enviesado
+/// o ramo que devolve `Ready` primeiro fecha os outros sem polí-los, e o primeiro
+/// `poll` da viagem é exatamente onde o soquete se abre: ler depois do tick deixa
+/// o pedido sair e só depois o derruba. É a mesma linha fora do lugar que a roda de
+/// `local/web.rs` mediu contra a rede de verdade e escreveu na §15 de `REDE.md`,
+/// com o mutante que sobreviveu ao teste de porta.
+pub async fn ate_parada(parada: &Parada) {
+    let mut tico = tokio::time::interval(PASSO_PARADA);
+    loop {
+        if parada() {
+            return;
+        }
+        tico.tick().await;
+    }
+}
+
+/// Corre a viagem do motor e a parada do turno lado a lado, com a parada ganhando
+/// o `poll` empatado. A viagem entra por parâmetro — o mesmo desenho de
+/// `mcp::execucao::bloqueante_cancelavel` e de `local::web::correndo_com_parada`
+/// (`local/web.rs:831`) — porque é assim que a corrida se confere sem banco: a
+/// espera de um servidor mudo é um futuro que nunca acaba, e o corte acontece do
+/// mesmo jeito.
+///
+/// Duplicado do ramo de `local` de propósito, pela mesma razão do alias de `Parada`
+/// logo acima: `local` não passa a depender de `bancos`, e `bancos` não passa a
+/// depender de `local` por causa de vinte linhas.
+///
+/// É a disputa sem a metade do servidor: quem tem alça de cancelamento — hoje
+/// Postgres e MySQL — chama `correndo_com_corte` com ela, e este fica com o
+/// `corte` vazio.
+pub async fn correndo_com_parada<T>(
+    parada: Option<Parada>,
+    viagem: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    correndo_com_corte(parada, None, viagem).await
+}
+
+/// A mesma disputa de `correndo_com_parada` com um passo a mais no ramo que perde:
+/// quando a parada vence, o servidor é avisado **antes** de a viagem ser
+/// abandonada.
+///
+/// A ordem não é preciosismo, é o funcionamento. O `select!` enviesado avalia o
+/// corpo do ramo vencedor ainda dentro do escopo onde a viagem pendente vive, e é
+/// ali que o corte acontece: nenhum motorista é obrigado a ter um soquete vivo
+/// quando o pedido de cancelamento sair, mas o futuro da consulta ainda está de pé
+/// e nada foi fechado por baixo dele.
+pub async fn correndo_com_corte<T>(
+    parada: Option<Parada>,
+    corte: Option<Corte>,
+    viagem: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    let Some(parada) = parada else {
+        return Ok(viagem.await);
+    };
+    tokio::select! {
+        biased;
+        _ = ate_parada(&parada) => {
+            if let Some(corte) = corte {
+                corte();
+            }
+            bail!(crate::idiomas::tr("erros.pedidoCancelado", &[]));
+        }
+        feito = viagem => Ok(feito),
+    }
+}
+
+/// A parada lida fora de qualquer espera, para o motor que não tem futuro a
+/// disputar. O Oracle é síncuro: a chamada de rede já começou quando o `Parar`
+/// acontece, e o que resta — e é o que ele cumpre — é não começar uma ida nova de
+/// um turno cancelado e parar de ler linhas na linha seguinte. Mongo abre o
+/// `Client` sem tocar a rede e pergunta aqui, pelo mesmo motivo.
+pub fn conferir_parada(parada: &Option<Parada>) -> Result<()> {
+    if parada.as_ref().is_some_and(|p| p()) {
+        bail!(crate::idiomas::tr("erros.pedidoCancelado", &[]));
+    }
+    Ok(())
 }
 
 /// Drena um cursor assíncrono até o teto de leitura, aparando a linha de barriga.
@@ -129,6 +311,7 @@ pub struct Consulta {
     pub duracao_ms: u64,
 }
 
+#[derive(Debug)]
 pub enum ResultadoSql {
     Consulta(Consulta),
     Afetadas(u64),
@@ -368,18 +551,46 @@ pub trait Motor: Send {
 /// O único ponto onde um motor é construído. Cada motor cuida do próprio
 /// agendador — o do Mongo monta uma tarefa já na construção, os outros só na
 /// primeira ida —, então abrir não precisa de contexto assíncrono aqui.
-pub fn abrir_para(conexao: &Conexao, operacao: Operacao) -> Result<Box<dyn Motor>> {
-    abrir_no_agendador(conexao, operacao)
+///
+/// A `parada` do turno desce com a conexão e cada motor a obedece do jeito que o
+/// driver dele permite: os quatro assíncronos disputam a viagem (a abertura do
+/// canal inclusa) no `select!` de `correndo_com_parada` — ou de
+/// `correndo_com_corte`, nos dois que têm alça para avisar o servidor; o arquivo é
+/// olhado pelo `progress_handler`; o Oracle, síncuro, é lido antes de cada chamada
+/// e entre cada linha. Os testes são por motor, offline, e o que eles não alcançam
+/// está dito no doc-comment de `Parada`.
+pub fn abrir_para(
+    conexao: &Conexao,
+    operacao: Operacao,
+    parada: Option<Parada>,
+) -> Result<Box<dyn Motor>> {
+    // A escolha do provedor de criptografia é do processo, e tinha de ser feita
+    // antes de qualquer motorista: com `ring` e `aws-lc-rs` compilados no mesmo
+    // binário, o `rustls` não decide sozinho — ele panica na primeira conexão
+    // cifrada. Medido contra um MySQL vivo com a marca de TLS ligada: o pânico era
+    // «Could not automatically determine the process-level CryptoProvider», e o
+    // dono via o turno morrer em vez de ler uma recusa. Aqui, e não em cada
+    // motor, porque é o único ponto por onde os seis passam.
+    tls::instalar_provedor();
+    abrir_no_agendador(conexao, operacao, parada)
 }
 
-fn abrir_no_agendador(conexao: &Conexao, operacao: Operacao) -> Result<Box<dyn Motor>> {
+fn abrir_no_agendador(
+    conexao: &Conexao,
+    operacao: Operacao,
+    parada: Option<Parada>,
+) -> Result<Box<dyn Motor>> {
     match conexao.tipo {
-        super::config::Tipo::Sqlite => Ok(Box::new(sqlite::Sqlite::abrir(conexao, operacao)?)),
-        super::config::Tipo::Postgres => Ok(Box::new(postgres::Postgres::abrir(conexao)?)),
-        super::config::Tipo::Mysql => Ok(Box::new(mysql::Mysql::abrir(conexao)?)),
-        super::config::Tipo::Mssql => Ok(Box::new(mssql::Mssql::abrir(conexao)?)),
-        super::config::Tipo::Mongo => Ok(Box::new(mongo::Mongo::abrir(conexao)?)),
-        super::config::Tipo::Oracle => Ok(Box::new(oracle::Oracle::abrir(conexao)?)),
+        super::config::Tipo::Sqlite => {
+            Ok(Box::new(sqlite::Sqlite::abrir(conexao, operacao, parada.clone())?))
+        }
+        super::config::Tipo::Postgres => {
+            Ok(Box::new(postgres::Postgres::abrir(conexao, parada.clone())?))
+        }
+        super::config::Tipo::Mysql => Ok(Box::new(mysql::Mysql::abrir(conexao, parada.clone())?)),
+        super::config::Tipo::Mssql => Ok(Box::new(mssql::Mssql::abrir(conexao, parada.clone())?)),
+        super::config::Tipo::Mongo => Ok(Box::new(mongo::Mongo::abrir(conexao, parada.clone())?)),
+        super::config::Tipo::Oracle => Ok(Box::new(oracle::Oracle::abrir(conexao, parada.clone())?)),
     }
 }
 
@@ -387,7 +598,7 @@ fn abrir_no_agendador(conexao: &Conexao, operacao: Operacao) -> Result<Box<dyn M
 /// conexão, que lista tabelas antes de a política existir. Toda ferramenta do
 /// cadastro passa por `abrir_para`.
 pub fn abrir(conexao: &Conexao) -> Result<Box<dyn Motor>> {
-    abrir_para(conexao, Operacao::Atualizar)
+    abrir_para(conexao, Operacao::Atualizar, None)
 }
 
 pub mod mongo;
@@ -398,6 +609,10 @@ pub mod postgres;
 pub mod sqlite;
 /// O aperto de mão TLS em Rust puro, para o motor que o driver não traz.
 pub mod tls;
+/// A sonda viva: os motores contra um servidor de verdade. Só existe em teste —
+/// cada teste é `#[ignore]` e pede as variáveis do próprio motor no ambiente.
+#[cfg(test)]
+mod vivo;
 
 #[cfg(test)]
 mod tests {
@@ -574,6 +789,92 @@ mod tests {
             prazo_de_espera(prazo_de(&com_prazo)),
             Some(Duration::from_secs(31)),
             "o cliente espera um segundo mais que o servidor"
+        );
+    }
+
+    /// O erro do motorista chega em camadas, e a de cima não diz nada a quem vai
+    /// consertar: no `tokio_postgres` ela é literalmente `db error`. Medido
+    /// contra um Postgres vivo com o prazo de 1 s no cadastro — a frase que
+    /// chegava ao modelo era `o banco recusou a operação: db error`, e o
+    /// `canceling statement due to statement timeout` do servidor morria na
+    /// causa que ninguém lia.
+    #[test]
+    fn a_cadeia_do_motor_desce_ate_o_servidor() {
+        #[derive(Debug)]
+        struct Camada {
+            rotulo: &'static str,
+            abaixo: Option<Box<dyn std::error::Error + Send + Sync>>,
+        }
+        impl std::fmt::Display for Camada {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.rotulo)
+            }
+        }
+        impl std::error::Error for Camada {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.abaixo
+                    .as_ref()
+                    .map(|c| &**c as &(dyn std::error::Error + 'static))
+            }
+        }
+        let fundo = Camada { rotulo: "ERROR: canceling statement due to statement timeout", abaixo: None };
+        let meio = Camada { rotulo: "error performing statement", abaixo: Some(Box::new(fundo)) };
+        let cima = Camada { rotulo: "db error", abaixo: Some(Box::new(meio)) };
+        assert_eq!(
+            detalhe_de(&cima),
+            "db error: error performing statement: ERROR: canceling statement due to statement timeout",
+            "parar no primeiro degrau é o defeito que esta régua pega"
+        );
+        let sem_causa = Camada { rotulo: "db error", abaixo: None };
+        assert_eq!(detalhe_de(&sem_causa), "db error", "sem causa não há dois-pontos sobrando");
+    }
+
+    /// O provedor de criptografia é escolhido no ponto por onde os seis motores
+    /// passam. Medido contra um MySQL vivo com a marca de TLS ligada: o `rustls`
+    /// panicava com «Could not automatically determine the process-level
+    /// CryptoProvider», porque `ring` e `aws-lc-rs` estão os dois no binário e o
+    /// motorista do MySQL não escolhe um. Pânico não é recusa: o turno morria em
+    /// vez de dizer ao dono que o certificado não fecha.
+    ///
+    /// A régua é o texto do próprio arquivo — `install_default` é um estático do
+    /// processo, e uma suíte que já o instalou por outro caminho não consegue
+    /// desinstalá-lo para conferir o contrário. E o que ela pede é uma **linha de
+    /// código**, não a palavra: o primeiro mutante que passei aqui comentou a
+    /// chamada, um `contains` ingênuo achou a agulha no comentário e devolveu
+    /// verde — a régua mais perigosa é a que fica verde quando o defeito volta.
+    /// Comentar a chamada é o defeito, então ela tem de sumir de uma linha que não
+    /// começa por duas barras, e antes da linha que entra no motor (o «antes» do
+    /// nome).
+    #[test]
+    fn abrir_para_escolhe_o_provedor_antes_de_entrar_no_motor() {
+        let agulha = ["instalar_", "provedor"].concat();
+        let corpo = include_str!("mod.rs")
+            .split("pub fn abrir_para(")
+            .nth(1)
+            .and_then(|depois| depois.split("\n}").next())
+            .expect("abrir_para existe neste arquivo");
+        let mut escolha = None;
+        let mut ida = None;
+        for (numero, linha) in corpo.lines().enumerate() {
+            if linha.trim_start().starts_with("//") {
+                continue;
+            }
+            if escolha.is_none() && linha.contains(&agulha) {
+                escolha = Some(numero);
+            }
+            if ida.is_none() && linha.contains("abrir_no_agendador") {
+                ida = Some(numero);
+            }
+        }
+        let escolha = escolha.expect(
+            "nenhum motor escolhe o provedor antes de tocar a rede: o pânico do \
+             rustls volta no dia em que alguém ligar o TLS de um cadastro",
+        );
+        let ida = ida.expect("abrir_para entra no motor por abrir_no_agendador");
+        assert!(
+            escolha < ida,
+            "a escolha do provedor vem depois de entrar no motor (linha {escolha} > {ida}): \
+             a primeira conexão cifrada já panicou antes de ela acontecer"
         );
     }
 

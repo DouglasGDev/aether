@@ -169,20 +169,23 @@ mod tests {
         }
     }
 
+    /// Os `{buraco}` dum texto, na ordem sortida — o leitor que a paridade de
+    /// placeholders e a guarda de argumentos dividem.
+    fn marcadores(texto: &str) -> Vec<String> {
+        let mut achados = Vec::new();
+        let mut resto = texto;
+        while let Some(abre) = resto.find('{') {
+            let depois = &resto[abre + 1..];
+            let Some(fecha) = depois.find('}') else { break };
+            achados.push(depois[..fecha].to_string());
+            resto = &depois[fecha + 1..];
+        }
+        achados.sort();
+        achados
+    }
+
     #[test]
     fn os_placeholders_de_uma_chave_sao_os_mesmos_em_todo_idioma() {
-        fn marcadores(texto: &str) -> Vec<String> {
-            let mut achados = Vec::new();
-            let mut resto = texto;
-            while let Some(abre) = resto.find('{') {
-                let depois = &resto[abre + 1..];
-                let Some(fecha) = depois.find('}') else { break };
-                achados.push(depois[..fecha].to_string());
-                resto = &depois[fecha + 1..];
-            }
-            achados.sort();
-            achados
-        }
         let todos = catalogos();
         let referencia = &todos[REFERENCIA].mensagens;
         for (id, catalogo) in todos {
@@ -302,6 +305,80 @@ mod tests {
         saida
     }
 
+    /// Os dois lados do mesmo contrato nunca se cruzavam: a paridade compara um
+    /// catálogo com o outro, e o varredor vizinho cobra só que a chave exista. Um
+    /// argumento cujo nome não é o buraco da mensagem cai no caso que
+    /// `argumento_esquecido_permanece_visivel` acabou de provar — o texto volta cru
+    /// para a tela, verde em tudo. Foi exatamente assim que a recusa de pasta de
+    /// download nasceu: o catálogo pedia um nome e o código passava outro.
+    #[test]
+    fn todo_argumento_do_codigo_e_um_buraco_da_mensagem() {
+        use std::collections::{BTreeMap, BTreeSet};
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut passados: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut chamadas = 0usize;
+        for arquivo in arquivos_rs(&raiz) {
+            let codigo = std::fs::read_to_string(&arquivo)
+                .unwrap_or_else(|e| panic!("não li {}: {e}", arquivo.display()));
+            for (chave, nomes) in argumentos_pedidos(&codigo) {
+                chamadas += 1;
+                passados.entry(chave).or_default().extend(nomes);
+            }
+        }
+        // O mesmo piso do varredor de chaves: um leitor que devolve lista vazia
+        // passa verde sobre o defeito que existe para impedir.
+        assert!(
+            chamadas > 300,
+            "a varredura achou só {chamadas} chamadas de `tr`: o leitor de args quebrou"
+        );
+        // O alcance dito em voz alta, pelo mesmo motivo do teste do cabeçalho: um
+        // "ok" sem número na mão não diz se a varredura cruzou alguma coisa.
+        eprintln!(
+            "{chamadas} chamadas de `tr` em {} chaves conferidas contra os buracos dos dois catálogos",
+            passados.len()
+        );
+
+        let todos = catalogos();
+        let mut defeitos: Vec<String> = Vec::new();
+        for (chave, nomes) in &passados {
+            for (id, catalogo) in todos {
+                let Some(texto) = catalogo.mensagens.get(chave) else {
+                    continue;
+                };
+                for nome in nomes {
+                    if !marcadores(texto).iter().any(|marcador| marcador == nome) {
+                        defeitos.push(format!(
+                            "{id}:{chave} passa o argumento {nome:?}, que a mensagem não tem"
+                        ));
+                    }
+                }
+            }
+            // A direção oposta: buraco escrito no catálogo que nenhum chamado do
+            // núcleo enche — o mesmo `{nome}` cru na tela, por outro caminho.
+            let Some(referencia) = todos[REFERENCIA].mensagens.get(chave) else {
+                continue;
+            };
+            for marcador in marcadores(referencia) {
+                // `{` também abre texto literal: `erros.filtroNuloSemComparacao`
+                // mostra um JSON de exemplo entre chaves, e aquilo não é buraco de
+                // nada. A paridade entre idiomas continua olhando o texto cru.
+                if !parece_chave(&marcador) || marcador.contains('.') {
+                    continue;
+                }
+                if !nomes.iter().any(|nome| *nome == marcador) {
+                    defeitos.push(format!(
+                        "{chave}: a mensagem pede o buraco {marcador:?} e nenhum chamado o enche"
+                    ));
+                }
+            }
+        }
+        assert!(
+            defeitos.is_empty(),
+            "argumentos fora do buraco da mensagem:\n{}",
+            defeitos.join("\n")
+        );
+    }
+
     /// As chaves pedidas por `tr("...")` num texto-fonte, inclusive quando o
     /// argumento quebra linha depois do parêntese.
     fn chaves_pedidas(codigo: &str) -> Vec<String> {
@@ -335,6 +412,121 @@ mod tests {
             achadas.push(chave.to_string());
         }
         achadas
+    }
+
+    /// As chamadas de tradução dum texto-fonte: a chave literal e os nomes que o
+    /// código promete preencher. Chave montada em runtime tem `{}` no meio e cai
+    /// fora, como no varredor vizinho. Uma chamada dentro de outra é lida de novo
+    /// quando o passo seguinte a encontra, então a cobertura não depende do
+    /// balanceamento.
+    fn argumentos_pedidos(codigo: &str) -> Vec<(String, Vec<String>)> {
+        let mut achadas = Vec::new();
+        let mut from = 0usize;
+        while let Some(relativo) = codigo[from..].find("tr(") {
+            let inicio = from + relativo;
+            let anterior = codigo[..inicio].as_bytes().last().copied().unwrap_or(b' ');
+            from = inicio + 3;
+            // `traduzir(`, `contra(`: só conta o nome exato da função.
+            if anterior.is_ascii_alphanumeric() || anterior == b'_' {
+                continue;
+            }
+            let abre = inicio + 2;
+            let Some(fecha) = parenteses_feitos(&codigo[abre..]) else {
+                continue;
+            };
+            let chamada = &codigo[abre + 1..abre + fecha];
+            let Some(chave) = chave_da_chamada(chamada) else {
+                continue;
+            };
+            if chave.contains('{') || chave.contains('}') || !parece_chave(chave) {
+                continue;
+            }
+            achadas.push((chave.to_string(), nomes_de_args(chamada)));
+        }
+        achadas
+    }
+
+    /// A posição do `)` que devolve o `(` em que `texto` começa ao nível zero,
+    /// pulando o que vive dentro de literal — de string e de caractere, porque
+    /// `'( '` é um caractere, não a abertura dum par. `None` quando a chamada não
+    /// fecha: um texto que não fecha não prova nada sobre argumentos.
+    fn parenteses_feitos(texto: &str) -> Option<usize> {
+        let bytes = texto.as_bytes();
+        if bytes.first() != Some(&b'(') {
+            return None;
+        }
+        let mut profundidade = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let letra = bytes[i];
+                        i += 1;
+                        if letra == b'\\' {
+                            i += 1;
+                        } else if letra == b'"' {
+                            break;
+                        }
+                    }
+                }
+                b'\'' => {
+                    // `'a'` e `'\n'` fecham em três ou quatro bytes; o que não fecha
+                    // é ciclo de vida (`'static`) e não consome nada.
+                    if bytes.get(i + 2) == Some(&b'\'') {
+                        i += 3;
+                    } else if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
+                        i += 4;
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'(' => {
+                    profundidade += 1;
+                    i += 1;
+                }
+                b')' => {
+                    profundidade -= 1;
+                    if profundidade == 0 {
+                        return Some(i);
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        None
+    }
+
+    /// A chave, quando a chamada abre com um literal entre aspas.
+    fn chave_da_chamada(chamada: &str) -> Option<&str> {
+        let literal = chamada.trim_start().strip_prefix('"')?;
+        let fim = literal.find('"')?;
+        Some(&literal[..fim])
+    }
+
+    /// Os nomes do `&[("nome", …)]`: todo literal que abre um par e é seguido de
+    /// vírgula. O ponto é o que os distingue da chave, que ocupa a mesma posição.
+    fn nomes_de_args(chamada: &str) -> Vec<String> {
+        let mut nomes = Vec::new();
+        let mut resto = chamada;
+        while let Some(abre) = resto.find("(\"") {
+            let depois = &resto[abre + 2..];
+            let Some(fecha) = depois.find('"') else { break };
+            let nome = &depois[..fecha];
+            let cauda = &depois[fecha + 1..];
+            let parece_nome = !nome.contains('.')
+                && nome.chars().next().is_some_and(|i| i.is_ascii_alphabetic() || i == '_')
+                && nome
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if parece_nome && cauda.trim_start().starts_with(',') {
+                nomes.push(nome.to_string());
+            }
+            resto = cauda;
+        }
+        nomes
     }
 
     /// Chave de catálogo é um caminho de identificadores separados por ponto. O

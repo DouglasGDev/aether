@@ -30,10 +30,12 @@ use tokio_rustls::TlsConnector;
 static RAIZES: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
 /// `rustls` é o provedor de criptografia do processo, e nasce com o processo
-/// inteiro: dois provedores instalados é um pânico na primeira conexão, não um
-/// aviso. Todo motor que liga `rustls` passa por aqui antes — o postgres, e o
-/// MySQL, cujo driver monta o próprio cliente TLS com as raízes que este módulo
-/// entrega.
+/// inteiro: dois provedores no binário e nenhum escolhido é um pânico na
+/// primeira conexão cifrada, não um aviso. Quem chama é `abrir_para` — o único
+/// ponto por onde os seis motores passam —, então nenhum motorista pode esquecer
+/// a escolha. O postgres ainda passa por baixo, via `raizes_do_sistema`; o MySQL
+/// e o Mongo usam o `rustls` do próprio driver, com as raízes que o driver traz
+/// (`mysql::ssl_do_dono` diz quais são elas).
 pub fn instalar_provedor() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

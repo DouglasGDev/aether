@@ -14,8 +14,8 @@ use oracledb::{
 use serde_json::{Map, Value};
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql,
-    aparar_no_teto, erro_coluna_invalida, ordem_de, teto_de_leitura,
+    Comparacao, Consulta, Cronometro, Filtro, Motor, Parada, ResultadoSql,
+    aparar_no_teto, conferir_parada, erro_coluna_invalida, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
@@ -116,24 +116,65 @@ fn alvo_de(tipo: &str) -> Option<&'static str> {
     }
 }
 
-/// O número que o Oracle devolve em texto exato vira número JSON quando dá —
-/// o que não cabe em i64 nem f64 segue como o texto que o banco entregou.
+/// Quantos dígitos o texto de um número carrega de informação: os zeros à
+/// esquerda nunca contam, os à direita só contam quando não há parte decimal
+/// (num inteiro eles são algarismos do valor, não ornamento). Um `NUMBER(38)` de
+/// conta corrente chega por aqui com 20 dígitos, e um `1e308` impresso pelo
+/// `Display` do driver chega com 309.
+fn digitos_significativos(texto: &str) -> usize {
+    let corpo = texto.trim().trim_start_matches(['+', '-']);
+    // A mantissa é o que tem dígitos; o expoente só move a vírgula.
+    let mantissa = corpo.split(['e', 'E']).next().unwrap_or(corpo);
+    let digitos: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let digitos = digitos.trim_start_matches('0');
+    // Depois do ponto, um zero à direita não acrescenta informação: `1.500` é a
+    // mesma grandeza que `1.5`. Num inteiro, ao contrário, os zeros finais são
+    // algarismos do valor — `1200` tem mais informação que `12`.
+    let digitos = if mantissa.contains('.') {
+        digitos.trim_end_matches('0')
+    } else {
+        digitos
+    };
+    digitos.len().max(1)
+}
+
+/// O número que o Oracle devolve em texto exato. Cabe em i64, sai inteiro; cabe
+/// na precisão de um double — quinze dígitos significativos, que é o que a
+/// norma garante de volta em qualquer caso —, sai real; passa disso, sai o texto
+/// que o banco entregou. Este era o defeito: qualquer grandeza até 1e308 cabe num
+/// f64, então o desvio para a string nunca acontecia. Medido na regra antiga: um
+/// `NUMBER` de vinte dígitos saía `1.2345678901234567e+19` e
+/// `99999999999999999999.99` saía `1e+20` — o número errado, escrito com
+/// confiança de número. Um identificador, um CPF/CNPJ ou o saldo de um
+/// `NUMBER(38,2)` não podem depender da sorte de um binário de 53 bits.
 fn numero_para_json(texto: &str) -> Value {
     if let Ok(i) = texto.parse::<i64>() {
         return Value::Number(i.into());
     }
-    if let Ok(f) = texto.parse::<f64>() {
-        if let Some(n) = serde_json::Number::from_f64(f) {
-            return Value::Number(n);
+    if digitos_significativos(texto) <= 15 {
+        if let Ok(f) = texto.parse::<f64>() {
+            if let Some(n) = serde_json::Number::from_f64(f) {
+                return Value::Number(n);
+            }
         }
     }
     Value::String(texto.to_string())
 }
 
+/// O valor de uma coluna que JÁ é binário de ponto flutuante: aqui o double não
+/// perde nada que o banco tinha, porque o banco também só tinha um double. Passar
+/// por `numero_para_json` seria transformar um `BINARY_DOUBLE` de 1,7976…e308 em
+/// string por um pudor de precisão que a coluna já não tem.
+fn flutuante_para_json(valor: f64) -> Value {
+    serde_json::Number::from_f64(valor)
+        .map(Value::Number)
+        .unwrap_or_else(|| Value::String(valor.to_string()))
+}
+
 fn json_para_json(valor: &JsonValue) -> Value {
     match valor {
-        JsonValue::BinaryDouble(d) => numero_para_json(&d.to_string()),
-        JsonValue::BinaryFloat(f) => numero_para_json(&f64::from(*f).to_string()),
+        JsonValue::BinaryDouble(d) => flutuante_para_json(*d),
+        JsonValue::BinaryFloat(f) => flutuante_para_json(f64::from(*f)),
         JsonValue::Boolean(b) => Value::Bool(*b),
         JsonValue::IntervalDS(i) => Value::String(i.to_string()),
         JsonValue::IntervalYM(i) => Value::String(i.to_string()),
@@ -183,6 +224,8 @@ fn erro(e: oracledb::Error) -> anyhow::Error {
 
 pub struct Oracle {
     conexao: Connection,
+    /// O «já pode parar» de quem abriu; `None` é a chamada de ninguém que pare.
+    parada: Option<Parada>,
 }
 
 /// A string Easy Connect desta conexão — a única leitura da flag
@@ -206,7 +249,10 @@ fn string_de_conexao(conexao: &Conexao) -> String {
 }
 
 impl Oracle {
-    pub fn abrir(ficha: &Conexao) -> Result<Self> {
+    pub fn abrir(ficha: &Conexao, parada: Option<Parada>) -> Result<Self> {
+        // A ligação é bloqueante: a parada não corta uma viagem em curso, mas não
+        // há razão para abrir sessão de um turno que já pediu para parar.
+        conferir_parada(&parada)?;
         let usuario = ficha.usuario.trim().to_string();
         if usuario.is_empty() {
             bail!(tr("erros.bancoUsuarioFaltando", &[]));
@@ -232,7 +278,12 @@ impl Oracle {
         conexao
             .set_call_timeout(super::prazo_de(ficha))
             .map_err(erro)?;
-        Ok(Self { conexao })
+        Ok(Self { conexao, parada })
+    }
+
+    /// A parada desta conexão, lida antes de cada chamada de rede.
+    fn conferir(&self) -> Result<()> {
+        conferir_parada(&self.parada)
     }
 
     /// A única ida ao catálogo que uma leitura precisa: a fonte conferida, com o
@@ -241,12 +292,15 @@ impl Oracle {
     /// coluna nenhuma: toda leitura com coluna ou filtro nomeados caía em
     /// «coluna inexistente».
     fn esquema_de(&self, fonte: &str) -> Result<(String, Vec<(String, String)>)> {
+        self.conferir()?;
         let procurada = nome_no_dicionario(fonte);
         let refs: Vec<&dyn ToDbValue> = vec![&procurada];
         let cursor = self.conexao.query(ESQUEMA_SQL, &refs).map_err(erro)?;
         let mut conferida: Option<String> = None;
         let mut esquema = Vec::new();
         for linha in cursor {
+            // A linha seguinte só é pedida se o turno ainda quer a resposta.
+            self.conferir()?;
             let linha = linha.map_err(erro)?;
             let nome_tabela = linha.get::<Option<String>>(0).map_err(erro)?.unwrap_or_default();
             let nome = linha.get::<Option<String>>(1).map_err(erro)?.unwrap_or_default();
@@ -442,10 +496,15 @@ impl Oracle {
     /// Lê um cursor aberto até o teto de linhas. Os nomes e as estratégias
     /// saem dos metadados antes da iteração: o cursor é emprestado de novo a
     /// cada linha e nada de `columns()` vive durante o laço.
+    ///
+    /// A `parada` é lida a cada volta: é o que faz um `Parar` durante uma
+    /// leitura grande devolver a conversa na linha seguinte, e não depois de
+    /// despejar o cursor inteiro na memória.
     fn ler_cursor(
         mut cursor: Cursor,
         limite: usize,
         cronometro: &Cronometro,
+        parada: &Option<Parada>,
     ) -> Result<Consulta> {
         let estrategias: Vec<(String, Celula)> = cursor
             .columns()
@@ -454,6 +513,7 @@ impl Oracle {
             .collect();
         let mut linhas: Vec<Vec<Value>> = Vec::new();
         while linhas.len() < teto_de_leitura(limite) {
+            conferir_parada(parada)?;
             let Some(linha) = cursor.next() else {
                 break;
             };
@@ -474,6 +534,7 @@ impl Oracle {
     fn escrita(&self, sql: &str, params: Vec<String>) -> Result<u64> {
         let refs: Vec<&dyn ToDbValue> =
             params.iter().map(|p| p as &dyn ToDbValue).collect::<Vec<_>>();
+        self.conferir()?;
         let resultado = self.conexao.execute(sql, &refs).map_err(erro)?;
         // O protocolo Oracle não confirma sozinho: sem commit a escrita
         // evaporaria quando a conexão episódica fechasse.
@@ -484,12 +545,15 @@ impl Oracle {
 
 impl Motor for Oracle {
     fn fontes(&mut self) -> Result<Vec<String>> {
+        self.conferir()?;
         let cursor = self
             .conexao
             .query("SELECT table_name FROM user_tables ORDER BY table_name", &[])
             .map_err(erro)?;
         let mut nomes = Vec::new();
+        let parada = self.parada.clone();
         for linha in cursor {
+            conferir_parada(&parada)?;
             let linha = linha.map_err(erro)?;
             nomes.push(linha.get::<Option<String>>(0).map_err(erro)?.unwrap_or_default());
         }
@@ -545,8 +609,10 @@ impl Motor for Oracle {
         );
         let refs: Vec<&dyn ToDbValue> =
             params.iter().map(|p| p as &dyn ToDbValue).collect::<Vec<_>>();
+        self.conferir()?;
         let cursor = self.conexao.query(&sql, &refs).map_err(erro)?;
-        Self::ler_cursor(cursor, limite, &cronometro)
+        let parada = self.parada.clone();
+        Self::ler_cursor(cursor, limite, &cronometro, &parada)
     }
 
     fn contar(&mut self, fonte: &str, filtro: &Filtro) -> Result<u64> {
@@ -557,6 +623,7 @@ impl Motor for Oracle {
         let sql = format!("SELECT COUNT(*) FROM {fonte}{onde}");
         let refs: Vec<&dyn ToDbValue> =
             params.iter().map(|p| p as &dyn ToDbValue).collect::<Vec<_>>();
+        self.conferir()?;
         let linha = self.conexao.query_row(&sql, &refs).map_err(erro)?;
         Ok(linha
             .get::<Option<OracleNumber>>(0)
@@ -634,10 +701,14 @@ impl Motor for Oracle {
         }
         // O parser do próprio driver classifica a declaração pelo texto — é o
         // banco de verdade dizendo o que ela é, antes de executar nada.
+        self.conferir()?;
         let mut declaracao = self.conexao.statement(cru).map_err(erro)?.build().map_err(erro)?;
+        let parada = self.parada.clone();
         if declaracao.is_query() {
             let cursor = declaracao.query(&[]).map_err(erro)?;
-            Ok(ResultadoSql::Consulta(Self::ler_cursor(cursor, limite, &cronometro)?))
+            Ok(ResultadoSql::Consulta(Self::ler_cursor(
+                cursor, limite, &cronometro, &parada,
+            )?))
         } else {
             let resultado = declaracao.execute(&[]).map_err(erro)?;
             self.conexao.commit().map_err(erro)?;
@@ -650,6 +721,7 @@ impl Motor for Oracle {
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Tipo};
+    use serde_json::json;
 
     /// O nome da ordem continua sendo conferido no schema real; texto de SQL
     /// não vira coluna, e o erro ajuda o modelo a corrigir a chamada.
@@ -684,6 +756,67 @@ mod tests {
         }
     }
 
+    /// O contador de dígitos é a régua da decisão abaixo, então ele tem de saber
+    /// o que é zero que não conta: os da esquerda nunca contam, os da direita só
+    /// contam num inteiro, e o expoente não acrescenta informação nenhuma.
+    #[test]
+    fn os_digitos_de_um_texto_sao_os_que_o_double_precisa_reproduzir() {
+        assert_eq!(digitos_significativos("0"), 1);
+        assert_eq!(digitos_significativos("0.000"), 1);
+        assert_eq!(digitos_significativos("0.00125"), 3);
+        assert_eq!(digitos_significativos("-42"), 2);
+        assert_eq!(digitos_significativos("1.500"), 2);
+        assert_eq!(digitos_significativos("12345678901234567890"), 20);
+        assert_eq!(digitos_significativos("1e308"), 1);
+        assert_eq!(digitos_significativos("1.23456789012345678E+29"), 18);
+        // A vírgula deslocada para a esquerda também não acrescenta dígitos: os
+        // zeros que só posicionam o ponto não são informação, e uma coluna
+        // `NUMBER(38,20)` de valor minúsculo tem de continuar saindo número.
+        assert_eq!(digitos_significativos("0.0000000000000000123"), 3);
+    }
+
+    /// Um `NUMBER` de mais dígitos que a precisão de um double tem de sair como o
+    /// texto exato que o banco deu. Antes deste teste a regra era "cabe em f64", e
+    /// qualquer grandeza até 1e308 cabe — então o desvio para a string era
+    /// inalcançável e um CNPJ de 20 dígitos voltava arredondado, sem aviso.
+    #[test]
+    fn um_numero_maior_que_a_precisao_de_um_double_nao_e_arredondado() {
+        // O caminho de sempre: inteiros curtos e reais curtos continuam números.
+        assert_eq!(numero_para_json("42"), Value::from(42));
+        assert_eq!(numero_para_json("-7"), Value::from(-7));
+        assert_eq!(numero_para_json("1.5"), json!(1.5));
+        assert_eq!(numero_para_json("0.1"), json!(0.1));
+        assert_eq!(numero_para_json("1e308"), json!(1e308));
+        // Quinze dígitos é o que a norma garante de volta num binary64.
+        assert_eq!(numero_para_json("123456789012345"), Value::from(123456789012345i64));
+        assert_eq!(numero_para_json("12345678901.234"), json!(12345678901.234));
+        // Vinte dígitos de identificador: o número não cabe na precisão, o texto
+        // cabe, e é o texto que vai.
+        assert_eq!(
+            numero_para_json("12345678901234567890"),
+            Value::String("12345678901234567890".to_string())
+        );
+        // Numa conta de dinheiro isto é a diferença entre o saldo e o vizinho dele.
+        assert_eq!(
+            numero_para_json("99999999999999999999.99"),
+            Value::String("99999999999999999999.99".to_string())
+        );
+        // E o que o banco deu de inteiro longo continua inteiro, não string: o teto
+        // é o de um double, não o de um i64.
+        assert_eq!(numero_para_json("9223372036854775807"), Value::from(i64::MAX));
+        // A grandeza minúscula de uma `NUMBER(38,20)` não é o caso do parágrafo
+        // acima: três algarismos são três, não dezoito zeros mais três.
+        assert_eq!(numero_para_json("0.0000000000000000123"), json!(1.23e-17));
+        // A coluna que já é binário de ponto flutuante tem o double como resposta,
+        // porque o banco tampoco tinha mais que isso.
+        assert_eq!(flutuante_para_json(f64::MAX), json!(f64::MAX));
+        assert_eq!(flutuante_para_json(1.7976931348623157e308), json!(1.7976931348623157e308));
+        assert_eq!(
+            flutuante_para_json(f64::NAN),
+            Value::String("NaN".to_string())
+        );
+    }
+
     /// O catálogo de uma fonte cabe numa declaração: a tabela conferida e as
     /// colunas dela na mesma junta. Duas viagens — a lista inteira de `user_tables`
     /// e depois `user_tab_columns` — é o que cada leitura pagava antes de ler.
@@ -705,6 +838,69 @@ mod tests {
         assert!(
             ESQUEMA_SQL.contains("UPPER(t.table_name) = UPPER(:1)"),
             "sem a conferência insensível no servidor, a fonte digitada em outra caixa sumiria"
+        );
+    }
+
+    /// O Oracle é o único motor de rede sem futuro para disputar: o `oracledb` é
+    /// síncuro, e a chamada de rede já começou quando o `Parar` acontece. O que ele
+    /// promete são os dois relógios que sobram — não começar uma ida com o turno
+    /// cancelado, e parar de ler linhas na linha seguinte. A régua é
+    /// `motor::conferir_parada`; quem a chama no laço é o `ler_cursor`.
+    #[test]
+    fn a_regua_da_parada_barra_so_quem_acendeu() {
+        assert!(conferir_parada(&None).is_ok(), "sem parada, nada a perguntar");
+        assert!(
+            conferir_parada(&Some(std::sync::Arc::new(|| false))).is_ok(),
+            "parada baixa não segura a consulta normal"
+        );
+        let erro = conferir_parada(&Some(std::sync::Arc::new(|| true)))
+            .expect_err("parada acesa tem de barrar");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+    }
+
+    /// A guarda é a primeira linha do `abrir`, e o par com
+    /// `sem_a_parada_o_mesmo_endereco_fala_com_o_driver` é o que prova: pela mesma
+    /// ficha, com a parada baixa o `oracledb` chega a responder, e com ela acesa
+    /// quem responde é o turno. Um `abrir` que não consultasse a parada devolveria
+    /// a frase do motorista nos dois casos.
+    #[test]
+    fn a_parada_corta_antes_de_abrir_o_canal() {
+        let mut ficha = conexao_de_teste(Tipo::Oracle);
+        ficha.host = "127.0.0.1".into();
+        ficha.porta = Some(59999);
+        let partida = std::time::Instant::now();
+        let erro = match Oracle::abrir(&ficha, Some(std::sync::Arc::new(|| true))) {
+            Ok(_) => panic!("com a parada acesa, a sessão não deveria abrir"),
+            Err(erro) => erro,
+        };
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// O controle negativo do teste acima, medido e não adivinhado: com a parada
+    /// baixa, a mesma ficha passa das duas conferências do cadastro — nome de
+    /// usuário e de banco — e devolve a palavra do `oracledb`, que nesta máquina é
+    /// `no credentials specified` (o cadastro de teste não tem senha, e o motorista
+    /// barra aí, antes do soquete). É o erro de quem falou com o banco, não do
+    /// turno, e o que o diferencia do teste anterior é só a parada.
+    #[test]
+    fn sem_a_parada_o_mesmo_endereco_fala_com_o_driver() {
+        let mut ficha = conexao_de_teste(Tipo::Oracle);
+        ficha.host = "127.0.0.1".into();
+        ficha.porta = Some(59999);
+        let erro = match Oracle::abrir(&ficha, Some(std::sync::Arc::new(|| false))) {
+            Ok(_) => panic!("não há Oracle com credencial nesta porta"),
+            Err(erro) => erro,
+        };
+        let frase = erro.to_string();
+        assert!(!frase.contains("cancelado"), "parada baixa devolveu cancelamento: {frase}");
+        assert!(
+            frase.contains(&tr("erros.bancoErro", &[("detalhe", "")]).trim_end()),
+            "o erro é do cadastro, não do motorista: {frase}"
         );
     }
 
@@ -740,11 +936,42 @@ mod tests {
         // aqui mesmo. O servidor é que não existe — e é por isso que o teste é
         // ignorado.
         ficha.senha_cifrada = Some(crate::bancos::sigilo::cifrar("segredo").expect("cifra"));
-        let conexao = Oracle::abrir(&ficha).expect("oracle de verdade");
+        let conexao = Oracle::abrir(&ficha, None).expect("oracle de verdade");
         assert_eq!(
             conexao.conexao.call_timeout().expect("o driver responde o prazo"),
             None,
             "sem número no cadastro, o driver não tem relógio a aplicar"
+        );
+    }
+
+    /// A outra metade da promessa deste motor — e é justamente a que não existe
+    /// sem servidor: o `Parar` apertado no meio de uma leitura grande tem de
+    /// devolver a conversa na linha seguinte, e não depois de o cursor inteiro
+    /// chegar. O contador é a régua: acende a parada na quinta linha e mede que o
+    /// `fontes()` parou ali. Fica **desligado** pelo mesmo motivo do prazo: o thin
+    /// abre a ligação TCP antes de entregar a conexão e, sem Oracle na rede, a
+    /// medição morre no soquete — um teste que só sabe falhar não mede nada.
+    #[ignore = "precisa de um Oracle real na rede com mais de cinco tabelas em user_tables"]
+    #[cfg(feature = "oracle-real")]
+    #[test]
+    fn a_parada_corta_a_leitura_na_linha_seguinte() {
+        let lidas = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contador = lidas.clone();
+        let parada: super::super::Parada = std::sync::Arc::new(move || {
+            contador.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 5
+        });
+        let mut ficha = conexao_de_teste(Tipo::Oracle);
+        ficha.usuario = "rosto".into();
+        ficha.senha_cifrada = Some(crate::bancos::sigilo::cifrar("segredo").expect("cifra"));
+        let mut motor = Oracle::abrir(&ficha, Some(parada)).expect("oracle de verdade");
+        let erro = motor
+            .fontes()
+            .expect_err("a parada acendeu no meio da varredura do catálogo");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            lidas.load(std::sync::atomic::Ordering::Relaxed) <= 7,
+            "o laço leu {} vezes depois de a parada acender: não parou na linha seguinte",
+            lidas.load(std::sync::atomic::Ordering::Relaxed)
         );
     }
 

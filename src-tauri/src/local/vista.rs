@@ -90,6 +90,21 @@ pub struct ConexaoCartao {
     pub sql_livre: bool,
 }
 
+/// Uma tarefa da agenda como o cartão a mostra. A data vai crua, em
+/// milissegundos: a tela formata no idioma escolhido, e `acao` é palavra de
+/// máquina pela mesma razão — um cartão que embute texto traduzido congela a
+/// língua do arquivo para toda as telas.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TarefaCartao {
+    pub id: String,
+    pub titulo: String,
+    pub quando: u64,
+    /// Minutos do passo; zero é uma vez só.
+    pub repetir: u64,
+    pub acao: String,
+}
+
 /// Uma fonte exposta e a política de cada ato nela. Os quatro flags são o que a
 /// tela de configuração mostra e o que a chamada conferiu de fato.
 #[derive(Debug, Clone, Serialize)]
@@ -240,6 +255,23 @@ pub enum Vista {
     Sistema {
         linhas: Vec<Par>,
     },
+    /// O aviso que saiu para a central do sistema. Variante própria porque o
+    /// cartão não descreve um texto lido: ele confirma que algo apareceu fora da
+    /// janela, e diz quantos caracteres o teto do toast deixou de fora.
+    Notificacao {
+        titulo: String,
+        corpo: String,
+        cortado: usize,
+    },
+    /// As tarefas marcadas na agenda. Variante própria porque o que a tela precisa
+    /// ordenar é um prazo, e um prazo mostrado como texto de lista não pode ser
+    /// formatado na data do idioma.
+    Agenda {
+        itens: Vec<TarefaCartao>,
+        /// Entradas do arquivo que não são tarefa nenhuma: o cartão diz que o
+        /// corpo está torto em vez de fingir uma agenda vazia.
+        ilegiveis: usize,
+    },
     /// As conexões de banco cadastradas. Nada de segredo aqui: o cartão mostra o
     /// que o dono já sabe que cadastrou.
     BancoConexoes {
@@ -379,6 +411,25 @@ mod tests {
         assert_eq!(json["duracaoMs"], 12);
         assert_eq!(json["linhas"][0][1], "Ana");
         assert!(json.get("duracao_ms").is_none());
+    }
+
+    #[test]
+    fn a_tarefa_da_agenda_chega_com_o_prazo_cru_para_a_tela_formatar() {
+        let vista = Vista::Agenda {
+            itens: vec![TarefaCartao {
+                id: "t1".into(),
+                titulo: "Revisar a nota".into(),
+                quando: 1_700_000_000_000,
+                repetir: 90,
+                acao: "executar".into(),
+            }],
+            ilegiveis: 2,
+        };
+        let json = vista.para_json();
+        assert_eq!(json["type"], "agenda");
+        assert_eq!(json["itens"][0]["quando"], 1_700_000_000_000u64);
+        assert_eq!(json["itens"][0]["acao"], "executar");
+        assert_eq!(json["ilegiveis"], 2);
     }
 
     #[test]

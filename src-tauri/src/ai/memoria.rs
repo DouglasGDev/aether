@@ -2509,12 +2509,27 @@ struct Carregado {
     tokenizador: Tokenizer,
 }
 
+/// O que se descobre do codificador antes de contar vetor nenhum: a largura com
+/// que o índice nasce e o agrupamento gravado na metadata. Uma leitura feita sob o
+/// lock e devolvida sem ele.
+///
+/// O `ids` é o pino. [`Custodio::carregado`] pode trocar de codificador a qualquer
+/// aquisição — o dono escolheu outro modelo, a peça pedida passou da janela — e um
+/// trabalho que conta duzentos vetores no modelo A e fecha com o B teria, num índice
+/// só, vizinhanças calculadas entre dois espaços diferentes. Toda peça emprestada
+/// depois desta leitura confere o pino e recusa trabalhar quando ele não bate.
+struct Motor {
+    ids: String,
+    dimensao: usize,
+    agrupamento: &'static str,
+}
+
 /// O resumo do codificador carregado, para a tela ler sem encostar no `carregado`.
-/// É uma cópia pequena e estável: só muda quando o motor entra ou sai da memória,
-/// nunca durante a varredura. A varredura segura `carregado` do primeiro ao último
-/// arquivo, então quem pergunta o estado pelo lock dele esperaria a varredura
-/// inteira — a mesma UI congelada do task #40, agora pelo lado da memória. A tela
-/// lê este espelho, que a varredura não toca.
+/// É uma cópia pequena e estável: só muda quando o motor entra ou sai da memória.
+/// A tela lê isto no laço de desenho por dois motivos, e nenhum é barato: pedir o
+/// lock do motor a faria esperar pelo vetor em curso na varredura, e pedir
+/// `carregado()` faria a pergunta "o que está carregado?" carregar um codificador
+/// de duzentos milhões de parâmetros — um laço de desenho não tem esse direito.
 #[derive(Debug, Clone)]
 struct InfoMotor {
     dispositivo: String,
@@ -2616,8 +2631,8 @@ pub struct Custodio {
     /// de conversas de um turno) leem a mesma cópia e o último publicar ressuscita
     /// o conteúdo que o primeiro acabou de apagar, no disco e na memória. Ordem:
     /// `escritores` antes de `carregado` e de `indice`. A varredura não pega esta
-    /// trava — ela já é exclusiva por `ocupado`, e pegá-la sob o `carregado` que
-    /// segura o tempo todo fecharia um ciclo com quem escreve.
+    /// trava: ela já é exclusiva por `ocupado`, e enquanto ela corre os escritores
+    /// se recusam — é por isso que não há dois snapshots vivos para publicar.
     escritores: Mutex<()>,
     /// Os vetores das últimas consultas. Trava própria, e nunca segurada junto de
     /// outra: quem entra aqui já tem o `carregado` na mão — é ele que responde pela
@@ -2801,6 +2816,11 @@ impl Custodio {
 
     /// O codificador em memória, carregado se preciso. Devolve o guard: quem o
     /// segura é o dono exclusivo dos pesos enquanto durar a peça.
+    ///
+    /// Nenhuma peça é maior que um vetor. Quem precisa de mais usa [`Self::motor`],
+    /// [`Self::pecas_do`] ou [`Self::embeber`], que abrem e fecham este lock por
+    /// conta própria — segurar o guard do primeiro ao último arquivo do varrer é o
+    /// que fazia a busca de uma conversa esperar a pasta inteira.
     fn carregado(&self) -> Result<std::sync::MutexGuard<'_, Option<Carregado>>> {
         let spec = self.spec().ok_or_else(|| anyhow::anyhow!(tr("erros.memoriaSemModelo", &[])))?;
         let alvo = self.ajustes().peca as usize;
@@ -2829,6 +2849,55 @@ impl Custodio {
             }
         }
         Ok(guard)
+    }
+
+    /// O codificador garantido em memória e lido, com o lock devolvido antes de
+    /// qualquer vetor. É por aqui que um trabalho abre o serviço: devolve a
+    /// largura com que o índice nasce e o pino das peças que ele vai emprestar.
+    fn motor(&self) -> Result<Motor> {
+        let mut guard = self.carregado()?;
+        let carregado = guard.as_mut().expect("carregado acabou de ser garantido");
+        Ok(Motor {
+            ids: carregado.ids.clone(),
+            dimensao: carregado.embutidor.dimensao(),
+            agrupamento: carregado.embutidor.agrupamento,
+        })
+    }
+
+    /// O codificador emprestado para uma unidade de vetor. O guard nasce e morre
+    /// aqui, então quem chega atrás dele espera o custo de uma peça — centenas de
+    /// milissegundos na CPU, que é justamente onde a varredura é mais lenta — e não
+    /// o de uma pasta inteira.
+    ///
+    /// Recusa quando o motor já não é o pino do trabalho: os vetores contados até
+    /// aqui são de outro espaço, e terminá-los num índice só seria a vizinhança
+    /// calculada sobre ruído. Quem recebe o erro refaz o serviço na próxima vez.
+    fn com_motor<T>(
+        &self,
+        pino: &str,
+        f: impl FnOnce(&mut Carregado) -> Result<T>,
+    ) -> Result<T> {
+        let mut guard = self.carregado()?;
+        let carregado = guard.as_mut().expect("carregado acabou de ser garantido");
+        if carregado.ids != pino {
+            bail!(tr("erros.memoriaTrocouModelo", &[]));
+        }
+        f(carregado)
+    }
+
+    /// As peças de um texto no codificador que abriu o serviço. O teto do lote é
+    /// lido a cada chamada, junto do tokenizador: a janela que o motor aceitou é o
+    /// que corta a peça, e ela pode ter crescido desde a primeira leitura.
+    fn pecas_do(&self, pino: &str, texto: &str, alvo: usize, sobre: usize) -> Result<Vec<Peca>> {
+        self.com_motor(pino, |c| pecas(texto, alvo, sobre, c.embutidor.limite(), &c.tokenizador))
+    }
+
+    /// Um vetor, já normalizado, com o lock do motor tomado e devolvido dentro da
+    /// chamada.
+    fn embeber(&self, pino: &str, ids: &[u32]) -> Result<Vec<f32>> {
+        let mut vetor = self.com_motor(pino, |c| c.embutidor.embutir(ids))?;
+        Indice::normalizar(&mut vetor)?;
+        Ok(vetor)
     }
 
     /// O índice que está no disco, recusado quando é de outro codificador ou de
@@ -2960,6 +3029,34 @@ impl Custodio {
         self.escrever_indice(|indice| indice.reter_dentro(&raizes))
     }
 
+    /// Tira uma conversa do índice na hora em que ela sai do histórico: o texto
+    /// lembrado, os vetores e a ficha, no disco e na memória.
+    ///
+    /// Existir como chamada própria é o que fecha a promessa que
+    /// [`Indice::esquecer_conversa`] já fazia por dentro e ninguém fazia por fora:
+    /// até aqui a conversa apagada saía do índice na revalidação preguiçosa — a do
+    /// turno, que nem roda com a ferramenta de memória desligada, a da busca da
+    /// tela, ou a da varredura. Entre o clique e uma delas, o texto de uma conversa
+    /// que a pessoa apagou continuava respondendo em outra janela.
+    ///
+    /// Com a varredura em curso nada é escrito: ela publica o snapshot dela no
+    /// fim, e o que ela lê é a lista viva pedida no [`Self::indexar`] — apagar
+    /// durante ela já tira a conversa do índice que ela grava. Escrever agora
+    /// custaria um `salvar` de dezenas de megabytes que o snapshot dela descarta.
+    pub fn esquecer_conversa(&self, id: &str) -> Result<usize> {
+        if self.esta_indexando() {
+            return Ok(0);
+        }
+        let resultado = self.escrever_indice(|indice| indice.esquecer_conversa(id));
+        if let Err(erro) = &resultado {
+            // A conversa sai do histórico de qualquer jeito — apagar não pode
+            // falhar porque o índice estava ocupado. O motivo de a memória ter
+            // ficado atrás vai para a tela que já mostra os outros erros dela.
+            *trava_estado(&self.erro) = Some(format!("{erro:#}"));
+        }
+        resultado
+    }
+
     /// O que o índice diz sobre si, sem copiar um vetor sequer: a tela de
     /// memória lê isto num laço de desenho, e quarenta e nove megabytes por
     /// quadro não é estado — é vazamento.
@@ -3060,13 +3157,13 @@ impl Custodio {
         // Daqui para baixo há escrita no índice: a mesma trava que separa dois
         // `revogar`/revalidações concorrentes, segurada do snapshot ao publicar.
         // Ordem `escritores → carregado → indice`; a varredura não pega esta
-        // trava, então não há como fechar um ciclo contra ela.
+        // trava, e os escritores se recusam enquanto ela corre.
         let _trava = trava_estado(&self.escritores);
-        let Some(spec) = self.spec() else {
+        if self.spec().is_none() {
             // Sem codificador não há vetor, e sem vetor a conversa não entra. A
             // tela já diz isto por `auto`; aqui basta não fazer nada.
             return Ok(0);
-        };
+        }
         let pendente = {
             let guard = trava_leitura(&self.indice);
             match guard.as_ref() {
@@ -3077,16 +3174,16 @@ impl Custodio {
         if pendente == 0 {
             return Ok(0);
         }
-        // Daqui para baixo há trabalho, e o `carregado` é o mesmo da varredura:
-        // por isso a ordem dos locks — carregado antes de índice — vale também.
-        let mut trava = self.carregado()?;
-        let carregado = trava.as_mut().expect("carregado acabou de ser garantido");
+        // Daqui para baixo há trabalho, e o motor é emprestado por conversa: por
+        // isso a ordem dos locks — carregado antes de índice — vale também, e vale
+        // só dentro de cada empréstimo.
+        let motor = self.motor()?;
         let ajustes = self.ajustes();
         let mut snapshot = self.indice_na_memoria().unwrap_or_else(|| {
             Arc::new(Indice::vazio(
-                spec.id,
-                carregado.embutidor.dimensao(),
-                carregado.embutidor.agrupamento,
+                &motor.ids,
+                motor.dimensao,
+                motor.agrupamento,
                 ajustes.peca,
                 ajustes.sobreposicao,
             ))
@@ -3102,7 +3199,7 @@ impl Custodio {
             }
         }
         let indice = Arc::make_mut(&mut snapshot);
-        let mudadas = self.escrever_conversas(indice, carregado, vivas, orcamento)?;
+        let mudadas = self.escrever_conversas(indice, &motor.ids, vivas, orcamento)?;
         if mudadas > 0 {
             // Mesmo motivo da varredura: o custo do mapa é de escrita, nunca de turno.
             indice.reagrupar();
@@ -3112,23 +3209,26 @@ impl Custodio {
         Ok(mudadas)
     }
 
-    /// O trabalho em si, com o codificador e o índice já na mão. Existe separado
-    /// de `fundir_conversas` porque a varredura já segura os dois: quem tem os
-    /// dois travados e chama `carregado()?` de novo morre ali, e o mutex não é
-    /// reentrante.
+    /// O trabalho em si, com o índice na mão e o codificador pino da conversa que
+    /// o abriu. Existe separado de `fundir_conversas` porque a varredura faz o
+    /// mesmo serviço com o histórico inteiro, sem o orçamento de um turno.
+    ///
+    /// O motor é emprestado por conversa, dentro de [`Self::pecas_do`] e
+    /// [`Self::embeber`]: segurar o lock daqui do começo ao fim é exatamente o que
+    /// deixava outra aba da conversa sem memória enquanto uma janela de chat
+    /// apprendia o próprio histórico.
     ///
     /// Devolve quantas conversas mudaram de estado — as reescritas mais as que
     /// saíram porque o histórico as apagou ou a janela as deixou para trás.
     fn escrever_conversas(
         &self,
         indice: &mut Indice,
-        carregado: &mut Carregado,
+        pino: &str,
         vivas: &[ConversaViva],
         orcamento: usize,
     ) -> Result<usize> {
         let (alvo, sobre) = indice.fatiamento();
         let (alvo, sobre) = (alvo as usize, sobre as usize);
-        let limite = carregado.embutidor.limite();
         // Primeiro sai o que não é mais lista: apagar um papo apaga a lembrança
         // dele, e tirar da memória não custa um vetor.
         let mut mudadas = indice.reter_conversas(vivas);
@@ -3143,7 +3243,7 @@ impl Custodio {
                 // casa cheia, nem fatiar — o custo seria tokenizar para nada.
                 break;
             }
-            let lidas = pecas(&viva.texto, alvo, sobre, limite, &carregado.tokenizador)?;
+            let lidas = self.pecas_do(pino, &viva.texto, alvo, sobre)?;
             let tokens: usize = lidas.iter().map(|p| p.ids.len()).sum();
             if acabou_a_verba(gastos, tokens, orcamento) {
                 // O orçamento do turno acabou. Sair sem gravar a ficha é o que
@@ -3159,8 +3259,7 @@ impl Custodio {
                 if indice.trechos() + prontas.len() >= LIMITE_TRECHOS {
                     break;
                 }
-                let mut vetor = carregado.embutidor.embutir(&peca.ids)?;
-                Indice::normalizar(&mut vetor)?;
+                let vetor = self.embeber(pino, &peca.ids)?;
                 prontas.push((peca, vetor));
             }
             // A prova cobre só o que de fato foi vetorado. Se o teto de trechos
@@ -3200,11 +3299,14 @@ impl Custodio {
                 modo: ajustes.modo.nome(),
             });
         }
-        if self.esta_indexando() {
-            // Bloquear aqui seria a conversa inteira esperando a varredura. O
-            // modelo recebe o estado real e pode dizer isso ao usuário.
-            bail!(tr("erros.memoriaIndexando", &[]));
-        }
+        // A busca corre durante a varredura. Ela já correu: o que a recusava era o
+        // lock do motor, que a varredura segurava do primeiro ao último arquivo, e
+        // bloquear seria a conversa inteira parada — recusar foi o jeito honesto de
+        // dizer isso na época. Agora o codificador é emprestado peça por peça, e o
+        // que a pergunta espera é o vetor em curso no varrer, não a pasta. O índice
+        // respondido é o snapshot publicado, que a varredura renova a cada
+        // SALVAR_A_CADA arquivos: o que ela ainda não leu está fora da resposta, e é
+        // exatamente por isso que a varredura existe.
         let spec = self
             .spec()
             .ok_or_else(|| anyhow::anyhow!(tr("erros.memoriaSemModelo", &[])))?;
@@ -3373,21 +3475,20 @@ impl Custodio {
         if pendente == 0 {
             return Ok(parada(visto));
         }
-        let Some(spec) = self.spec() else {
+        if self.spec().is_none() {
             // Sem codificador não há tokenizador nem vetor, e sem vetor a nota não
             // entra. A resposta é zero peças, não um erro: a nota está no disco, a
             // base está na lista e o `estado` diz, por `auto`, que falta o modelo.
             return Ok(parada(visto));
-        };
+        }
+        let motor = self.motor()?;
         let (escritas, removidas, tokens) = {
-            let mut trava = self.carregado()?;
-            let carregado = trava.as_mut().expect("carregado acabou de ser garantido");
             let ajustes = self.ajustes();
             let mut snapshot = self.indice_na_memoria().unwrap_or_else(|| {
                 Arc::new(Indice::vazio(
-                    spec.id,
-                    carregado.embutidor.dimensao(),
-                    carregado.embutidor.agrupamento,
+                    &motor.ids,
+                    motor.dimensao,
+                    motor.agrupamento,
                     ajustes.peca,
                     ajustes.sobreposicao,
                 ))
@@ -3400,7 +3501,7 @@ impl Custodio {
                 }
             }
             let indice = Arc::make_mut(&mut snapshot);
-            let trabalho = self.escrever_notas(indice, carregado, notas)?;
+            let trabalho = self.escrever_notas(indice, &motor.ids, notas)?;
             indice.reagrupar();
             indice.salvar(&self.caminho_indice)?;
             self.publicar_indice(snapshot);
@@ -3415,21 +3516,24 @@ impl Custodio {
         })
     }
 
-    /// O trabalho em si, com o codificador e o índice já na mão — a mesma razão de
-    /// `escrever_conversas` existir separado: quem segura `carregado` e chama
-    /// `carregado()` de novo morre ali, e o mutex não é reentrante.
+    /// O trabalho em si, com o índice na mão e o codificador pino da chamada que o
+    /// abriu — a mesma razão de `escrever_conversas`: a varredura e o turno
+    /// reescrevem as notas pelos mesmos dois passos, um com a pasta toda e outro
+    /// com o que mudou.
+    ///
+    /// O motor é emprestado por nota, dentro de [`Self::pecas_do`] e
+    /// [`Self::embeber`].
     ///
     /// Devolve as peças escritas, as removidas e os tokens vetorizados: os três
     /// números que a interface mostra como "o índice aprendeu".
     fn escrever_notas(
         &self,
         indice: &mut Indice,
-        carregado: &mut Carregado,
+        pino: &str,
         notas: &[Nota],
     ) -> Result<(usize, usize, usize)> {
         let (alvo, sobre) = indice.fatiamento();
         let (alvo, sobre) = (alvo as usize, sobre as usize);
-        let limite = carregado.embutidor.limite();
         // Primeiro sai o que não é mais pasta: apagar o arquivo apaga a
         // lembrança dele, e tirar da memória não custa um vetor.
         let removidas = indice.reter_notas(notas);
@@ -3444,7 +3548,7 @@ impl Custodio {
                 break;
             }
             let corpo = nota.para_indexar();
-            let lidas = pecas(&corpo, alvo, sobre, limite, &carregado.tokenizador)?;
+            let lidas = self.pecas_do(pino, &corpo, alvo, sobre)?;
             let total_lidas = lidas.len();
             let mut prontas: Vec<(Peca, Vec<f32>)> = Vec::with_capacity(lidas.len());
             for peca in lidas {
@@ -3452,8 +3556,7 @@ impl Custodio {
                     break;
                 }
                 tokens += peca.ids.len();
-                let mut vetor = carregado.embutidor.embutir(&peca.ids)?;
-                Indice::normalizar(&mut vetor)?;
+                let vetor = self.embeber(pino, &peca.ids)?;
                 prontas.push((peca, vetor));
             }
             escritas += prontas.len();
@@ -3498,9 +3601,10 @@ impl Custodio {
     pub fn estado(&self, fio_ligado: bool) -> Estado {
         let ajustes = self.ajustes();
         let spec = self.spec();
-        // Lemos o espelho, nunca o `carregado`: a varredura segura o lock do
-        // motor do primeiro ao último arquivo, e esta função é chamada no loop da
-        // tela. Pedir o lock aqui congelaria a UI enquanto a varredura corre.
+        // Lemos o espelho, nunca o `carregado`: esta função é chamada no loop da
+        // tela, e pedir o lock do motor a faria esperar pelo vetor em curso na
+        // varredura — e pedir `carregado()` ainda por cima carregaria um codificador
+        // inteiro para responder "o que está carregado?".
         let vivo = trava_leitura(&self.info_motor).clone();
         let disco = self.ler_indice();
         let indexados = disco.trechos;
@@ -3555,7 +3659,16 @@ impl Custodio {
     /// Constrói ou atualiza o índice das pastas concedidas, das conversas salvas e
     /// da base de conhecimento. Bloqueante: quem chama roda isto fora do runtime
     /// assíncrono.
-    pub fn indexar(&self, conversas: &[ConversaViva], mut emitir: impl FnMut(Evento)) -> Result<Resumo> {
+    ///
+    /// As conversas entram por um leitor, não por uma lista: a varredura é longa o
+    /// bastante para a pessoa apagar um papo no meio dela, e o índice gravado no fim
+    /// tem de descrever o histórico daquele instante — como já faz a pasta concedida
+    /// e a pasta `base/`, relidas as duas no último bloco.
+    pub fn indexar(
+        &self,
+        ler_conversas: impl Fn() -> Vec<ConversaViva>,
+        mut emitir: impl FnMut(Evento),
+    ) -> Result<Resumo> {
         if self.ocupado.swap(true, Ordering::SeqCst) {
             bail!(tr("erros.memoriaOcupada", &[]));
         }
@@ -3568,7 +3681,7 @@ impl Custodio {
             arquivo: String::new(),
             trechos: 0,
         };
-        let resultado = self.varrer_e_embutir(conversas, &mut emitir);
+        let resultado = self.varrer_e_embutir(&ler_conversas, &mut emitir);
         self.ocupado.store(false, Ordering::SeqCst);
         match resultado {
             Ok(mut resumo) => {
@@ -3593,16 +3706,21 @@ impl Custodio {
 
     fn varrer_e_embutir(
         &self,
-        conversas: &[ConversaViva],
+        ler_conversas: &impl Fn() -> Vec<ConversaViva>,
         emitir: &mut dyn FnMut(Evento),
     ) -> Result<Resumo> {
-        let spec = self.spec().ok_or_else(|| anyhow::anyhow!(tr("erros.memoriaSemModelo", &[])))?;
+        if self.spec().is_none() {
+            // Antes de andar pelas pastas: sem codificador não há vetor, e a
+            // resposta certa é o motivo, não uma varredura de arquivos para nada.
+            bail!(tr("erros.memoriaSemModelo", &[]));
+        }
         let raizes = trava_leitura(&self.pastas).raizes.clone();
         // A base é lida antes da conta do que há a fazer: uma pasta `base/` com
         // notas é memória suficiente para o varrer ter trabalho, do mesmo jeito que
         // conversa salva é — e um `.md` escrito à mão sem pasta concedida nenhuma
         // não pode ficar sem caminho nenhum para entrar no índice.
         let notas = crate::ai::base::listar(&self.raiz_base).unwrap_or_default();
+        let conversas = ler_conversas();
         if raizes.is_empty() && conversas.is_empty() && notas.itens.is_empty() {
             // Nada para ler em lugar nenhum. Mas conversa salva já é memória:
             // sem pasta concedida o varrer ainda lembrado o histórico.
@@ -3610,21 +3728,23 @@ impl Custodio {
         }
         let Varredura { candidatos, completa } = varrer(&raizes);
         let ajustes = self.ajustes();
-        let mut guard = self.carregado()?;
-        let carregado = guard.as_mut().expect("carregado acabou de ser garantido");
-        let dimensao = carregado.embutidor.dimensao();
-        let limite = carregado.embutidor.limite();
+        // O motor é lido e devolvido: daqui para baixo o codificador é emprestado
+        // peça por peça, por [`Self::pecas_do`] e [`Self::embeber`], e o pino é o
+        // `ids` que respondeu agora. Uma varredura que segura o lock do primeiro ao
+        // último arquivo é a conversa de outra aba sem memória até o fim dela.
+        let motor = self.motor()?;
+        let dimensao = motor.dimensao;
         let alvo = ajustes.peca as usize;
         let sobre = ajustes.sobreposicao as usize;
 
         let mut snapshot = self
             .indice_na_memoria()
-            .filter(|i| i.modelo() == spec.id && i.dimensao() == dimensao)
+            .filter(|i| i.modelo() == motor.ids && i.dimensao() == dimensao)
             .unwrap_or_else(|| {
                 Arc::new(Indice::vazio(
-                    spec.id,
+                    &motor.ids,
                     dimensao,
-                    carregado.embutidor.agrupamento,
+                    motor.agrupamento,
                     alvo as u32,
                     sobre as u32,
                 ))
@@ -3673,7 +3793,7 @@ impl Custodio {
             p.total = total;
         }
 
-        for (numero, (caminho, assinatura)) in candidatos.into_iter().enumerate() {
+        'varredura: for (numero, (caminho, assinatura)) in candidatos.into_iter().enumerate() {
             let indice = Arc::make_mut(&mut snapshot);
             if self.cancelado.load(Ordering::Relaxed) {
                 cancelado = true;
@@ -3697,15 +3817,21 @@ impl Custodio {
                 }
             };
             indice.remover_arquivo(&chave);
-            let lidas = pecas(&texto, alvo, sobre, limite, &carregado.tokenizador)?;
+            let lidas = self.pecas_do(&motor.ids, &texto, alvo, sobre)?;
             let mut prontas: Vec<(Peca, Vec<f32>)> = Vec::with_capacity(lidas.len());
             for peca in lidas {
                 if indice.trechos() + prontas.len() >= LIMITE_TRECHOS {
                     truncado = true;
                     break;
                 }
-                let mut vetor = carregado.embutidor.embutir(&peca.ids)?;
-                Indice::normalizar(&mut vetor)?;
+                // O "Parar" no meio de um arquivo grande. Sair daqui sem chamar
+                // `adicionar` é o que faz o arquivo voltar inteiro: a assinatura
+                // dele não foi gravada, então a próxima varredura o relê do começo.
+                if self.cancelado.load(Ordering::Relaxed) {
+                    cancelado = true;
+                    break 'varredura;
+                }
+                let vetor = self.embeber(&motor.ids, &peca.ids)?;
                 prontas.push((peca, vetor));
             }
             indice.adicionar(&chave, assinatura, &prontas);
@@ -3740,18 +3866,23 @@ impl Custodio {
             indice.reter_dentro(&vivas);
 
             // O varrer é também o ponto em que o histórico inteiro entra na memória,
-            // sem o orçamento de um turno: aqui o codificador já está na mão, o
-            // trabalho corre fora da conversa e a barra de progresso existe justamente
-            // para o dono ver o índice subir.
-            self.escrever_conversas(indice, carregado, conversas, usize::MAX)?;
-
-            // A base entra no mesmo ponto, pela mesma razão: o codificador já está na
-            // mão, o trabalho corre fora da conversa e a barra de progresso existe para
-            // o dono ver o índice subir. Ler a pasta agora, e não no começo, é o que faz
-            // uma nota escrita durante a varredura entrar nela em vez de esperar a
+            // sem o orçamento de um turno: o trabalho corre fora da conversa, a barra
+            // de progresso existe justamente para o dono ver o índice subir, e o
+            // codificador é emprestado uma conversa de cada vez — a busca de outra aba
+            // entra entre elas.
+            //
+            // Relido aqui, e não carregado do começo: é o mesmo motivo da nota logo
+            // abaixo. Uma conversa apagada durante a varredura não pode voltar pelo
+            // texto que a lista antiga trouxe, e uma criada nela entra sem esperar a
             // próxima.
+            let presentes = ler_conversas();
+            self.escrever_conversas(indice, &motor.ids, &presentes, usize::MAX)?;
+
+            // A base entra no mesmo ponto, pela mesma razão. Ler a pasta agora, e não
+            // no começo, é o que faz uma nota escrita durante a varredura entrar nela
+            // em vez de esperar a próxima.
             let notas = crate::ai::base::listar(&self.raiz_base).unwrap_or_default();
-            self.escrever_notas(indice, carregado, &notas.itens)?;
+            self.escrever_notas(indice, &motor.ids, &notas.itens)?;
 
             // O mapa de baldes é recontado aqui, e não dentro de `buscar`: a varredura
             // é o único lugar da casa em que um segundo a mais é invisível — a barra de
@@ -3988,12 +4119,12 @@ mod testes {
         std::fs::remove_dir_all(&pasta).ok();
     }
 
-    /// O M1 em forma de teste: a varredura segura o lock do motor do primeiro ao
-    /// último arquivo, e a tela chama `estado()` no loop dela. Se `estado()` pedir
-    /// o lock do motor, a janela congela a varredura inteira (a classe do task
-    /// #40). Com o espelho `info_motor`, `estado()` devolve mesmo com o motor
-    /// ocupado. Sem o espelho, o `recv_timeout` abaixo estoura — vermelho antes
-    /// da correção, verde depois.
+    /// O M1 em forma de teste: o motor fica ocupado enquanto um vetor roda, e a
+    /// tela chama `estado()` no loop dela. Se `estado()` pedir o lock do motor, a
+    /// janela congela pelo tempo do trabalho inteiro (a classe do task #40). Com o
+    /// espelho `info_motor`, `estado()` devolve mesmo com o motor ocupado. Sem o
+    /// espelho, o `recv_timeout` abaixo estoura — vermelho antes da correção, verde
+    /// depois.
     #[test]
     fn o_estado_nao_espera_o_motor_da_varredura() {
         let base = std::env::temp_dir().join(format!("aether-memoria-estado-{}", std::process::id()));
@@ -4010,7 +4141,8 @@ mod testes {
 
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|s| {
-            // A varredura em andamento: o guard do motor fica tomado o tempo todo.
+            // O motor tomado por um vetor: é o estado que a tela atravessa durante
+            // a varredura, peça por peça.
             let _guard = custodio.carregado.lock().expect("motor envenenado");
             s.spawn(|| {
                 let _estado = custodio.estado(false);
@@ -4021,6 +4153,43 @@ mod testes {
                 .is_ok();
             assert!(chegou, "estado() deve ler o espelho, não o lock do motor");
         });
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A pergunta de uma conversa enquanto a varredura de outra roda. O gate de
+    /// `esta_indexando()` na busca existia porque o motor era segurado do primeiro
+    /// ao último arquivo: recusar era a única resposta honesta enquanto esperar
+    /// significava a conversa parada pela pasta inteira. Com o codificador
+    /// emprestado por peça, a recusa passou a mentir sobre a máquina — e foi isso
+    /// que a busca de um chat sentiu durante todo indexado. Vermelho antes da
+    /// correção: o erro devolvido era `erros.memoriaIndexando`. Verde agora: a
+    /// busca atravessa o estado de varredura e chega na pergunta real, que aqui —
+    /// nenhum codificador instalado — responde `erros.memoriaSemModelo`.
+    #[test]
+    fn a_busca_responde_enquanto_a_varredura_corre() {
+        let base = std::env::temp_dir()
+            .join(format!("aether-memoria-varredura-busca-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        );
+        custodio.ocupado.store(true, Ordering::SeqCst);
+        assert!(custodio.esta_indexando(), "a varredura está declarada");
+
+        let erro = custodio
+            .buscar("o que vale aqui?", 0, &[])
+            .expect_err("sem codificador instalado não há vetor da pergunta");
+        let texto = format!("{erro:#}");
+        assert!(
+            !texto.contains(&tr("erros.memoriaIndexando", &[])),
+            "a varredura em curso não é mais motivo para recusar a busca: {texto}"
+        );
+        assert_eq!(texto, tr("erros.memoriaSemModelo", &[]));
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -5037,6 +5206,158 @@ mod testes {
             1,
             "a busca filtra o disco; não edita o índice"
         );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// O que a pessoa sente quando apaga um papo: o texto dele tinha entrado no
+    /// índice como memória compartilhada, e continuava respondendo em outra janela.
+    /// [`Custodio::esquecer_conversa`] é o degrau que o comando do apagar chama —
+    /// sem ele a conversa só saía na revalidação do turno seguinte, que não existe
+    /// com a ferramenta de memória desligada.
+    #[test]
+    fn apagar_a_conversa_tira_o_texto_dela_do_indice_e_do_disco() {
+        let base = std::env::temp_dir()
+            .join(format!("aether-memoria-apagar-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        );
+        *trava_escrita(&custodio.indice) = Some(Arc::new(indice_duas_fontes()));
+        let busca = |custodio: &Custodio| {
+            let indice = Arc::clone(trava_leitura(&custodio.indice).as_ref().unwrap());
+            indice.buscar(&por_vetor(&[1.0, 0.0], 4, 0.0), &[]).unwrap().achados
+        };
+        assert!(
+            busca(&custodio).iter().any(|a| a.fonte == Fonte::Conversa),
+            "antes do apagar a conversa apagada responde"
+        );
+
+        assert_eq!(custodio.esquecer_conversa("c1").unwrap(), 1);
+
+        let publicado = Arc::clone(trava_leitura(&custodio.indice).as_ref().unwrap());
+        assert_eq!(publicado.trechos_de(Fonte::Conversa), 0, "o texto dela ficou");
+        assert_eq!(publicado.conversas(), 0, "a ficha dela ficou");
+        // O trecho do arquivo não é da conversa: apagar um papo não apaga a casa.
+        assert_eq!(publicado.trechos_de(Fonte::Arquivo), 1);
+        assert!(
+            !busca(&custodio).iter().any(|a| a.fonte == Fonte::Conversa),
+            "a busca do índice publicado ainda devolve o que foi apagado"
+        );
+        // E o que saiu da memória tem de sair do arquivo, ou volta no próximo
+        // arranque — `indice.aether` é a memória entre execuções.
+        let lido = Indice::carregar(&base.join("indice.aether")).expect("o índice regravou");
+        assert_eq!(lido.trechos_de(Fonte::Conversa), 0);
+        assert_eq!(lido.conversas(), 0);
+        assert_eq!(lido.trechos_de(Fonte::Arquivo), 1);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Com a varredura em curso nada é escrito: ela publica o snapshot dela no fim,
+    /// e o que grava já sai da lista que relê. Escrever por cima custaria um
+    /// `salvar` de dezenas de megabytes que o snapshot dela descarta.
+    #[test]
+    fn durante_a_varredura_apagar_nao_regrava_o_indice_por_cima() {
+        let base = std::env::temp_dir()
+            .join(format!("aether-memoria-apagar-ocupada-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        );
+        let indice = indice_duas_fontes();
+        indice.salvar(&custodio.caminho_indice).unwrap();
+        *trava_escrita(&custodio.indice) = Some(Arc::new(indice));
+        custodio.ocupado.store(true, Ordering::SeqCst);
+
+        assert_eq!(custodio.esquecer_conversa("c1").unwrap(), 0);
+
+        let publicado = Arc::clone(trava_leitura(&custodio.indice).as_ref().unwrap());
+        assert_eq!(publicado.trechos_de(Fonte::Conversa), 1, "mexeu no índice publicado");
+        let lido = Indice::carregar(&custodio.caminho_indice).unwrap();
+        assert_eq!(lido.conversas(), 1, "regravou o arquivo durante a varredura");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A medida do degrau, e não a promessa: quanto de arquivo e de memória a
+    /// pessoa recupera ao apagar uma conversa. O índice é montado com a largura de
+    /// um codificador real — 384 floats por peça — e sessenta e quatro peças do
+    /// texto dito nela, porque é isso que `indice.aether` guarda de um papo: o texto
+    /// de cada peça na metadata e o vetor delas no blob do fim.
+    ///
+    /// A régua não é um teto escolhido à mão: depois do apagamento o arquivo tem de
+    /// ser byte a byte o arquivo de um índice que nunca viu a conversa.
+    #[test]
+    fn apagar_uma_conversa_devolve_o_que_elia_ocupava() {
+        let base = std::env::temp_dir()
+            .join(format!("aether-memoria-apagar-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let arquivo = || {
+            (
+                Peca {
+                    linha: 3,
+                    texto: "a bomba d'água".into(),
+                    ids: vec![],
+                },
+                vec![0.5; 384],
+            )
+        };
+        let pecas: Vec<(Peca, Vec<f32>)> = (1..=64)
+            .map(|n| {
+                (
+                    Peca {
+                        linha: n,
+                        texto: format!(
+                            "fala {n}: trocamos a bomba d'água e o registro de pressão ficou estável em {} bar",
+                            n * 3
+                        ),
+                        ids: vec![],
+                    },
+                    (0..384).map(|d| d as f32 * 0.001).collect::<Vec<f32>>(),
+                )
+            })
+            .collect();
+
+        let mut sem_conversa = Indice::vazio("m", 384, "último", 64, 0);
+        sem_conversa.adicionar("C:/concedida/a.txt", Assinatura { bytes: 1, modificado: 1 }, &[arquivo()]);
+        let referencia = base.join("referencia.aether");
+        sem_conversa.salvar(&referencia).unwrap();
+        let esperado = std::fs::metadata(&referencia).unwrap().len();
+
+        let viva = conversa("c1", "Troca da bomba", 64, 1_700_000_000_000);
+        let mut com_conversa = Indice::vazio("m", 384, "último", 64, 0);
+        com_conversa.adicionar("C:/concedida/a.txt", Assinatura { bytes: 1, modificado: 1 }, &[arquivo()]);
+        com_conversa.substituir_conversa(&viva, viva.prova(), &pecas, false);
+
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        );
+        com_conversa.salvar(&custodio.caminho_indice).unwrap();
+        *trava_escrita(&custodio.indice) = Some(Arc::new(com_conversa));
+        let antes = std::fs::metadata(&custodio.caminho_indice).unwrap().len();
+
+        assert_eq!(custodio.esquecer_conversa("c1").unwrap(), 64);
+        let depois = std::fs::metadata(&custodio.caminho_indice).unwrap().len();
+
+        assert_eq!(
+            depois, esperado,
+            "sobrou conteúdo da conversa apagada no índice regravado"
+        );
+        assert!(depois < antes, "apagar não devolveu nada: {antes} -> {depois}");
+        println!("indice.aether: {antes} B com a conversa, {depois} B sem ela ({} B devolvidos)", antes - depois);
         std::fs::remove_dir_all(&base).ok();
     }
 

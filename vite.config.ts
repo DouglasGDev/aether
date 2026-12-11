@@ -15,10 +15,13 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         /// O que dá para tirar do caminho da abertura já saiu: os dialogs, a tela
-        /// do grafo e — desde este lote — o parser de markdown, que `RichText`
-        /// pede por `import()` em `src/components/MarkdownParser.tsx`. O que resta
-        /// no chunk inicial é react-dom e as duas tabelas de idioma (carregadas de
-        /// forma `eager` em `src/lib/idiomas.ts`).
+        /// do grafo, o parser de markdown (via `import()` em
+        /// `src/components/MarkdownParser.tsx`) e — desde este lote — as tabelas de
+        /// idioma, que `src/lib/idiomas.ts` agora carrega por `import.meta.glob`
+        /// NÃO-eager: cada JSON vira um chunk assíncrono, só o idioma ativo (e a
+        /// referência) são baixados antes do mount em `src/main.tsx`, e o resto
+        /// chega quando o `IdiomaDialog` abre. O que resta no chunk inicial é
+        /// react-dom e o esqueleto da aplicação.
         /// Agrupar por biblioteca não baixa menos bytes; corta o caminho inicial
         /// em arquivos que o WebView lê em paralelo e que não se invalidam juntos
         /// a cada mudança de tela. A `priority` é o que decide, e a ordem abaixo é

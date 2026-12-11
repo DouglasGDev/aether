@@ -9,6 +9,7 @@
 pub mod arquivos;
 pub mod base;
 pub mod memoria;
+pub mod notificar;
 pub mod pastas;
 pub mod sistema;
 pub mod terminal;
@@ -28,6 +29,19 @@ pub use vista::Vista;
 /// Identificador do conector embutido. Não é um servidor MCP: não há processo
 /// filho nem rede, é o próprio aplicativo executando.
 pub const CONECTOR: &str = "computador";
+
+/// O «já pode parar» que quem chama uma ferramenta local empresta a ela. É o
+/// mesmo predicado que `bancos::motor::Parada` descreve, repetido aqui de
+/// propósito: `local` não depende de `bancos`, e nenhum dos dois conhece o
+/// turno — quem conhece o turno é a porta que monta o closure.
+///
+/// Quem obedece hoje são as duas portas que podem durar mais que um turno: o
+/// terminal, que segura um processo vivo, e a busca web, que segura dois soquetes
+/// abertos para fora da máquina (`local/web.rs:831`). Os arquivos são chamadas
+/// curtas de disco. Do outro lado do `Parar` ainda faltam os motores de banco de
+/// rede, que leem a parada mas só o SQLite a obedece no meio da consulta
+/// (`bancos/motor/sqlite.rs:134`).
+pub type Parada = std::sync::Arc<dyn (Fn() -> bool) + Send + Sync>;
 
 /// O que uma ferramenta devolve: o texto que vai ao modelo e o cartão que a
 /// interface desenha. Os dois saem do mesmo resultado real.
@@ -267,7 +281,17 @@ fn catalogo_base() -> Vec<Ferramenta> {
             ),
         ),
         ferramenta("info_sistema", "infoSistema", ReadOnly, objeto(json!({}), &[])),
+        // Anunciar é a outra ponta de executar: um turno longo que termina sem
+        // dizer nada numa janela que está atrás de outra é um turno que não
+        // terminou para a pessoa.
+        notificar::ferramenta(),
+        // A agenda é a outra ponta do aviso: o que hoje só acontece quando a pessoa
+        // escreve passa a ter hora. As três entram pelo catálogo base, então passam
+        // pelo mesmo cadastro, allowlist e gate que as outras.
     ]
+    .into_iter()
+    .chain(crate::agenda::ferramentas())
+    .collect()
 }
 
 /// O conector embutido entra no mesmo cadastro que os servidores MCP, então a
@@ -341,6 +365,7 @@ pub fn executar(
     pastas: &pastas::Pastas,
     memoria: &Custodio,
     derrame: &Path,
+    parada: Option<Parada>,
 ) -> Result<Saida> {
     let args = match argumentos {
         Value::Object(mapa) => mapa,
@@ -358,12 +383,18 @@ pub fn executar(
         "mover" => arquivos::mover(&args, pastas),
         "apagar" => arquivos::apagar(&args, pastas),
         "escrever_na_base" => base::escrever(&args, memoria),
-        "executar_comando" => terminal::executar(&args, pastas),
+        "executar_comando" => terminal::executar_com_parada(&args, pastas, parada),
         "info_sistema" => sistema::informacoes(pastas),
+        "notificar" => notificar::notificar(&args),
+        "criar_tarefa" => crate::agenda::criar_tarefa(&args),
+        "listar_tarefas" => crate::agenda::listar_tarefas(),
+        "cancelar_tarefa" => crate::agenda::cancelar_tarefa(&args),
         // A única que fala com o mundo. Sem `rede.json` ligado ela não está no
         // catálogo e, mesmo chamada à mão pelo nome, recusa antes de abrir
-        // soquete — o portão não é o catálogo, é a execução.
-        "buscar_na_web" => web::buscar(&args),
+        // soquete — o portão não é o catálogo, é a execução. A parada entra pela
+        // mesma porta do `cmd`: sem ela o `Parar` devolvia a conversa e os dois
+        // soquetes ficavam abertos até `PRAZO_GERAL` (`local/web.rs:831`).
+        "buscar_na_web" => web::buscar(&args, parada),
         outra => {
             // O nome errado e o nome bloqueado são fatos diferentes, e o modelo
             // só corrige o primeiro se a resposta disser quais são as ferramentas.
@@ -423,6 +454,7 @@ mod tests {
             &pastas,
             &memoria(),
             &deposito("nome"),
+            None,
         )
         .expect_err("nome inexistente não roda");
         let texto = format!("{erro:#}");
@@ -431,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_e_sistema() {
+    fn o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_sistema_e_aviso() {
         let nomes: Vec<&str> = catalogo().iter().map(|f| f.nome).collect();
         for esperado in [
             "ler_arquivo",
@@ -447,13 +479,17 @@ mod tests {
             "escrever_na_base",
             "executar_comando",
             "info_sistema",
+            "notificar",
+            "criar_tarefa",
+            "listar_tarefas",
+            "cancelar_tarefa",
         ] {
             assert!(nomes.contains(&esperado), "falta {esperado}");
         }
-        // Treze, e não catorze: `buscar_na_web` não está aqui porque a rede está
+        // Dezessete, e não dezoito: `buscar_na_web` não está aqui porque a rede está
         // desligada neste processo. O número é a prova de que desligado significa
         // ausente, e não presente-e-recusando.
-        assert_eq!(nomes.len(), 13);
+        assert_eq!(nomes.len(), 17);
         assert!(!nomes.contains(&"buscar_na_web"), "a rede ligou sozinha no catálogo");
     }
 
@@ -464,8 +500,8 @@ mod tests {
     fn a_rede_ligada_e_a_unica_ferramenta_que_entre_e_saia_do_catalogo() {
         let desligada = catalogo_com_rede(&web::Rede { ativa: false });
         let ligada = catalogo_com_rede(&web::Rede { ativa: true });
-        assert_eq!(desligada.len(), 13, "catálogo com a rede desligada");
-        assert_eq!(ligada.len(), 14, "a rede ligada não acrescentou uma ferramenta");
+        assert_eq!(desligada.len(), 17, "catálogo com a rede desligada");
+        assert_eq!(ligada.len(), 18, "a rede ligada não acrescentou uma ferramenta");
         let novas: Vec<&str> = ligada
             .iter()
             .map(|f| f.nome)
@@ -519,17 +555,38 @@ mod tests {
             &pastas,
             &memoria(),
             &deposito("rede-desligada"),
+            None,
         )
         .expect_err("rede desligada não executa");
         let texto = format!("{erro:#}");
         assert_eq!(
             texto,
-            web::buscar(&mapa).unwrap_err().to_string(),
+            web::buscar(&mapa, None).unwrap_err().to_string(),
             "quem respondeu não foi a ferramenta de rede"
         );
         // A lista do catálogo não entra na resposta: quem recusou foi a porta, e
         // um nome que a porta fechou não é um nome que o aplicativo desconhece.
         assert!(!texto.contains(&format!("{CONECTOR}__ler_arquivo")), "{texto}");
+    }
+
+    /// O fio do `Parar` até a ferramenta de rede, conferido pela porta de
+    /// execução e não pela função. A checagem da parada vem antes da da escolha do
+    /// disco de propósito: assim o teste prova que o predicado atravessou o
+    /// `match` sem precisar ligar a rede global — que mudaria a resposta do resto
+    /// da suíte, e é exatamente o que `web::buscar_com` existe para evitar.
+    #[test]
+    fn o_parar_do_turno_chega_a_busca_web() {
+        let parada: Parada = std::sync::Arc::new(|| true);
+        let erro = executar(
+            web::FERRAMENTA,
+            json!({ "consultaRede": "amazonas" }),
+            &pastas::Pastas::default(),
+            &memoria(),
+            &deposito("rede-parada"),
+            Some(parada),
+        )
+        .expect_err("turno parado não executa");
+        assert_eq!(format!("{erro:#}"), tr("erros.pedidoCancelado", &[]));
     }
 
     #[test]
@@ -538,7 +595,7 @@ mod tests {
             let esperado = match ferramenta.nome {
                 "apagar" => ToolEffect::Destructive,
                 "ler_arquivo" | "listar_pasta" | "buscar_texto" | "buscar_memoria"
-                | "ler_resultado" | "info_sistema" => ToolEffect::ReadOnly,
+                | "ler_resultado" | "info_sistema" | "listar_tarefas" => ToolEffect::ReadOnly,
                 _ => ToolEffect::Mutating,
             };
             assert_eq!(ferramenta.efeito, esperado, "{}", ferramenta.nome);
@@ -614,8 +671,15 @@ mod tests {
     fn ferramenta_desconhecida_e_recusada() {
         let pastas = pastas::Pastas::default();
         assert!(
-            executar("apagar_tudo", json!({}), &pastas, &memoria(), &deposito("desconhecida"))
-                .is_err()
+            executar(
+                "apagar_tudo",
+                json!({}),
+                &pastas,
+                &memoria(),
+                &deposito("desconhecida"),
+                None,
+            )
+            .is_err()
         );
     }
 
@@ -623,17 +687,31 @@ mod tests {
     fn argumentos_que_nao_sao_objeto_sao_recusados() {
         let pastas = pastas::Pastas::default();
         assert!(
-            executar("ler_arquivo", json!("caminho"), &pastas, &memoria(), &deposito("argumentos"))
-                .is_err()
+            executar(
+                "ler_arquivo",
+                json!("caminho"),
+                &pastas,
+                &memoria(),
+                &deposito("argumentos"),
+                None,
+            )
+            .is_err()
         );
     }
 
     #[test]
     fn argumento_obrigatorio_ausente_nomeia_o_que_falta() {
         let pastas = pastas::Pastas::default();
-        let erro = executar("ler_arquivo", json!({}), &pastas, &memoria(), &deposito("faltando"))
-            .unwrap_err()
-            .to_string();
+        let erro = executar(
+            "ler_arquivo",
+            json!({}),
+            &pastas,
+            &memoria(),
+            &deposito("faltando"),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(erro.contains("caminho"), "{erro}");
     }
 
@@ -648,6 +726,7 @@ mod tests {
             &pastas,
             &memoria(),
             &deposito("memoria"),
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -668,6 +747,7 @@ mod tests {
             &pastas,
             &memoria,
             &deposito("base"),
+            None,
         )
         .expect("despachou");
         assert!(matches!(saida.vista, Vista::Base { .. }), "{:?}", saida.vista);
@@ -697,6 +777,7 @@ mod tests {
             &pastas,
             &memoria(),
             &p,
+            None,
         )
         .expect("li pelo catálogo");
         assert!(saida.texto.contains("linha larga do despejo"), "{}", saida.texto);

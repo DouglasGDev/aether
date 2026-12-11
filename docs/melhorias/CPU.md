@@ -25,13 +25,14 @@ pergunta à placa. Ver o item "O que NÃO foi medido".
 Os três pontos no fonte:
 
 - o pedido de placa e o `Err(falha_gpu)` que cai no degrau de baixo:
-  `src-tauri/src/ai/engine.rs:417` (carga na placa) e `:464`-`:469` — a alternativa
-  imediata é `ggml::Escala::da_maquina()` com `Destino::Sistema`, não o candle;
+  `src-tauri/src/ai/engine.rs:456`-`:460` (carga na placa) e o `Err(falha_gpu)` que
+  cai no degrau de baixo (`:513`) — a alternativa imediata é `ggml::Escala::da_maquina()`
+  (`:520`) com `Destino::Sistema(escala)` (`:587`), não o candle;
 - o `Destino` e o que cada braço faz: `src-tauri/src/ai/ggml/mod.rs:93`-`:96`, com o
-  braço de sistema em `:233`-`:244` — device CPU do mesmo registro,
+  braço de sistema em `:252`-`:262` — device CPU do mesmo registro,
   `camadas_gpu = 0`, e o erro `erros.motorSemCpu` se o device CPU não estiver lá;
-- o candle continua sendo o último degrau: `src-tauri/src/ai/engine.rs:749`
-  (`carregar_na_cpu`), que abre os pesos por `granite::Model::from_gguf`.
+- o candle continua sendo o último degrau: `src-tauri/src/ai/engine.rs:905`
+  (`carregar_na_cpu`), que abre os pesos por `granite::Model::from_gguf` (`:924`).
 
 Por que o degrau do meio vem antes do candle, e não depois: o candle corta a
 arquitetura (só granite) e não faz o reaproveitamento de prefixo de cache que o
@@ -57,9 +58,9 @@ thread (`scratch/cpu-sweep.log`):
 
 O prefill quer os 16 fios; a decodificação quer os 8 núcleos. Um número só pagaria
 19% de decodificação para ganhar 24% de prefill, ou o contrário. O `Escala` passou
-a carregar os dois (`src-tauri/src/ai/ggml/ffi.rs:70`-`:74`), cada um vai para o
-campo seu (`ffi.rs:648`-`:661`), e a prova de que eles não se amassam é o teste
-`a_escala_cpu_chega_ao_contexto` (`ffi.rs:1075`), que pede 6 e 12 e confere os dois
+a carregar os dois (`src-tauri/src/ai/ggml/ffi.rs:71`-`:76`), cada um vai para o
+campo seu (`ffi.rs:732`-`:736`), e a prova de que eles não se amassam é o teste
+`a_escala_cpu_chega_ao_contexto` (`ffi.rs:1162`), que pede 6 e 12 e confere os dois
 campos — com um `threads = 0` de controle, para o zero continuar significando
 "deixa com a biblioteca".
 
@@ -233,7 +234,7 @@ recebe, então a linha acima é a ponte entre a varredura e o que roda.
 Dividir o total por dois acerta aqui e erra em qualquer CPU sem SMT, em qualquer
 máquina com núcleos heterogêneos e num convidado com topologia estranha — e erra
 sem dizer. A contagem real vem de `GetLogicalProcessorInformationEx` com
-`RelationProcessorCore` (`ffi.rs:87`).
+`RelationProcessorCore` (`ffi.rs:88`-`:90`).
 
 A leitura antiga tinha dois defeitos, ambos silenciosos — e o segundo só estava
 escondido pelo primeiro.
@@ -312,7 +313,7 @@ número de layout escrito à mão.
 
 Os dois testes novos:
 
-- `a_caminhada_le_a_sequencia_pelo_tamanho_de_cada_registro` (`ffi.rs:1118`) monta
+- `a_caminhada_le_a_sequencia_pelo_tamanho_de_cada_registro` (`ffi.rs:1264`) monta
   a sequência em bytes: dois núcleos de dois fios (`0b0011`, `0b1100`) contam
   `(2, 4)`; os mesmos dois núcleos anunciados com `Size = 64` — o caso da máquina de
   dois grupos — contam `(2, 4)` também, o que a leitura por `size_of` não fazia; um
@@ -320,13 +321,19 @@ Os dois testes novos:
   é filtrado pelo tipo e não vira fio de ninguém; e os quatro casos de recusa
   (truncado, grupo duplo, `Size` menor que o cabeçalho, soma de fios diferente da
   máquina) devolvem `None`.
-- `a_contagem_real_fecha_com_a_sequencia_da_api` (`ffi.rs:1198`) roda o caminho
-  verdadeiro contra a API desta máquina e confere o invariante: a contagem divide
-  o total de fios, e a escala publicada obedece a ela. **Este teste é o que achou o
+- `a_contagem_real_fecha_com_a_sequencia_da_api` (`ffi.rs:1344`) roda o caminho
+  verdadeiro contra a API desta máquina e confere o invariante: a contagem **cabe**
+  no total de fios (`1..=logicos`, `ffi.rs:1348`/`:1356`), e a escala publicada
+  obedece a ela. **Este teste é o que achou o
   defeito (A):** ele nasceu vermelho — `a API de núcleos não respondeu nesta máquina
   Windows` — porque a conta em si estava certa e quem faltava era a chamada. Passou
   a verde com o comprimento certo no parâmetro de entrada e saída, e ficou na suíte
-  justamente para a recusa silenciosa não voltar.
+  justamente para a recusa silenciosa não voltar. A segunda metade mudou com
+  `35ff7af`: a asserção pedia `logicos % nucleos == 0`, e numa máquina com núcleos
+  desligados na BIOS — ou híbrida de P+E — a CPU diz 12 fios e a topologia diz 8
+  núcleos, `12 % 8 = 4`, e o caminho está certo. Exigir divisão exata transformava
+  a topologia do dono em falha de teste, então o que se exige hoje é o que o
+  comentário sempre prometeu: responder, caber e nunca passar.
 
 ## 6. A llama.cpp de CPU contra o candle, na mesma máquina
 
@@ -454,15 +461,15 @@ O que entrou, com as linhas desta árvore:
   piso são o `sched_reserve` do grafo Vulkan medido nesta placa, e o kernel de CPU
   não tem nada medido parecido. Chutar um piso para o lado sem placa seria chamar
   de medida o que é transferência de outra máquina.
-- **Uma varredura só.** `maior_potencia` (`:707`) é o laço que desce de `teto` pela
-  metade; `maior_janela_inteira` e `maior_janela_no_sistema` (`:804`) são agora o
+- **Uma varredura só.** `maior_potencia` (`alojamento.rs:707`) é o laço que desce de
+  `teto` pela metade; `maior_janela_inteira` (`:689`) e `maior_janela_no_sistema` (`:866`) são agora o
   mesmo passo com réguas diferentes, porque a monotonia é a mesma — o KV cresce com
   a janela.
 - **A carga obedece.** No braço `Err(falha_gpu)` ([../src-tauri/src/ai/engine.rs:513](../src-tauri/src/ai/engine.rs))
   a janela pedida é conferida contra a RAM antes de `Motor::novo`: se não cabe e
-  existe teto, a carga desce para `teto.min(context)` (`:546`) — nunca sobe — e a
+  existe teto, a carga desce para `teto.min(context)` (`:547`) — nunca sobe — e a
   última linha do `motivo` diz quantos tokens foram pedidos, quanto custaria, quanta
-  RAM havia e em quantos ficou (`erros.janelaCurtaSistema`, `:550`).
+  RAM havia e em quantos ficou (`erros.janelaCurtaSistema`, `:552`).
   `Acelerador.janela_inteira` sai medida com a mesma RAM que mandou na carga.
 - **O alojamento do degrau sem placa.** `Alojado.cedido` passou a
   [`Option<u64>`](../src-tauri/src/ai/engine.rs) (`:340`) e o braço de CPU publica
@@ -482,8 +489,8 @@ O que entrou, com as linhas desta árvore:
   sem placa; `inteiraMedida` leva o `tipo` do acelerador junto porque a mesma
   grandeza tem duas moedas.
 
-A corrente fecha onde a compactação automática começa: `state.rs:737` grava a
-janela que a biblioteca aceitou, e `session.rs:557` tira de `engine.context()` o
+A corrente fecha onde a compactação automática começa: `state.rs:905` grava a
+janela que a biblioteca aceitou, e `ai/session.rs:558` tira de `engine.context()` o
 `limite` e o `limite_macio` que disparam a dobra. Reduzir a janela na carga, quando
 a RAM manda, é o que faz o gatilho automático da compactação existir numa máquina
 sem placa — antes ele disparava contra um teto que a RAM nunca deixou existir.
@@ -528,6 +535,9 @@ sem placa — antes ele disparava contra um teto que a RAM nunca deixou existir.
   Então o `motivo` de janela reduzida nunca foi impresso por uma carga de verdade,
   nem o RSS depois de um `Destino::Sistema` foi comparado com o `total` previsto.
   A aritmética está testada; a predição contra memória real de processo, não.
+  **Fechado no §10** para a predição: quinze cargas `Destino::Sistema` mediram o
+  residente do processo contra a conta, o desvio tinha nome, e o produto mudou por
+  causa dele. Continua aberto o `motivo` impresso por uma carga do aplicativo.
 - **Nenhuma janela aberta.** O chip `SoSistema` do gerenciador de modelos e a linha
   da bancada existem desde esta passada só no papel: sem carga, sem aplicativo
   rodando, não há captura que mostre o `cedido` ausente no lugar certo. O que está
@@ -543,4 +553,138 @@ sem placa — antes ele disparava contra um teto que a RAM nunca deixou existir.
   gemma-4 paga) ou uma quant maior mudam a conta — e em alguns casos mudam o lado
   que manda: o
   arquivo ou a RAM.
+
+## 10. O resíduo tinha nome: reempacotamento de pesos (2026-11-27)
+
+O §9 deixou a conta do degrau sem placa escrita e o §9.2 confessou que ela nunca
+havia sido comparada com memória real. Esta passada fechou isso com um leitor novo,
+uma alavanca nova na sonda e oito cargas `Destino::Sistema` transcritas abaixo.
+
+### 10.1 O instrumento
+
+`alojamento::MemoriaProcesso` e `memoria_do_processo`
+([../src-tauri/src/ai/alojamento.rs:782](../src-tauri/src/ai/alojamento.rs)) são a
+ida a `K32GetProcessMemoryInfo` sobre o pseudo-handle do próprio processo
+(`GetCurrentProcess`), lendo três números do `PROCESS_MEMORY_COUNTERS_EX`:
+`WorkingSetSize` (residente), `PeakWorkingSetSize` (pico) e `PrivateUsage`
+(memória privada). Fora de Windows a função devolve `None`, e `None` é "esta
+plataforma não mede" — nunca zero, porque um processo de zero bytes residentes
+entraria na conta como carga grátis. As duas features que isso exigiu entraram em
+`Cargo.toml` (`Win32_System_ProcessStatus`, `Win32_System_Threading`).
+
+Que a régua se mexe é o que `a_memoria_do_processo_cresce_com_o_que_o_processo_pisa`
+(`:1214`) cobra, e ela roda de verdade nesta máquina:
+
+```
+test ai::alojamento::testes::a_memoria_do_processo_cresce_com_o_que_o_processo_pisa ... 256 MiB pisados: residente 8 MiB → 264 MiB (pico 8 → 264 MiB)
+test ai::alojamento::testes::a_memoria_do_processo_responde_e_o_pico_cobre_o_presente ... processo lido nesta máquina: 8 MiB residentes, 264 MiB de pico, 1 MiB privados
+```
+
+Vinte e seis MiB a mais do que os 256 pisados? Não: 256 MiB exatos de 8 para 264.
+E repare no `pico 8 → 264` lido pelo segundo teste, que não pisa nada — o pico é o
+máximo histórico do processo e os dois testes dividem o mesmo processo. É a mesma
+razão pela qual a coluna `pico` da tabela abaixo vale o que vale por processo, e não
+por carga: na corrida invertida o braço desligado, que rodou primeiro, registrou pico
+de 2 425 MiB; no braço que rodou depois de uma carga ligada o pico já chegava 3 873.
+
+### 10.2 A sonda passou a imprimir a RAM, e a ter alavanca para a causa
+
+Cada combo do `cpu:` agora lê o processo quatro vezes — na partida, depois de
+`Motor::novo`, depois do prefill, depois do decode — e imprime as diferenças sobre a
+partida ([../src-tauri/src/bin/engine_probe.rs:569](../src-tauri/src/bin/engine_probe.rs),
+linha de saída em `:634`), junto da conta que `caber_no_sistema` faria para aquela
+mesma janela (`:503`). O quinto campo do combo — `threads,threads_lote,lote,fa,reempacotar`
+— mexe em `llama_model_params.use_extra_bufts`, o ligado que faz a biblioteca
+reempacotar pesos em tipos de buffer extras: `Afinacao.reempacotar`
+([../src-tauri/src/ai/ggml/ffi.rs:350](../src-tauri/src/ai/ggml/ffi.rs)) e
+`params_modelo_afinado` (`:681`), aplicado na carga por
+[`ggml/mod.rs:270`](../src-tauri/src/ai/ggml/mod.rs). `Afinacao` vazia — o caminho do
+aplicativo — não toca no campo, e é o que
+`o_reempacotamento_chega_aos_parametros_do_modelo` (`ffi.rs:1210`) prende: o padrão
+da biblioteca neste runtime é **ligado**, o desligado chega, e as alavancas de
+contexto não vazam para a carga dos tensoriais.
+
+### 10.3 As oito cargas
+
+Todas com `threads=0` (a biblioteca decidindo), lote 512, atenção rápida ligada, o
+mesmo prompt de 50 tokens (41 no 9B) e o decode até o teto do comando. Residente do
+processo sobre a partida, em MiB, lido no fim do decode:
+
+| arquivo | janela | conta prevista | reempacotar ligado | reempacotar desligado | desvio contra a conta (ligado) | sobra da conta (desligado) |
+|---|---|---|---|---|---|---|
+| granite 4.2 3B Q4_K_M | 512 | 2 176,65 | 3 568,95 | 2 082,30 | **−1 392,30** | +94,35 |
+| granite 4.2 3B Q4_K_M | 4 096 | 2 456,65 | 3 849,21 | 2 361,77 | **−1 392,56** | +94,88 |
+| granite 4.2 3B Q4_K_M | 4 096 (ordem invertida) | 2 456,65 | 3 810,11 | 2 401,18 | **−1 353,46** | +55,47 |
+| ornith 1.5 9B Q4_K_M | 4 096 | 5 682,21 | 8 179,04 | 5 085,12 | **−2 496,83** | +597,09 |
+
+`desvio` negativo é a conta dizendo "cabe" para RAM que não cabe: 1,36 GiB no 3B e
+2,44 GiB no 9B. Foi exatamente o que o §9.2 não sabia dizer.
+
+Três coisas saem daqui, e cada uma tem a linha do log como prova:
+
+- **O resíduo é a cópia reempacotada, e é memória privada.** Ligar o reempacotamento
+  custa 1 451,28 MiB de `PrivateUsage` no granite a 4 096 (695,88 → 2 147,16),
+  1 450,92 MiB no granite a 512 (411,90 → 1 862,82) e 3 058,76 MiB no ornith
+  (1 185,07 → 4 243,83) — os mesmos 1 451 MiB do 3B com a janela quadruplicada, o
+  que é a prova de que ele não é KV, não é lote e não é grafo de atenção.
+- **A conta de KV estava certa.** Entre a janela 512 e a 4 096 a conta prevê
+  280,00 MiB de KV a mais (40,00 → 320,00) e o residente medido sobe 280,26 MiB com
+  o reempacotamento ligado e 279,47 MiB com ele desligado.
+- **Com o reempacotamento fora do caminho, a conta é teto — e com folga do lado
+  certo.** No granite a 512 ela prevê 2 176,65 MiB e o processo ocupa 2 082,30, dos
+  quais 411,90 são privados (KV 40 + o buffer de computação de 225 + o resto do
+  runtime) e ~1 670 são páginas do arquivo mapeado: o `mmap` deixa parte dos pesos
+  fora do residente, e a conta, que cobra o arquivo inteiro por cima disso, ainda
+  assim sobra. É por isso que ela vale como teto sem piso novo.
+- **A biblioteca inocenta o próprio grafo.** `sched_reserve` escreveu, nos dois
+  braços de todas as cargas do granite: `CPU compute buffer size = 225.02 MiB` — o
+  buffer de computação de CPU mede 225 MiB, não 1 392. E `load_tensors` respondeu
+  `(load_mode = mmap)` em todas, que é por que o peso conta uma vez só no residente
+  quando não há cópia por cima.
+
+### 10.4 O que a medição decidiu no produto
+
+O degrau sem placa carrega com o reempacotamento **desligado**
+([../src-tauri/src/ai/engine.rs:583](../src-tauri/src/ai/engine.rs), o `Afinacao` em
+`:588`). O motivo é o da tabela: com ele ligado, `caber_no_sistema` erra para baixo
+1,4 GiB num 3B e 2,5 GiB num 9B — e é este erro que faz a janela pedida caber na
+conta e não caber na máquina, que é o "consumo muito variável de RAM" do pedido
+original. Com ele desligado a mesma conta vira teto honesto nos dois modelos
+(sobra de 55 a 597 MiB, sempre a favor), e não foi preciso inventar um piso de
+computação para o lado sem placa: o §4 continua dizendo que os 518 MiB são do
+grafo Vulkan, e o `sched_reserve` de CPU — 225,02 MiB medidos — não precisou entrar na
+conta, porque a conta já cobra mais bytes do que o processo chega a ocupar.
+
+O preço medido é zero para trás: a decodificação saiu **mais rápida** sem o
+reempacotamento nas quatro duplas — 12,52 → 13,31 e 12,99 → 13,46 tokens/s no granite
+a 4 096, 12,85 → 13,49 a 512, 5,45 → 5,57 no ornith. Na placa o ligado continua: lá a
+cópia alimenta o kernel da GPU, e nada desta passada mudou `Destino::Placa`.
+
+### 10.5 Verde medido desta passada
+
+- `cargo test --lib` → **`test result: ok. 851 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 7.94s`**.
+  Os três novos, vistos por nome: `ai::alojamento::testes::a_memoria_do_processo_responde_e_o_pico_cobre_o_presente`,
+  `ai::alojamento::testes::a_memoria_do_processo_cresce_com_o_que_o_processo_pisa`
+  e `ai::ggml::ffi::testes::o_reempacotamento_chega_aos_parametros_do_modelo`.
+- `cargo check --all-targets` → `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 1.21s`,
+  **zero** linhas `warning` e zero `error`.
+- `npm run build` → `tsc && vite build`, `✓ built in 666ms`,
+  `chunk de entrada 77747 B <= teto 160000 B`.
+
+### 10.6 O que esta passada ainda não mede
+
+- **Uma máquina sem placa de verdade.** As oito cargas pediram `Destino::Sistema` à
+  sonda nesta máquina, que tem uma RX 9060 XT instalada; a cascada real do
+  `Engine::load` continua sem ter recusado a placa. O que a passada muda é o que a
+  cascada faria quando recusar, não uma observação de que ela recusou.
+- **Outro conjunto de instruções.** O reempacotamento existe para acelerar kernels
+  que comem o layout repackado. Aqui, em Zen 3 (AVX2), ele não acelera — atrasa 2-5%.
+  Numa CPU com AVX-512 o lado da velocidade pode inverter; o lado da RAM não: a cópia
+  é cópia em qualquer uma.
+- **Prefill.** Os números de prefill destas duplas (43,8/45,7/44,4/60,8 tokens/s no
+  granite) se movem mais com a ordem das cargas do que com o braço, porque a primeira
+  carga de cada processo lê o arquivo frio. Não publico conclusão de velocidade de
+  prefill daqui.
+- **O `motivo` na tela.** A janela reduzida por RAM continua sem ter sido impressa
+  por uma carga do aplicativo aberto, e nenhum chip do `SoSistema` foi fotografado.
 

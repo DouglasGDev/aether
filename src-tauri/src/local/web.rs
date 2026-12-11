@@ -63,17 +63,18 @@
 
 use crate::idiomas::tr;
 use crate::local::vista::Par;
-use crate::local::{Ferramenta, Saida, Vista, campo, inteiro, objeto, obrigatorio};
+use crate::local::{Ferramenta, Parada, Saida, Vista, campo, inteiro, objeto, obrigatorio};
 use crate::state::{trava_escrita, trava_leitura};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Url;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::{OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// O nome sob o qual a ferramenta entra no catálogo e no dispatch.
 pub const FERRAMENTA: &str = "buscar_na_web";
@@ -94,6 +95,37 @@ const PRAZO_CONEXAO: Duration = Duration::from_secs(4);
 /// menor que `PRAZO_PEDIDO * (MAX_PULOS + 1)` de propósito: um host que aceita a
 /// conexão e silencia em cada pulo não pode somar os prazos até o infinito.
 const PRAZO_GERAL: Duration = Duration::from_secs(15);
+/// Prazo de uma fonte só, e ele é **menor** que `PRAZO_GERAL` de propósito. Com
+/// os fornecedores no ar ao mesmo tempo, quem corta uma fonte lenta é o prazo
+/// dela, e o relógio de parede sobra como folga para o dedup, o ranking e o
+/// cartão — não como a corda que enforcava o fornecedor mais devagar. Serial, a
+/// soma dos prazos por fonte (`PRAZO_FONTE * 2 = 24s`) passava do relógio da
+/// chamada (15s): a segunda fonte não chegava a responder, e a tela chamava
+/// aquilo de "nenhum resultado".
+const PRAZO_FONTE: Duration = Duration::from_secs(12);
+/// De quanto em quanto o «já pode parar» do turno é conferido durante a viagem.
+/// Cinquenta milésimos: o Parar precisa sumir do mapa em um piscar, e acordar mais
+/// que isso é pagar CPU por uma espera que é de rede.
+const PASSO_PARADA: Duration = Duration::from_millis(50);
+/// Quantos fornecedores podem estar no ar ao mesmo tempo. Hoje a lista tem dois
+/// e o teto não aperta nada — ele existe para o dia em que a allowlist crescer,
+/// porque um teto que cresce junto com a lista não é teto: é a lista.
+const TETO_SIMULTANEOS: usize = 4;
+/// Consultas guardadas. O mesmo desenho do cache de fichas de `state.rs:700`:
+/// mapa, carimbo monotônico, e a entrada mais velha saindo quando estoura.
+/// Trinta e duas é a conta do laço de conversa, não um número redondo: um turno
+/// faz no máximo duas ou três buscas, e doze turnos de procura repetida cabem
+/// aqui sem segurar corpo de mais na RAM.
+const TETO_DO_CACHE: usize = 32;
+/// Quanto vale uma consulta guardada. Quinze minutos é o compromisso da casa:
+/// curto o bastante para um fato que mudou hoje não ser citado amanhã como se
+/// fosse de hoje, longo o bastante para a segunda chamada do mesmo turno — que é
+/// exatamente o que o cache existe para não repetir — cair dentro.
+const VALIDADE_CACHE: Duration = Duration::from_secs(15 * 60);
+/// Os primeiros bytes que a leitura do `charset=` atravessa: uma etiqueta de
+/// codificação mora no `<head>`, e um documento que só a declarasse no fim não
+/// seria um documento, seria uma pegadinha.
+const JANELA_CHARSET: usize = 2048;
 
 /// Um fornecedor da lista: host, caminho fixo e como montar o pedido. Nada aqui
 /// vem do modelo — a URL é construída a partir destas constantes.
@@ -257,6 +289,14 @@ pub fn definir(caminho: &Path, ativa: bool) -> Result<Rede> {
     let rede = Rede { ativa };
     rede.gravar(caminho)?;
     *trava_escrita(memoria()) = rede.clone();
+    // O ponto de escrita é também o ponto em que o cache deixa de valer, e as
+    // duas razões são do dono: desligar a porta não pode deixar a próxima
+    // resposta saindo de uma consulta que atravessou a máquina enquanto ela
+    // estava aberta, e ligá-la de novo tem de mostrar o que o mundo diz agora,
+    // não o que dizia antes do corte. A assinatura `(consulta, maximo)` desfaz a
+    // entrada sozinha na leitura; isto é o cinto, no mesmo desenho de
+    // `state.rs:749` (`descartar_ficha`).
+    trava_escrita(cache_global()).limpar();
     Ok(rede)
 }
 
@@ -606,20 +646,312 @@ enum Resposta {
     Falha(String),
 }
 
+// ----------------------------------------------------------------- o cache --
+
+/// A chave do cache: o par que decide a resposta, e nada mais. Escritas à mão,
+/// como em `state.rs:700` e em `ai/memoria.rs::CacheConsultas` — uma chave
+/// implícita é o cache que devolve a resposta de outra pergunta, e um teto sem
+/// expiração declarada é a memória que ninguém manda embora.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Chave {
+    consulta: String,
+    maximo: usize,
+}
+
+/// Uma resposta guardada, com a hora em que foi guardada e o carimbo que decide
+/// qual entrada sai quando o teto estoura.
+#[derive(Debug, Clone)]
+struct Entrada {
+    resultados: Vec<Resultado>,
+    falhas: Vec<(&'static str, String)>,
+    gravada: Instant,
+    carimbo: u64,
+}
+
+/// O cache das consultas web do processo.
+#[derive(Default)]
+struct Cache {
+    entradas: HashMap<Chave, Entrada>,
+    carimbo: u64,
+}
+
+impl Cache {
+    fn novo_carimbo(&mut self) -> u64 {
+        self.carimbo += 1;
+        self.carimbo
+    }
+
+    /// A consulta guardada, se ainda vale. Expirada ela sai **agora**, não na
+    /// poda seguinte: corpo velho parado no mapa contando contra o teto é o
+    /// cache que cresce e nunca solta.
+    fn buscar(&mut self, chave: &Chave, agora: Instant) -> Option<Entrada> {
+        let viva = self
+            .entradas
+            .get(chave)
+            .is_some_and(|e| agora.duration_since(e.gravada) < VALIDADE_CACHE);
+        if !viva {
+            self.entradas.remove(chave);
+            return None;
+        }
+        self.carimbo += 1;
+        let carimbo = self.carimbo;
+        let entrada = self.entradas.get_mut(chave).expect("a entrada foi conferida acima");
+        entrada.carimbo = carimbo;
+        Some(entrada.clone())
+    }
+
+    /// Guarda a resposta e corta pelo teto, na mesma ordem do cache de fichas:
+    /// insere, e enquanto passou, fora a mais velha.
+    fn gravar(
+        &mut self,
+        chave: Chave,
+        resultados: Vec<Resultado>,
+        falhas: Vec<(&'static str, String)>,
+        agora: Instant,
+    ) {
+        let carimbo = self.novo_carimbo();
+        self.entradas.insert(
+            chave,
+            Entrada { resultados, falhas, gravada: agora, carimbo },
+        );
+        while self.entradas.len() > TETO_DO_CACHE {
+            let mais_velha =
+                self.entradas.iter().min_by_key(|(_, e)| e.carimbo).map(|(k, _)| k.clone());
+            match mais_velha {
+                Some(c) => {
+                    self.entradas.remove(&c);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Esquece tudo. Chamado no ponto de escrita da escolha (`definir`), que é o
+    /// único lugar do aplicativo onde a política de saída muda.
+    fn limpar(&mut self) {
+        self.entradas.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.entradas.len()
+    }
+}
+
+/// O cache mora no processo pelo mesmo motivo da escolha (`memoria()`): catálogo
+/// e execução são chamados sem caminho nenhum, e um cache recriado a cada chamada
+/// nunca seria lido duas vezes — que é a definição de cache que não existe.
+fn cache_global() -> &'static RwLock<Cache> {
+    static CACHE: OnceLock<RwLock<Cache>> = OnceLock::new();
+    CACHE.get_or_init(RwLock::default)
+}
+
+/// Quantas consultas o processo tem guardadas agora. É o número com que o teste
+/// prova que o cache é lido e não só escrito, e é o que um diagnóstico lê sem
+/// abrir o mapa por fora.
+pub fn consultas_guardadas() -> usize {
+    trava_leitura(cache_global()).len()
+}
+
+/// A porta do cache dentro da execução. Ela existe separada do `Cache` porque a
+/// trava não pode atravessar a rede: tomada para ler, largada, retomada para
+/// escrever — a mesma política de `state.rs:699`, que abre e fecha o lock em
+/// volta do trabalho lento em vez de segurar o aplicativo parado quinze segundos
+/// com um mapa na mão. O custo é sabido e é aceito: duas consultas idênticas ao
+/// mesmo tempo podem ambas ir à rede, e a segunda grava por cima. Trocar isso por
+/// consistência seria serializar busca com busca, que é o defeito que este
+/// arquivo acabou de matar.
+trait PortaCache {
+    fn procurar(&self, chave: &Chave, agora: Instant) -> Option<Entrada>;
+    fn guardar(
+        &self,
+        chave: Chave,
+        resultados: Vec<Resultado>,
+        falhas: Vec<(&'static str, String)>,
+        agora: Instant,
+    );
+}
+
+struct PortaGlobal;
+
+impl PortaCache for PortaGlobal {
+    fn procurar(&self, chave: &Chave, agora: Instant) -> Option<Entrada> {
+        // `buscar` move carimbo e remove expirada: é escrita, não leitura, e por
+        // isso a trava é de escrita.
+        trava_escrita(cache_global()).buscar(chave, agora)
+    }
+
+    fn guardar(
+        &self,
+        chave: Chave,
+        resultados: Vec<Resultado>,
+        falhas: Vec<(&'static str, String)>,
+        agora: Instant,
+    ) {
+        trava_escrita(cache_global()).gravar(chave, resultados, falhas, agora);
+    }
+}
+
+// --------------------------------------------------------------- o coletor --
+
+/// Quem traz os lotes crus de cada fornecedor. A porta existe separada porque o
+/// que decide a lista final — cache, dedup, ranking, cartão — é código puro, e
+/// ele tem de poder ser conferido numa máquina sem cabo de rede: nenhum teste
+/// deste arquivo pede nada a ninguém, e `a_segunda_consulta_igual_nao_toca_na_rede`
+/// conta chamadas em vez de medir segundos.
+trait Coletor {
+    fn coletar(
+        &self,
+        alvos: &[Alvo],
+        maximo: usize,
+        parada: Option<Parada>,
+    ) -> Result<Vec<(&'static str, Resposta)>>;
+}
+
+/// O «já pode parar» virado em futuro: a primeira leitura acontece antes de
+/// qualquer tick e depois a cada `PASSO_PARADA`. Essa ordem é o que faz uma
+/// parada já ligada vencer a corrida no mesmo `poll` — num `select!` enviesado o
+/// ramo que devolve `Ready` primeiro fecha os outros sem polí-los, e o primeiro
+/// `poll` da viagem é exatamente onde o soquete seria aberto.
+async fn ate_parada(parada: &Parada) {
+    let mut tico = tokio::time::interval(PASSO_PARADA);
+    loop {
+        if parada() {
+            return;
+        }
+        tico.tick().await;
+    }
+}
+
+/// Corre a viagem e, acendida a parada no meio dela, derruba os futuros pendurados
+/// — que são os soquetes abertos do `reqwest`, descartados junto. Sem este ramo o
+/// `Parar` cortava só a espera de quem chamou (`mcp/execucao.rs`), e a busca
+/// continuava saindo pela porta de saída por até `PRAZO_GERAL` depois de a
+/// conversa ter virado a página. É o mesmo desenho de `bloqueante_cancelavel`: o
+/// trabalho entra por parâmetro, então a corrida é conferível sem rede.
+async fn correndo_com_parada<T>(
+    parada: Option<Parada>,
+    viagem: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    let Some(parada) = parada else {
+        return Ok(viagem.await);
+    };
+    tokio::select! {
+        biased;
+        _ = ate_parada(&parada) => bail!(tr("erros.pedidoCancelado", &[])),
+        feito = viagem => Ok(feito),
+    }
+}
+
+/// O coletor de verdade: os fornecedores no ar ao mesmo tempo, cada um com o seu
+/// prazo, dentro do runtime que esta chamada já monta para dirigir o cliente
+/// HTTPS assíncrono — o mesmo precedente de `bancos/motor/mysql.rs:180`. Nada
+/// aqui é `spawn` solto: o teto de pedidos simultâneos é `TETO_SIMULTANEOS`, o
+/// relógio por fonte é `PRAZO_FONTE` e o da chamada é `PRAZO_GERAL`.
+struct ColetorReal;
+
+impl Coletor for ColetorReal {
+    fn coletar(
+        &self,
+        alvos: &[Alvo],
+        maximo: usize,
+        parada: Option<Parada>,
+    ) -> Result<Vec<(&'static str, Resposta)>> {
+        let Ok(runtime) =
+            tokio::runtime::Builder::new_current_thread().enable_all().build()
+        else {
+            // Sem motor não há pedido nenhum, e o caminho é o de sempre: cada
+            // fonte responde com a recusa dela, a chamada não pânico.
+            return Ok(alvos
+                .iter()
+                .map(|a| (a.fornecedor.nome, Resposta::Falha(erro("Motor", &[]))))
+                .collect());
+        };
+        runtime.block_on(correndo_com_parada(parada, coletar_em_paralelo(alvos, maximo)))
+    }
+}
+
+/// Os pedidos em paralelo, com a ordem dos lotes sendo a ordem de
+/// `FORNECEDORES` e não a de quem respondeu primeiro: o cartão e o dedup têm de
+/// ser reprodutíveis, e um laço `for ... .await` serial era o que fazia duas
+/// fontes custarem a soma das latências — com `PRAZO_FONTE * 2 = 24s` acima do
+/// `PRAZO_GERAL` de 15s, a fonte mais devagar não chegava nem a responder.
+async fn coletar_em_paralelo(
+    alvos: &[Alvo],
+    maximo: usize,
+) -> Vec<(&'static str, Resposta)> {
+    use futures_util::StreamExt;
+    let trabalho = tokio::time::timeout(PRAZO_GERAL, async {
+        futures_util::stream::iter(alvos.iter().map(|alvo| async move {
+            let nome = alvo.fornecedor.nome;
+            match tokio::time::timeout(PRAZO_FONTE, pedir(alvo, maximo)).await {
+                Ok(resposta) => (nome, resposta),
+                // Uma fonte lenta sai da lista com o motivo dela e as outras
+                // continuam: a parede de um servidor não é a parede da busca.
+                Err(_) => (nome, Resposta::Recusada(Motivo::Prazo)),
+            }
+        }))
+        .buffered(TETO_SIMULTANEOS.min(alvos.len().max(1)))
+        .collect::<Vec<_>>()
+        .await
+    })
+    .await;
+    match trabalho {
+        Ok(lotes) => lotes,
+        // O relógio de parede cortando é o caso que o prazo por fonte devia
+        // impedir; se ainda assim acontecer, o que faltou foi tempo, e é tempo
+        // que se diz — lista vazia sem motivo seria a tela mentindo.
+        Err(_) => alvos
+            .iter()
+            .map(|a| (a.fornecedor.nome, Resposta::Recusada(Motivo::Prazo)))
+            .collect(),
+    }
+}
+
 // ----------------------------------------------------------------- a busca --
 
 /// Executa a ferramenta com a escolha do disco. Síncrona como as outras do
 /// catálogo: quem chama roda isto numa tarefa bloqueante, e o runtime abaixo é o
 /// mesmo truque dos motores de banco (`bancos/motor/mysql.rs:180`) — uma thread
 /// só para dirigir o cliente HTTPS assíncrono que já está no aplicativo.
-pub fn buscar(args: &Map<String, Value>) -> Result<Saida> {
-    buscar_com(args, &rede_atual())
+pub fn buscar(args: &Map<String, Value>, parada: Option<Parada>) -> Result<Saida> {
+    buscar_com_parada(args, &rede_atual(), parada)
 }
 
 /// A mesma execução com a escolha escrita à mão. Ela existe separada porque a
 /// escolha global é uma só por processo, e um teste que a ligasse mudaria a
 /// resposta de todo o resto da suíte — que roda em threads paralelas.
 pub fn buscar_com(args: &Map<String, Value>, rede: &Rede) -> Result<Saida> {
+    buscar_com_parada(args, rede, None)
+}
+
+/// A busca com o «já pode parar» de quem chamou. Sem ele a viagem inteira
+/// continuava depois do Parar, por até `PRAZO_GERAL`, com dois soquetes abertos
+/// para fora da máquina num turno que o aplicativo já enterrou.
+pub fn buscar_com_parada(
+    args: &Map<String, Value>,
+    rede: &Rede,
+    parada: Option<Parada>,
+) -> Result<Saida> {
+    buscar_na(args, rede, &ColetorReal, &PortaGlobal, parada)
+}
+
+/// A execução com o cache e o coletor no lugar. É por aqui que o teste entra sem
+/// sair da máquina: o laço de decisão é exatamente o mesmo, só quem traz os
+/// bytes é outro.
+fn buscar_na(
+    args: &Map<String, Value>,
+    rede: &Rede,
+    coletor: &dyn Coletor,
+    porta: &dyn PortaCache,
+    parada: Option<Parada>,
+) -> Result<Saida> {
+    // O turno que já acabou não precisa nem saber se a rede estava ligada: a
+    // resposta dele é esta, e ela não custa pedido nenhum. É também o fio que o
+    // teste `o_parar_do_turno_chega_a_busca_web` confere, de `local::executar`
+    // até aqui, com a escolha global do disco deixada em paz.
+    if parada.as_ref().is_some_and(|p| p()) {
+        bail!(tr("erros.pedidoCancelado", &[]));
+    }
     if !rede.ativa {
         bail!("{}", erro("Desligada", &[]));
     }
@@ -628,6 +960,15 @@ pub fn buscar_com(args: &Map<String, Value>, rede: &Rede) -> Result<Saida> {
     // O teto é do código, não do pedido: um modelo que peça 100000 resultados
     // recebe cinco, e a recusa não é um erro — é a política da ferramenta.
     let maximo = pedido.unwrap_or(MAX_RESULTADOS).clamp(1, MAX_RESULTADOS);
+    let chave = Chave { consulta: consulta.clone(), maximo };
+    let agora = Instant::now();
+
+    if let Some(entrada) = porta.procurar(&chave, agora) {
+        // A resposta guardada vem com a linha que diz que ela é guardada: um
+        // resultado de rede apresentado como se fosse de agora seria a
+        // ferramenta mentindo sobre a própria idade.
+        return Ok(saida(&consulta, &entrada.resultados, &entrada.falhas, true));
+    }
 
     let mut alvos: Vec<Alvo> = Vec::new();
     // Recusar aqui só acontece se uma constante deste arquivo for inválida, e o
@@ -640,30 +981,17 @@ pub fn buscar_com(args: &Map<String, Value>, rede: &Rede) -> Result<Saida> {
         }
     }
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context(erro("Motor", &[]))?;
-
-    let trabalho = runtime.block_on(tokio::time::timeout(PRAZO_GERAL, colecionar(&alvos, maximo)));
-    let respostas = match trabalho {
-        Err(_) => bail!("{}: {}", frase("motivo.prazo", &[]), PRAZO_GERAL.as_secs()),
-        Ok(r) => r,
-    };
-
-    let mut resultados: Vec<Resultado> = Vec::new();
-    for (nome, resposta) in respostas {
+    let mut lotes: Vec<(&'static str, Vec<Resultado>)> = Vec::new();
+    for (nome, resposta) in coletor.coletar(&alvos, maximo, parada)? {
         match resposta {
-            Resposta::Lista(mut itens) => resultados.append(&mut itens),
+            Resposta::Lista(itens) => lotes.push((nome, itens)),
             Resposta::Recusada(motivo) => falhas.push((nome, motivo.escrito())),
             Resposta::Falha(detalhe) => falhas.push((nome, detalhe)),
         }
     }
-    // O teto é o que a ferramenta prometeu ao modelo, e ele é cortado depois de
-    // juntar os fornecedores, não entre um e outro: cinco pedidos podem voltar um
-    // do DuckDuckGo e quatro da Wikipédia, e o quinto não pode sumir porque o
-    // primeiro lote já tinha cinco.
-    resultados.truncate(maximo);
+    // A ordem de chegada deixa de ser a ordem apresentada dentro de uma função
+    // com nome e teste, não espalhada em três laços: ver `escolher_resultados`.
+    let resultados = escolher_resultados(lotes, &consulta, maximo);
 
     if resultados.is_empty() && !alvos.is_empty() && falhas.len() >= alvos.len() {
         let motivos = falhas
@@ -674,15 +1002,202 @@ pub fn buscar_com(args: &Map<String, Value>, rede: &Rede) -> Result<Saida> {
         bail!("{}", erro("TodosFalharam", &[("detalhe", &motivos)]));
     }
 
-    Ok(saida(&consulta, &resultados, &falhas))
+    // Guarda-se também a resposta vazia: "nenhum resultado chegou" é resposta, e
+    // re-perguntar a mesma coisa a cada turno é justamente o pedido de rede que
+    // a política desta máquina diz para não repetir. A recusa inteira (`bail`
+    // acima) não entra: o motivo de uma falha não é um resultado.
+    porta.guardar(chave, resultados.clone(), falhas.clone(), agora);
+    Ok(saida(&consulta, &resultados, &falhas, false))
 }
 
-async fn colecionar(alvos: &[Alvo], maximo: usize) -> Vec<(&'static str, Resposta)> {
-    let mut saída = Vec::new();
-    for alvo in alvos {
-        saída.push((alvo.fornecedor.nome, pedir(alvo, maximo).await));
+// ---------------------------------------------------- a ordem e o dedup --
+
+/// A URL sem as coisas que não mudam a página.
+///
+/// WHY: o DuckDuckGo devolve `pt.wikipedia.org/wiki/Amazonas` embrulhado e a
+/// Wikipédia devolve o mesmo endereço canônico; contados como dois, os dois
+/// ocupam vagas das cinco que a ferramenta prometeu ao modelo e o resultado que
+/// faltava desaparece da lista. Fragmento, barra final, maiúsculas do host e os
+/// parâmetros de rastro que o próprio buscador cola (`utm_*`, `fbclid`, `gclid`)
+/// também não são páginas diferentes — e um cartão com o mesmo link duas vezes é
+/// um cartão errado, não um cartão comprido.
+fn chave_de_url(url: &str) -> String {
+    let Ok(analisada) = Url::parse(url) else {
+        return url.trim().to_ascii_lowercase();
+    };
+    let host = analisada
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    // A porta padrão de cada esquema NÃO é uma porta diferente: `:443` escrito à
+    // mão é a mesma página de sempre, e contá-la como outra encheria a lista de
+    // repetidas. Uma porta explícita fora do padrão continua sendo outra página.
+    // `Url` não expõe a porta padrão do esquema, então ela é dita aqui, e só os
+    // dois esquemas que o validador aceita (`endereco_proibido`) chegam vivos.
+    let padrao = match analisada.scheme() {
+        "https" => 443,
+        "http" => 80,
+        _ => 0,
+    };
+    let porta = match analisada.port() {
+        Some(p) if p == padrao => String::new(),
+        Some(p) => format!(":{p}"),
+        None => String::new(),
+    };
+    let caminho = analisada.path().trim_end_matches('/');
+    let pares: Vec<String> = analisada
+        .query_pairs()
+        .filter(|(k, _)| {
+            let nome = k.as_ref();
+            !nome.starts_with("utm_") && !matches!(nome, "fbclid" | "gclid")
+        })
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let consulta =
+        if pares.is_empty() { String::new() } else { format!("?{}", pares.join("&")) };
+    format!("{host}{porta}{caminho}{consulta}")
+}
+
+/// Os pontos de um resultado contra a consulta, num lugar só.
+///
+/// WHY destes pesos: o que o modelo vai citar é o que responde à pergunta, não o
+/// que o fornecedor pagou para mostrar. Cobrir o termo no **título** pesa o dobro
+/// de cobri-lo no resumo, porque o título é o que o próprio servidor escreve
+/// sobre a página enquanto o resumo é um recorte escolhido por quem indexou — e
+/// nem sempre é o recorte que responde. Ter resumo soma um ponto, porque linha sem
+/// resumo é título repetido no cartão. Nenhum peso é de fornecedor: a ordem de
+/// `FORNECEDORES` desempata quem chegou primeiro quando os pontos empatam, e nunca
+/// decide quem entra na lista.
+fn pontuacao(resultado: &Resultado, consulta: &str) -> i32 {
+    let titulo = resultado.titulo.to_lowercase();
+    let resumo = resultado.resumo.to_lowercase();
+    let mut pontos = 0;
+    for termo in termos(consulta) {
+        if titulo.contains(&termo) {
+            pontos += 4;
+        } else if resumo.contains(&termo) {
+            pontos += 2;
+        }
     }
+    if !resultado.resumo.trim().is_empty() {
+        pontos += 1;
+    }
+    pontos
+}
+
+/// As palavras da consulta, com o que não procura nada fora. Três letras é o
+/// corte: "de", "a", "um" aparecem em qualquer frase em português e dariam nota
+/// cheia a qualquer página — contá-las seria trocar o ranqueio por ruído.
+fn termos(consulta: &str) -> Vec<String> {
+    consulta
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|p| p.chars().count() >= 3)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A lista apresentada: URL repetida sai uma vez, e a ordem é a dos pontos, não
+/// a da chegada.
+///
+/// As três regras, nesta ordem, e o motivo de cada uma:
+/// 1. **dedup por `chave_de_url`**, ficando a primeira aparição e completando o
+///    que nela falta: o buscador devolve às vezes o link cru e o outro fornecedor
+///    devolve o mesmo endereço com a introdução — jogar a introdução fora para
+///    "manter o primeiro" seria escolher o cartão pior por purismo;
+/// 2. **dentro de cada fornecedor**, os itens são ordenados por `pontuacao` com
+///    desempate na ordem do documento (a `sort_by` do Rust é estável), para que o
+///    ranqueio do servidor não se perca onde os pontos empatam;
+/// 3. **nenhum fornecedor leva mais da metade** da lista quando há outro com o que
+///    mostrar, e a vaga livre vai para o melhor item do outro. Com uma fonte só a
+///    lista é dela inteira: diversidade é consequência de haver duas fontes, não
+///    cota que se preenche com resultado pior.
+///
+/// E a regra 3 tem o cinto de segurança da segunda rodada: esgotada a cota de
+/// todos sem encher a lista, o que sobra de vaga é preenchido pelo melhor item
+/// restante. Encurtar a lista que a ferramenta prometeu ao modelo, quando havia
+/// o que pôr nela, seria o ranqueio virar censura de tamanho.
+fn escolher_resultados(
+    lotes: Vec<(&'static str, Vec<Resultado>)>,
+    consulta: &str,
+    maximo: usize,
+) -> Vec<Resultado> {
+    let mut vistas: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut pools: Vec<(&'static str, Vec<Resultado>)> = Vec::new();
+    for (nome, itens) in lotes {
+        let mut ficam: Vec<Resultado> = Vec::new();
+        for resultado in itens {
+            let chave = chave_de_url(&resultado.url);
+            match vistas.get(&chave).copied() {
+                Some((pool, posto)) => {
+                    let existente = &mut pools[pool].1[posto];
+                    if existente.titulo.trim().is_empty() {
+                        existente.titulo = resultado.titulo;
+                    }
+                    if existente.resumo.trim().is_empty() {
+                        existente.resumo = resultado.resumo;
+                    }
+                }
+                None => {
+                    vistas.insert(chave, (pools.len(), ficam.len()));
+                    ficam.push(resultado);
+                }
+            }
+        }
+        ficam.sort_by(|a, b| pontuacao(b, consulta).cmp(&pontuacao(a, consulta)));
+        if !ficam.is_empty() {
+            pools.push((nome, ficam));
+        }
+    }
+    // Com uma fonte em campo o teto dela é a lista inteira; com duas ou mais,
+    // metade arredondada para cima. Zero não é teto: `maximo` já vem clampedo em
+    // `buscar_na`, e o `max(1)` é o cinto para quem chamar esta função à mão.
+    let teto_por_fonte =
+        if pools.len() > 1 { maximo.div_ceil(2) } else { maximo }.max(1).min(maximo);
+
+    let mut posição: Vec<usize> = vec![0; pools.len()];
+    let mut tomados: Vec<usize> = vec![0; pools.len()];
+    let mut saída: Vec<Resultado> = Vec::with_capacity(maximo);
+    tomar_vagas(&pools, &mut posição, &mut tomados, consulta, maximo, Some(teto_por_fonte), &mut saída);
+    tomar_vagas(&pools, &mut posição, &mut tomados, consulta, maximo, None, &mut saída);
     saída
+}
+
+/// Enche a lista até `maximo` pelo melhor item disponível em cada rodada,
+/// respeitando `teto` por fornecedor quando ele existe (`None` = rodada livre).
+/// Extraído porque as duas rodadas são o mesmo laço, e dois laços escritos à mão
+/// são dois lugares onde a política pode divergir.
+fn tomar_vagas(
+    pools: &[(&'static str, Vec<Resultado>)],
+    posição: &mut [usize],
+    tomados: &mut [usize],
+    consulta: &str,
+    maximo: usize,
+    teto: Option<usize>,
+    saída: &mut Vec<Resultado>,
+) {
+    while saída.len() < maximo {
+        let mut melhor: Option<(i32, usize)> = None;
+        for (i, (_, itens)) in pools.iter().enumerate() {
+            if posição[i] >= itens.len() {
+                continue;
+            }
+            if let Some(teto) = teto {
+                if tomados[i] >= teto {
+                    continue;
+                }
+            }
+            let pontos = pontuacao(&itens[posição[i]], consulta);
+            if melhor.is_none_or(|(melhor_pontos, _)| pontos > melhor_pontos) {
+                melhor = Some((pontos, i));
+            }
+        }
+        let Some((_, i)) = melhor else { break };
+        saída.push(pools[i].1[posição[i]].clone());
+        posição[i] += 1;
+        tomados[i] += 1;
+    }
 }
 
 /// Um fornecedor, do pedido ao corpo medido. Nenhum erro de rede é pânico: ele
@@ -770,7 +1285,7 @@ async fn pedir(alvo: &Alvo, maximo: usize) -> Resposta {
         break;
     }
 
-    let texto = String::from_utf8_lossy(&corpo).into_owned();
+    let texto = corpo_para_texto(&corpo);
     let mut resultados = match alvo.fornecedor.meio {
         Meio::Html => ler_html(&texto, maximo),
         Meio::Json => ler_json(&texto, maximo),
@@ -783,6 +1298,48 @@ async fn pedir(alvo: &Alvo, maximo: usize) -> Resposta {
 }
 
 // ------------------------------------------------------------------ os ler --
+
+/// O corpo em texto, com o charset que a própria página declarou.
+///
+/// WHY: `String::from_utf8_lossy` troca o byte que não casa por U+FFFD, e uma
+/// página em latin-1 — que é o que um sítio antigo ainda devolve — chegaria ao
+/// modelo como "Rio Sã_o Paul_o". O acento perdido ali não é estética: é parte do
+/// nome, e o modelo cita o que lê. É a mesma mão de `local/terminal.rs:62`, que
+/// faz o mesmo com a página de códigos do console do Windows. Sem etiqueta, a
+/// regra é a do padrão HTML5: UTF-8 estrito, e na falta dele a página de códigos
+/// do Windows, nunca um byte jogado fora.
+fn corpo_para_texto(corpo: &[u8]) -> String {
+    if let Some(rotulo) = rotulo_charset(corpo) {
+        // `for_label` é o que casa `iso-8859-1`, `latin-1`, `windows-1252` e
+        // `utf8` com a codificação certa, incluindo os apelidos que os servidores
+        // escrevem errados de propósito histórico. Uma etiqueta que ninguém
+        // conhece não é licença para adivinhar: volta para a regra de sempre.
+        if let Some(codificacao) = encoding_rs::Encoding::for_label(rotulo.as_bytes()) {
+            return codificacao.decode(corpo).0.into_owned();
+        }
+    }
+    match std::str::from_utf8(corpo) {
+        Ok(texto) => texto.to_string(),
+        Err(_) => encoding_rs::WINDOWS_1252.decode(corpo).0.into_owned(),
+    }
+}
+
+/// O `charset=` declarado nos primeiros bytes do documento — `<meta charset=…>`
+/// ou `<meta http-equiv="Content-Type" content="…; charset=…">`. O `Content-Type`
+/// do HTTP era a fonte melhor, mas ele morre junto com a resposta: `pedir` devolve
+/// o corpo medido, e é no corpo que a etiqueta está quando o servidor não a pôs no
+/// cabeçalho, que é o caso mais comum de uma página de 1998.
+fn rotulo_charset(corpo: &[u8]) -> Option<String> {
+    let recorte = &corpo[..corpo.len().min(JANELA_CHARSET)];
+    let minusculo: String =
+        recorte.iter().map(|b| b.to_ascii_lowercase() as char).collect();
+    let inicio = minusculo.find("charset=")? + "charset=".len();
+    let resto = minusculo[inicio..].trim_start();
+    let corpo = resto.trim_start_matches(['"', '\'']);
+    let fim = corpo.find(['"', '\'', '>', ';', ' ']).unwrap_or(corpo.len());
+    let rotulo = corpo[..fim].trim();
+    (!rotulo.is_empty()).then(|| rotulo.to_string())
+}
 
 /// As âncoras `<a ...>...</a>` de um HTML, na ordem do documento. Um ler de
 /// HTML de verdade custaria uma dependência nova; o que se precisa aqui são os
@@ -987,13 +1544,22 @@ pub fn ler_json(corpo: &str, maximo: usize) -> Vec<Resultado> {
 /// O cartão e o texto do modelo. Os dois dizem a mesma coisa e os dois dizem de
 /// onde veio: a primeira linha do cartão é a origem externa, e as seguintes são
 /// título, resumo e endereço de cada resultado.
+///
+/// `da_cache` entra no cartão e no texto do modelo pela mesma razão de
+/// `linha_proveniencia`: um resultado que não saiu da máquina nesta chamada tem de
+/// dizer isso, senão o modelo o cita como se fosse a notícia de agora. É a
+/// mentira mais fácil desta ferramenta — e a mais barata de evitar.
 fn saida(
     consulta: &str,
     resultados: &[Resultado],
     falhas: &[(&'static str, String)],
+    da_cache: bool,
 ) -> Saida {
     let aviso = frase("aviso", &[]);
     let mut linhas = vec![linha_proveniencia()];
+    if da_cache {
+        linhas.push(Par::texto(frase("cache", &[]), ""));
+    }
     linhas.push(Par::texto(frase("consulta", &[]), consulta));
     for (n, r) in resultados.iter().enumerate() {
         // O host vai no rótulo, não só no endereço: o cartão tem de dizer de onde
@@ -1013,6 +1579,10 @@ fn saida(
     // O texto do modelo abre com o aviso: uma citação que ele não sabe que veio
     // de fora é uma citação que ele vai apresentar como se a máquina soubesse.
     let mut texto = format!("{aviso}\n");
+    if da_cache {
+        texto.push_str(&frase("cache", &[]));
+        texto.push('\n');
+    }
     if resultados.is_empty() {
         texto.push_str(&frase("vazio", &[]));
         texto.push('\n');
@@ -1475,7 +2045,7 @@ mod testes {
         // leitura de argumento e antes de qualquer soquete — o teste passa numa
         // máquina sem cabo de rede.
         assert!(!habilitada(), "outro teste ligou a rede neste processo");
-        let recusa = buscar(&mapa(json!({"consultaRede": "amazonas"}))).unwrap_err().to_string();
+        let recusa = buscar(&mapa(json!({"consultaRede": "amazonas"})), None).unwrap_err().to_string();
         assert_eq!(recusa, erro("Desligada", &[]));
         // A mesma chamada com a escolha escrita à mão recusa pelo mesmo motivo: a
         // porta é o `Rede`, não a memória global.
@@ -1507,6 +2077,7 @@ mod testes {
         "rede.foraDaMaquina",
         "rede.vazio",
         "rede.falha",
+        "rede.cache",
         "rede.motivo.esquema",
         "rede.motivo.host",
         "rede.motivo.porta",
@@ -1553,6 +2124,791 @@ mod testes {
         let soma = PRAZO_PEDIDO * (MAX_PULOS as u32 + 1);
         assert!(PRAZO_GERAL < soma, "{PRAZO_GERAL:?} não corta {soma:?}");
         assert!(PRAZO_CONEXAO < PRAZO_PEDIDO);
+    }
+
+    /// O resultado que um fornecedor devolve, escrito à mão: os testes de ordem
+    /// e de cache conferem a decisão, não o parsedor — que já tem os seus.
+    fn achado(
+        titulo: &str,
+        url: &str,
+        resumo: &str,
+        fornecedor: &'static str,
+    ) -> Resultado {
+        Resultado {
+            titulo: titulo.to_string(),
+            url: url.to_string(),
+            resumo: resumo.to_string(),
+            host: if fornecedor == "wikipedia" { "pt.wikipedia.org" } else { "html.duckduckgo.com" },
+            fornecedor,
+        }
+    }
+
+    /// A página de resultados em windows-1252, congelada byte a byte: o `ã` é
+    /// 0xE3, que em UTF-8 é um byte isolado inválido. Página assim existe aos
+    /// milhares, e a etiqueta `charset=` é a única coisa que diz a verdade sobre
+    /// ela. Fixture declarada como fixture de propósito: nenhum teste deste
+    /// arquivo baixa corpo nenhum.
+    const FIXTURE_LATIN1: &[u8] = b"<html><head><meta http-equiv=\"Content-Type\" \
+        content=\"text/html; charset=iso-8859-1\"></head><body>\
+        <a class=\"result__a\" href=\"https://exemplo.org/sp\">S\xe3o Paulo</a>\
+        <a class=\"result__snippet\" href=\"https://exemplo.org/sp\">\
+        A maior cidade do Brasil.</a></body></html>";
+
+    /// A mesma página sem a etiqueta — o caso em que só resta a regra do padrão
+    /// HTML5: UTF-8 estrito e, na falta dele, a página de códigos do Windows.
+    const FIXTURE_SEM_ETIQUETA: &[u8] = b"<a class=\"result__a\" \
+        href=\"https://exemplo.org/sp\">S\xe3o Paulo &amp; Cia</a>";
+
+    /// UTF-8 de verdade sem etiqueta: a página que não precisa de adivinhação não
+    /// pode ser estragada pela adivinhação.
+    const FIXTURE_UTF8: &[u8] = b"<a class=\"result__a\" \
+        href=\"https://exemplo.org/rj\">R\xc3\xado de Janeiro</a>";
+
+    /// O que um resolvedor responde para um nome que não existe: nada. É a
+    /// fixture do erro de DNS — `enderecos_usaveis` produz `SemEndereco` nesse
+    /// caso, e chamá-lo aqui seria resolver nome de verdade numa suíte que não
+    /// vai à rede.
+    fn fixture_dns_morta() -> Vec<SocketAddr> {
+        Vec::new()
+    }
+
+    /// Um lote congelado, na forma que o `Coletor` devolve.
+    enum Lote {
+        Lista(&'static str, Vec<Resultado>),
+        Recusada(&'static str, Motivo),
+        Falha(&'static str, String),
+    }
+
+    impl Lote {
+        fn nome(&self) -> &'static str {
+            match self {
+                Lote::Lista(n, _) | Lote::Recusada(n, _) | Lote::Falha(n, _) => n,
+            }
+        }
+    }
+
+    /// O coletor do teste: devolve o que a fixture diz e conta quantas vezes foi
+    /// chamado. É a porta que permite provar "a segunda consulta não foi à rede"
+    /// contando chamadas, em vez de medir segundo — e sem sair da máquina.
+    /// Guarda também a última parada que recebeu, para o teste poder conferir que
+    /// é o `Arc` do turno, não um `None` trocado no meio do caminho.
+    struct ColetorFalso {
+        lotes: Vec<Lote>,
+        chamadas: std::sync::atomic::AtomicUsize,
+        parada_vista: std::sync::Mutex<Option<Parada>>,
+    }
+
+    impl ColetorFalso {
+        fn novo(lotes: Vec<Lote>) -> Self {
+            Self {
+                lotes,
+                chamadas: std::sync::atomic::AtomicUsize::new(0),
+                parada_vista: std::sync::Mutex::new(None),
+            }
+        }
+
+        fn vezes(&self) -> usize {
+            self.chamadas.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn parada(&self) -> Option<Parada> {
+            crate::state::trava_estado(&self.parada_vista).clone()
+        }
+    }
+
+    impl Coletor for ColetorFalso {
+        fn coletar(
+            &self,
+            alvos: &[Alvo],
+            maximo: usize,
+            parada: Option<Parada>,
+        ) -> Result<Vec<(&'static str, Resposta)>> {
+            self.chamadas.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *crate::state::trava_estado(&self.parada_vista) = parada;
+            let nomes: Vec<&str> = alvos.iter().map(|a| a.fornecedor.nome).collect();
+            Ok(self
+                .lotes
+                .iter()
+                .filter(|lote| nomes.contains(&lote.nome()))
+                .map(|lote| match lote {
+                    Lote::Lista(nome, itens) => (
+                        *nome,
+                        Resposta::Lista(itens.iter().take(maximo).cloned().collect()),
+                    ),
+                    Lote::Recusada(nome, motivo) => (*nome, Resposta::Recusada(*motivo)),
+                    Lote::Falha(nome, detalhe) => (*nome, Resposta::Falha(detalhe.clone())),
+                })
+                .collect())
+        }
+    }
+
+    /// O cache do teste, na pilha: a mesma porta de quem executa, sem o lock do
+    /// processo — a suíte roda em threads paralelas, e o motivo de `buscar_com`
+    /// existir é exatamente este.
+    struct PortaLocal(std::sync::Mutex<Cache>);
+
+    impl PortaLocal {
+        fn nova() -> Self {
+            Self(std::sync::Mutex::new(Cache::default()))
+        }
+
+        fn guardadas(&self) -> usize {
+            crate::state::trava_estado(&self.0).len()
+        }
+    }
+
+    impl PortaCache for PortaLocal {
+        fn procurar(&self, chave: &Chave, agora: Instant) -> Option<Entrada> {
+            crate::state::trava_estado(&self.0).buscar(chave, agora)
+        }
+
+        fn guardar(
+            &self,
+            chave: Chave,
+            resultados: Vec<Resultado>,
+            falhas: Vec<(&'static str, String)>,
+            agora: Instant,
+        ) {
+            crate::state::trava_estado(&self.0).gravar(chave, resultados, falhas, agora);
+        }
+    }
+
+    fn ligada() -> Rede {
+        Rede { ativa: true }
+    }
+
+    // -- o corpo: charset e a fixture que não veio da rede -------------------
+
+    #[test]
+    fn uma_pagina_em_latin1_chega_com_os_acentos_inteiros() {
+        let texto = corpo_para_texto(FIXTURE_LATIN1);
+        assert!(texto.contains("São Paulo"), "o acento virou caractere de substituição: {texto}");
+        assert!(!texto.contains('\u{FFFD}'), "sobrou byte trocado no texto");
+        // E o parsedor vê o título certo, não o mojibake: é isto que o modelo cita.
+        let achados = ler_html(&texto, MAX_RESULTADOS);
+        assert_eq!(achados.len(), 1);
+        assert_eq!(achados[0].titulo, "São Paulo");
+        assert_eq!(achados[0].resumo, "A maior cidade do Brasil.");
+    }
+
+    #[test]
+    fn sem_etiqueta_a_pagina_de_codigo_do_windows_nao_perde_letra() {
+        let achados = ler_html(&corpo_para_texto(FIXTURE_SEM_ETIQUETA), MAX_RESULTADOS);
+        assert_eq!(achados.len(), 1);
+        assert_eq!(achados[0].titulo, "São Paulo & Cia");
+    }
+
+    #[test]
+    fn sem_etiqueta_um_utf8_valido_continua_utf8() {
+        let corpo = corpo_para_texto(FIXTURE_UTF8);
+        // Reinterpretada como a página do Windows, a mesma sequência viria
+        // "RÃ­o": o acento dobrado é a prova de que a adivinhação não passou por
+        // cima de um UTF-8 que já era válido.
+        assert!(!corpo.contains('Ã'), "o UTF-8 foi lido como latin-1: {corpo}");
+        let achados = ler_html(&corpo, MAX_RESULTADOS);
+        assert_eq!(achados.len(), 1);
+        assert_eq!(achados[0].titulo, "Río de Janeiro", "{}", achados[0].titulo);
+        assert!(!corpo.contains('\u{FFFD}'), "sobrou byte trocado no texto");
+    }
+
+    #[test]
+    fn a_etiqueta_de_codificacao_e_lida_onde_o_servidor_a_escreve() {
+        assert_eq!(rotulo_charset(FIXTURE_LATIN1).as_deref(), Some("iso-8859-1"));
+        assert_eq!(rotulo_charset(b"<meta charset=\"UTF-8\">").as_deref(), Some("utf-8"));
+        assert_eq!(rotulo_charset(b"<html><body>nada declarada"), None);
+        // A etiqueta depois da janela não é etiqueta: o que não foi lido não é
+        // usado para reinterpretar byte alheio.
+        let longe = format!("{}<meta charset=\"iso-8859-1\">", "x".repeat(JANELA_CHARSET));
+        assert_eq!(rotulo_charset(longe.as_bytes()), None);
+    }
+
+    #[test]
+    fn um_nome_que_nao_resolve_devolve_a_recusa_com_nome() {
+        // FIXTURE do DNS morto: lista vazia, o defeito conferido sem resolver
+        // nada — `enderecos_usaveis` é quem chamaria o sistema.
+        assert_eq!(escolher_enderecos(fixture_dns_morta()).unwrap_err(), Motivo::SemEndereco);
+        assert_eq!(Motivo::SemEndereco.nome(), "semEndereco");
+        assert_eq!(Motivo::SemEndereco.texto(), frase("motivo.semEndereco", &[]));
+        assert!(Motivo::SemEndereco.escrito().contains("semEndereco"));
+    }
+
+    // -- a ordem e o dedup ---------------------------------------------------
+
+    #[test]
+    fn a_ordem_de_chegada_nao_e_a_ordem_apresentada() {
+        // O buscador chega primeiro com uma página que não cobre a consulta; a
+        // Wikipédia chega depois com o artigo que a cobre inteira. Por chegada e
+        // serial, o cartão mostrava a primeira — que é o defeito desta roda.
+        let lotes = vec![
+            (
+                "duckduckgo",
+                vec![achado(
+                    "Loja de colchões",
+                    "https://colchoes.example/",
+                    "Vendemos colchões.",
+                    "duckduckgo",
+                )],
+            ),
+            (
+                "wikipedia",
+                vec![achado(
+                    "Amazonas",
+                    "https://pt.wikipedia.org/wiki/Amazonas",
+                    "Estado do norte do Brasil, às margens do rio Amazonas.",
+                    "wikipedia",
+                )],
+            ),
+        ];
+        let saída = escolher_resultados(lotes, "rio amazonas brasil", MAX_RESULTADOS);
+        assert_eq!(saída.len(), 2);
+        assert_eq!(saída[0].fornecedor, "wikipedia", "a chegada ainda manda: {saída:?}");
+    }
+
+    #[test]
+    fn a_url_repetida_sai_uma_vez_e_ganha_o_resumo_que_faltava() {
+        let lotes = vec![
+            (
+                "duckduckgo",
+                vec![achado(
+                    "Amazonas",
+                    "https://pt.wikipedia.org/wiki/Amazonas?utm_source=ddg#historia",
+                    "",
+                    "duckduckgo",
+                )],
+            ),
+            (
+                "wikipedia",
+                vec![achado(
+                    "Amazonas",
+                    "https://pt.wikipedia.org/wiki/Amazonas/",
+                    "Estado do norte do Brasil.",
+                    "wikipedia",
+                )],
+            ),
+        ];
+        let saída = escolher_resultados(lotes, "amazonas brasil", MAX_RESULTADOS);
+        assert_eq!(saída.len(), 1, "a mesma página ocupou duas vagas: {saída:?}");
+        assert_eq!(saída[0].resumo, "Estado do norte do Brasil.", "jogou-se o resumo fora");
+    }
+
+    #[test]
+    fn a_wikipedia_entra_na_lista_quando_o_duckduckgo_enche_o_teto() {
+        let ddg: Vec<Resultado> = (1..=MAX_RESULTADOS)
+            .map(|n| {
+                achado(
+                    &format!("Página {n}"),
+                    &format!("https://exemplo{n}.org/a"),
+                    "Trecho que não cita a consulta.",
+                    "duckduckgo",
+                )
+            })
+            .collect();
+        let wiki = vec![achado(
+            "Rio Negro",
+            "https://pt.wikipedia.org/wiki/Rio_Negro",
+            "Afluente do rio Amazonas.",
+            "wikipedia",
+        )];
+        let saída = escolher_resultados(
+            vec![("duckduckgo", ddg), ("wikipedia", wiki)],
+            "rio amazonas",
+            MAX_RESULTADOS,
+        );
+        assert_eq!(saída.len(), MAX_RESULTADOS, "o teto de um encurtou a lista: {saída:?}");
+        assert_eq!(saída[0].fornecedor, "wikipedia");
+        assert_eq!(
+            saída.iter().filter(|r| r.fornecedor == "wikipedia").count(),
+            1,
+            "a cota não dividiu nada: {saída:?}"
+        );
+        assert_eq!(saída.iter().filter(|r| r.fornecedor == "duckduckgo").count(), 4);
+    }
+
+    #[test]
+    fn um_fornecedor_sozinho_ocupa_a_lista_toda() {
+        let ddg: Vec<Resultado> = (1..=MAX_RESULTADOS)
+            .map(|n| achado(&format!("Página {n}"), &format!("https://exemplo{n}.org/"), "", "duckduckgo"))
+            .collect();
+        let saída = escolher_resultados(vec![("duckduckgo", ddg)], "pagina", MAX_RESULTADOS);
+        assert_eq!(saída.len(), MAX_RESULTADOS, "cota sem concorrente tirou resultado");
+        assert!(saída.iter().all(|r| r.fornecedor == "duckduckgo"));
+        // Empatando os pontos, a ordem do documento do fornecedor fica.
+        assert_eq!(saída[0].titulo, "Página 1");
+    }
+
+    #[test]
+    fn o_criterio_de_ordem_e_a_cobertura_da_consulta() {
+        let no_titulo = achado("Amazonas (estado)", "https://pt.wikipedia.org/wiki/Amazonas", "Estado do Brasil.", "wikipedia");
+        let no_resumo = achado("Brasil estados", "https://exemplo.org/lista", "O Amazonas é um estado.", "duckduckgo");
+        let sem_nada = achado("Página sem nada", "https://exemplo.org/nada", "", "duckduckgo");
+        // Os pesos estão ditos em `pontuacao`: título vale 4, resumo 2, resumo
+        // presente vale 1. O censo aqui é o que impede o peso de mudar sozinho.
+        assert_eq!(pontuacao(&no_titulo, "amazonas"), 5);
+        assert_eq!(pontuacao(&no_resumo, "amazonas"), 3);
+        assert_eq!(pontuacao(&sem_nada, "amazonas"), 0);
+        assert!(pontuacao(&no_titulo, "amazonas") > pontuacao(&no_resumo, "amazonas"));
+        // Uma consulta sem palavra comparável não inventa preferência: só o
+        // resumo presente diferencia, e o desempate volta para a ordem do lote.
+        assert_eq!(pontuacao(&no_titulo, "a de"), 1);
+        assert_eq!(pontuacao(&sem_nada, "a de"), 0);
+        assert_eq!(termos("a de o"), Vec::<String>::new());
+        assert_eq!(termos("Rio de Janeiro"), vec!["rio".to_string(), "janeiro".to_string()]);
+    }
+
+    #[test]
+    fn a_chave_de_url_ignora_o_que_nao_muda_a_pagina() {
+        let canônica = chave_de_url("https://pt.wikipedia.org/wiki/Amazonas");
+        assert_eq!(chave_de_url("https://PT.wikipedia.org:443/wiki/Amazonas/"), canônica);
+        assert_eq!(chave_de_url("https://pt.wikipedia.org/wiki/Amazonas?utm_source=ddg&p=2"), format!("{canônica}?p=2"));
+        assert_eq!(chave_de_url("https://pt.wikipedia.org/wiki/Amazonas#historia"), canônica);
+        assert_eq!(chave_de_url("https://pt.wikipedia.org/wiki/Amazonas?fbclid=1"), canônica);
+        assert_ne!(chave_de_url("https://pt.wikipedia.org/wiki/Amazonas"), chave_de_url("https://pt.wikipedia.org/wiki/Acre"));
+        // O que não é URL não some: vira ela mesma, minúscula e aparada.
+        assert_eq!(chave_de_url("  https //não é url  "), "https //não é url");
+    }
+
+    // -- a concorrência: os prazos declarados --------------------------------
+
+    #[test]
+    fn as_fontes_rodam_juntas_e_cada_uma_tem_o_prazo_dele() {
+        // Serial, a soma dos prazos por fonte passava do relógio da chamada: com
+        // dois fornecedores eram 24s de pedido dentro de 15s de parede — a fonte
+        // mais devagar não chegava a responder e a tela lia "nenhum resultado".
+        let soma_serial = PRAZO_FONTE * FORNECEDORES.len() as u32;
+        assert!(soma_serial > PRAZO_GERAL, "{soma_serial:?} não passa de {PRAZO_GERAL:?}: nada a provar");
+        // Em paralelo é o contrário: quem corta é o prazo da fonte, e a chamada
+        // inteira sobra com folga para o dedup, o ranking e o cartão.
+        assert!(PRAZO_FONTE < PRAZO_GERAL, "uma fonte podia segurar a chamada toda");
+        assert!(PRAZO_CONEXAO < PRAZO_FONTE);
+        // O teto de simultaneidade cobre a lista hoje e aperta quando ela crescer.
+        assert!(TETO_SIMULTANEOS >= FORNECEDORES.len(), "o teto deixaria um fornecedor de fora");
+        assert!(TETO_SIMULTANEOS <= FORNECEDORES.len() + 2, "teto folgado demais é flood, não teto");
+    }
+
+    #[test]
+    fn uma_fonte_sem_endereco_nao_apaga_a_outra() {
+        let coletor = ColetorFalso::novo(vec![
+            Lote::Recusada("duckduckgo", Motivo::SemEndereco),
+            Lote::Lista(
+                "wikipedia",
+                vec![achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado do norte.", "wikipedia")],
+            ),
+        ]);
+        let resposta = buscar_na(
+            &mapa(json!({"consultaRede": "amazonas estado"})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            None,
+        )
+        .expect("uma fonte respondeu, a busca não morreu");
+        assert!(resposta.texto.contains("Amazonas"), "{}", resposta.texto);
+        assert!(
+            resposta.texto.contains(&frase("falha", &[("fornecedor", "duckduckgo")])),
+            "o cartão não disse qual fonte falhou: {}",
+            resposta.texto
+        );
+        assert!(
+            resposta.texto.contains(&Motivo::SemEndereco.escrito()),
+            "o cartão não disse o motivo: {}",
+            resposta.texto
+        );
+    }
+
+    #[test]
+    fn uma_fonte_sem_prazo_nao_segura_as_outras() {
+        let coletor = ColetorFalso::novo(vec![
+            Lote::Recusada("duckduckgo", Motivo::Prazo),
+            Lote::Lista(
+                "wikipedia",
+                vec![achado("Rio Negro", "https://pt.wikipedia.org/wiki/Rio_Negro", "Afluente.", "wikipedia")],
+            ),
+        ]);
+        let resposta = buscar_na(
+            &mapa(json!({"consultaRede": "rio negro"})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            None,
+        )
+        .expect("a fonte que voltou é a busca que vale");
+        assert!(resposta.texto.contains("Rio Negro"));
+        assert!(resposta.texto.contains(&Motivo::Prazo.texto()), "{}", resposta.texto);
+    }
+
+    #[test]
+    fn uma_fonte_que_quebra_por_dentro_nao_inventa_resultado() {
+        // O ramo `Resposta::Falha`: o transporte morreu no meio do corpo, sem
+        // recusa de política nenhuma. O texto da própria falha é o que o cartão
+        // mostra — é o ramo que a máquina pega quando o `reqwest` estoura, e o
+        // motivo dele não é um `Motivo` nosso.
+        let coletor = ColetorFalso::novo(vec![
+            Lote::Falha("duckduckgo", "a conexão caiu no meio do corpo".to_string()),
+            Lote::Lista(
+                "wikipedia",
+                vec![achado("Igapó", "https://pt.wikipedia.org/wiki/Igapo", "Curso de água.", "wikipedia")],
+            ),
+        ]);
+        let resposta = buscar_na(
+            &mapa(json!({"consultaRede": "igapo"})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            None,
+        )
+        .expect("a outra fonte respondeu");
+        assert!(resposta.texto.contains("Igapó"), "{}", resposta.texto);
+        assert!(
+            resposta.texto.contains("a conexão caiu no meio do corpo"),
+            "o cartão escondeu o texto da fonte: {}",
+            resposta.texto
+        );
+        assert!(!resposta.texto.contains(&frase("vazio", &[])), "houve resultado e o cartão diz vazio");
+    }
+
+    // -- o cache -------------------------------------------------------------
+
+    #[test]
+    fn a_segunda_consulta_igual_nao_toca_na_rede() {
+        let coletor = ColetorFalso::novo(vec![Lote::Lista(
+            "wikipedia",
+            vec![achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado do norte.", "wikipedia")],
+        )]);
+        let porta = PortaLocal::nova();
+        let argumentos = mapa(json!({"consultaRede": "amazonas estado"}));
+        let primeira =
+            buscar_na(&argumentos, &ligada(), &coletor, &porta, None).expect("a primeira foi à rede");
+        let segunda =
+            buscar_na(&argumentos, &ligada(), &coletor, &porta, None).expect("a segunda veio do cache");
+        // A prova pedida: contagem de chamadas do coletor, não cronômetro.
+        assert_eq!(coletor.vezes(), 1, "a consulta repetida refez o pedido de rede");
+        assert_eq!(porta.guardadas(), 1, "uma consulta, uma entrada");
+        let Vista::Sistema { linhas: primeira_linhas, .. } = &primeira.vista else {
+            panic!("cartão de sistema");
+        };
+        let Vista::Sistema { linhas: segunda_linhas, .. } = &segunda.vista else {
+            panic!("cartão de sistema");
+        };
+        assert_eq!(primeira_linhas.len() + 1, segunda_linhas.len(), "a linha do cache sumiu");
+        assert!(segunda.texto.contains(&frase("cache", &[])), "{}", segunda.texto);
+        assert!(!primeira.texto.contains(&frase("cache", &[])), "a primeira mentiu sobre a idade");
+        // Os resultados em si são os mesmos: o cache não reescreve a resposta.
+        assert!(segunda.texto.contains("Amazonas"));
+        assert_eq!(
+            primeira_linhas[1..].first().map(|p| p.valor.clone()),
+            Some(segunda_linhas[2].valor.clone()),
+            "a consulta repetida não é a mesma consulta"
+        );
+    }
+
+    #[test]
+    fn a_chave_do_cache_e_consulta_mais_teto() {
+        let coletor = ColetorFalso::novo(vec![Lote::Lista(
+            "wikipedia",
+            vec![
+                achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado.", "wikipedia"),
+                achado("Rio Negro", "https://pt.wikipedia.org/wiki/Rio_Negro", "Afluente.", "wikipedia"),
+            ],
+        )]);
+        let porta = PortaLocal::nova();
+        let mesma = |maximo: u32| mapa(json!({"consultaRede": "amazonas", "maximoResultados": maximo}));
+        let _ = buscar_na(&mesma(2), &ligada(), &coletor, &porta, None).expect("pedi 2");
+        let _ = buscar_na(&mesma(1), &ligada(), &coletor, &porta, None).expect("pedi 1 da mesma consulta");
+        // `maximoResultados` muda a resposta, então muda a chave: uma chave
+        // implícita na consulta devolveria a lista curta para quem pediu mais.
+        assert_eq!(coletor.vezes(), 2, "a cota foi ignorada na chave");
+        let _ = buscar_na(&mesma(1), &ligada(), &coletor, &porta, None).expect("repeti 1");
+        assert_eq!(coletor.vezes(), 2, "repetição exata voltou à rede");
+        assert_eq!(porta.guardadas(), 2);
+    }
+
+    #[test]
+    fn uma_consulta_guardada_expira_e_a_velha_sai_do_mapa() {
+        let mut cache = Cache::default();
+        let chave = Chave { consulta: "amazonas".to_string(), maximo: MAX_RESULTADOS };
+        let agora = Instant::now();
+        cache.gravar(chave.clone(), vec![achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado.", "wikipedia")], vec![], agora);
+        assert!(cache.buscar(&chave, agora).is_some(), "gravei e o cache não lê");
+        assert!(cache.buscar(&chave, agora + VALIDADE_CACHE - Duration::from_secs(1)).is_some());
+        assert!(cache.buscar(&chave, agora + VALIDADE_CACHE + Duration::from_secs(1)).is_none());
+        // Expirada não fica parada contando contra o teto.
+        assert_eq!(cache.len(), 0, "a entrada vencida continuou no mapa");
+    }
+
+    #[test]
+    fn o_cache_para_no_teto_de_entradas() {
+        let mut cache = Cache::default();
+        let agora = Instant::now();
+        for n in 0..TETO_DO_CACHE + 8 {
+            cache.gravar(
+                Chave { consulta: format!("consulta-{n}"), maximo: MAX_RESULTADOS },
+                vec![],
+                vec![],
+                agora,
+            );
+        }
+        assert_eq!(cache.len(), TETO_DO_CACHE, "o teto de consultas não segurou nada");
+        let mais_velha = Chave { consulta: "consulta-0".to_string(), maximo: MAX_RESULTADOS };
+        let mais_nova =
+            Chave { consulta: format!("consulta-{}", TETO_DO_CACHE + 7), maximo: MAX_RESULTADOS };
+        assert!(cache.buscar(&mais_velha, agora).is_none(), "não foi a mais velha que saiu");
+        assert!(cache.buscar(&mais_nova, agora).is_some(), "saiu quem chegou por último");
+    }
+
+    #[test]
+    fn todas_as_fontes_falhando_recusa_e_nao_guarda_nada() {
+        let coletor = ColetorFalso::novo(vec![
+            Lote::Recusada("duckduckgo", Motivo::Prazo),
+            Lote::Recusada("wikipedia", Motivo::SemEndereco),
+        ]);
+        let porta = PortaLocal::nova();
+        let recusa = buscar_na(
+            &mapa(json!({"consultaRede": "nada"})),
+            &ligada(),
+            &coletor,
+            &porta,
+            None,
+        )
+        .expect_err("nenhuma fonte respondeu, a chamada tem de falhar");
+        let texto = recusa.to_string();
+        // A recusa diz qual fonte caiu por quê: "nada respondeu" sem o motivo não
+        // se conserta. Os nomes chegam na ordem dos fornecedores, não na de
+        // chegada, porque `falhas` é montado pelo laço de `FORNECEDORES`.
+        let motivos = format!(
+            "duckduckgo: {} · wikipedia: {}",
+            Motivo::Prazo.escrito(),
+            Motivo::SemEndereco.escrito()
+        );
+        assert_eq!(texto, erro("TodosFalharam", &[("detalhe", &motivos)]));
+        assert!(texto.contains(&Motivo::Prazo.texto()), "{texto}");
+        assert!(texto.contains(&Motivo::SemEndereco.texto()), "{texto}");
+        // O motivo de uma falha não é um resultado: guardar isso no cache seria
+        // a rede caída continuando caída depois de voltar.
+        assert_eq!(porta.guardadas(), 0, "a recusa inteira entrou no cache");
+    }
+
+    #[test]
+    fn a_resposta_vazia_fica_guardada() {
+        // "Nenhum resultado chegou" é resposta, e repeti-la é o que o cache
+        // existe para não repetir na rede.
+        let coletor = ColetorFalso::novo(vec![]);
+        let porta = PortaLocal::nova();
+        let argumentos = mapa(json!({"consultaRede": "xyzzy nada a ver"}));
+        let primeira =
+            buscar_na(&argumentos, &ligada(), &coletor, &porta, None).expect("resposta vazia");
+        let segunda = buscar_na(&argumentos, &ligada(), &coletor, &porta, None).expect("repetiu");
+        assert_eq!(coletor.vezes(), 1, "a lista vazia foi re-perguntada");
+        assert_eq!(porta.guardadas(), 1);
+        assert!(primeira.texto.contains(&frase("vazio", &[])), "{}", primeira.texto);
+        assert!(segunda.texto.contains(&frase("vazio", &[])));
+    }
+
+    #[test]
+    fn mudar_a_escolha_esquece_o_que_o_cache_guardava() {
+        // A chave é única por processo porque a suíte roda em paralelo: este caso
+        // escreve no cache global e confere a invalidação no ponto de escrita.
+        let chave =
+            Chave { consulta: format!("unica-{}", std::process::id()), maximo: MAX_RESULTADOS };
+        let agora = Instant::now();
+        trava_escrita(cache_global()).gravar(chave.clone(), vec![], vec![], agora);
+        assert!(trava_escrita(cache_global()).buscar(&chave, agora).is_some(), "o teste não escreveu no cache global");
+        let caminho = std::env::temp_dir().join(format!(
+            "aether-rede-invalida-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&caminho);
+        definir(&caminho, false).expect("gravei a escolha desligada");
+        assert!(
+            trava_escrita(cache_global()).buscar(&chave, agora).is_none(),
+            "escrever a escolha deixou consultas guardadas"
+        );
+        assert_eq!(consultas_guardadas(), 0, "sobrou entrada depois do corte");
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    // -- a busca inteira, sem rede -------------------------------------------
+
+    #[test]
+    fn a_busca_deduplica_e_ranqueia_em_vez_de_juntar_lotes() {
+        let coletor = ColetorFalso::novo(vec![
+            Lote::Lista(
+                "duckduckgo",
+                vec![
+                    achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "", "duckduckgo"),
+                    achado("Loja", "https://loja.example/", "Colchões.", "duckduckgo"),
+                ],
+            ),
+            Lote::Lista(
+                "wikipedia",
+                vec![
+                    achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado do Brasil, com o rio Amazonas.", "wikipedia"),
+                    achado("Rio Negro", "https://pt.wikipedia.org/wiki/Rio_Negro", "Afluente do rio Amazonas.", "wikipedia"),
+                ],
+            ),
+        ]);
+        let resposta = buscar_na(
+            &mapa(json!({"consultaRede": "amazonas rio brasil", "maximoResultados": 4})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            None,
+        )
+        .expect("buscou");
+        let texto = resposta.texto;
+        assert_eq!(
+            texto.matches("pt.wikipedia.org/wiki/Amazonas").count(),
+            1,
+            "a URL repetida chegou duas vezes ao modelo: {texto}"
+        );
+        assert!(
+            texto.find("Rio Negro").expect("sem Rio Negro") < texto.find("Loja").unwrap_or(usize::MAX),
+            "o item sem relação com a consulta passou na frente: {texto}"
+        );
+        let Vista::Sistema { linhas, .. } = &resposta.vista else {
+            panic!("cartão de sistema");
+        };
+        // origem + consulta + os três itens que sobraram do dedup, e nada da
+        // linha de cache porque esta chamada foi à rede.
+        assert_eq!(linhas.len(), 1 + 1 + 3, "{linhas:?}");
+        assert_eq!(linhas[1].rotulo, frase("consulta", &[]));
+    }
+
+    // -- a parada do turno ---------------------------------------------------
+
+    /// A parada que acende sozinha depois de um pedaço do relógio, contando as
+    /// próprias leituras. Os dois números juntos separam as duas metades do
+    /// defeito: cortada antes do fim da viagem é a primeira; lida mais de uma vez
+    /// é a prova de que o relógio continuou perguntando durante a espera, o que
+    /// uma checagem única na entrada jamais faria.
+    fn acende_depois(
+        atraso: Duration,
+    ) -> (Parada, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let lidos = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let inicio = Instant::now();
+        let contando = std::sync::Arc::clone(&lidos);
+        let parada: Parada = std::sync::Arc::new(move || {
+            contando.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            inicio.elapsed() >= atraso
+        });
+        (parada, lidos)
+    }
+
+    fn leu_a_parada(lidos: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        lidos.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[tokio::test]
+    async fn a_parada_acendida_no_meio_da_viagem_corta_a_viagem() {
+        let (parada, lidos) = acende_depois(Duration::from_millis(120));
+        let inicio = Instant::now();
+        // Sessenta segundos de sono: o que devolve em menos de cinco não foi a
+        // viagem ter chegado, foi a parada ter vencido a corrida.
+        let erro = correndo_com_parada(Some(parada), tokio::time::sleep(Duration::from_secs(60)))
+            .await
+            .expect_err("a parada acendeu no meio");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(inicio.elapsed() < Duration::from_secs(5), "{:?}", inicio.elapsed());
+        assert!(leu_a_parada(&lidos) >= 2, "a espera consultou a parada uma vez só, na entrada");
+    }
+
+    #[tokio::test]
+    async fn uma_parada_ja_acendida_nao_deixa_a_viagem_comecar() {
+        // A viagem marca o próprio primeiro `poll`. Com a parada já ligada ela não
+        // pode ser polida nenhuma vez: na busca de verdade é naquele poll que o
+        // `reqwest` abriria o soquete — derrubar depois de aberto ainda é um
+        // pedido que saiu da máquina depois do Parar.
+        let polida = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marcando = std::sync::Arc::clone(&polida);
+        let parada: Parada = std::sync::Arc::new(|| true);
+        let erro = correndo_com_parada(Some(parada), async move {
+            marcando.store(true, std::sync::atomic::Ordering::Relaxed);
+            "chegou"
+        })
+        .await
+        .expect_err("a parada estava ligada");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            !polida.load(std::sync::atomic::Ordering::Relaxed),
+            "a viagem foi polida: é no primeiro poll que ela fala com o mundo"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_parada_baixa_deixa_a_viagem_chegar() {
+        let lidos = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contando = std::sync::Arc::clone(&lidos);
+        let parada: Parada =
+            std::sync::Arc::new(move || {
+                contando.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            });
+        let feito = correndo_com_parada(Some(parada), async { "chegou" })
+            .await
+            .expect("a parada estava baixa");
+        assert_eq!(feito, "chegou");
+        assert!(leu_a_parada(&lidos) >= 1, "a parada nem foi olhada");
+    }
+
+    #[tokio::test]
+    async fn sem_parada_a_viagem_nao_e_disputada() {
+        // A outra metade do contrato: quem chama sem `Parar` possível (o teste de
+        // catálogo, a chamada vinda do servidor publicado) não pode perder a
+        // viagem por causa de uma corrida que ninguém pediu.
+        let feito = correndo_com_parada(None, async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            7u8
+        })
+        .await
+        .expect("sem parada não há o que cancelar");
+        assert_eq!(feito, 7);
+    }
+
+    #[test]
+    fn a_parada_do_turno_chega_ato_o_coletor() {
+        let coletor = ColetorFalso::novo(vec![Lote::Lista(
+            "wikipedia",
+            vec![achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado do norte.", "wikipedia")],
+        )]);
+        let parada: Parada = std::sync::Arc::new(|| false);
+        buscar_na(
+            &mapa(json!({"consultaRede": "amazonas estado parada"})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            Some(std::sync::Arc::clone(&parada)),
+        )
+        .expect("buscou");
+        let vista = coletor.parada().expect("o coletor recebeu a parada vazia");
+        assert!(
+            std::sync::Arc::ptr_eq(&parada, &vista),
+            "a busca perdeu a parada do turno no caminho até o coletor"
+        );
+    }
+
+    #[test]
+    fn a_parada_acendida_depois_da_entrada_corta_antes_do_soquete() {
+        // Pelo coletor de verdade, com a rede ligada escrita à mão e uma consulta
+        // que ninguém pediu antes. A parada acende na segunda leitura: a primeira
+        // é a conferência da entrada, a segunda é o `poll` do ramo de baixo do
+        // `ColetorReal` — cair aqui é o que prova que a parada chega até ele, e
+        // não só até a recusa rápida de `buscar_na`. O coletor falso não poderia
+        // provar isto porque não espera nada.
+        let lidos = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contando = std::sync::Arc::clone(&lidos);
+        let parada: Parada = std::sync::Arc::new(move || {
+            contando.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1
+        });
+        let inicio = Instant::now();
+        let erro = buscar_com_parada(
+            &mapa(json!({"consultaRede": "xyzzy parada ja ligada nunca pedida"})),
+            &ligada(),
+            Some(parada),
+        )
+        .expect_err("a parada acendeu durante a viagem")
+        .to_string();
+        assert_eq!(erro, tr("erros.pedidoCancelado", &[]));
+        assert_eq!(leu_a_parada(&lidos), 2, "a viagem foi polida antes do corte");
+        assert!(inicio.elapsed() < Duration::from_secs(3), "{:?}", inicio.elapsed());
     }
 
     fn mapa(valor: Value) -> Map<String, Value> {

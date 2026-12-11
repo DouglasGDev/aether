@@ -119,6 +119,74 @@ pub enum Emission {
     Replace(String),
 }
 
+/// O prompt pronto para gerar: o texto que o template renderizou e os tokens
+/// com que a régua o mediu. A placa lê os tokens; um serviço remoto lê o texto —
+/// e os dois saem da mesma medição, porque um serviço que recebesse outra coisa
+/// do que foi medido receberia um prompt do tamanho errado.
+#[derive(Debug, Clone)]
+pub struct Prompt {
+    pub texto: String,
+    pub ids: Vec<u32>,
+}
+
+/// Quem gera a continuação de um prompt: o motor desta máquina ou o serviço que
+/// o dono apontou.
+///
+/// O laço do turno e a régua da compactação falam só com esta cara — janela,
+/// paradas, tokenização e geração —, então dobrar a conversa obedece a mesma
+/// conta para os dois, e trocar quem responde não troca onde a conversa é cortada.
+pub trait Gerador {
+    /// Quantos tokens cabem na conversa.
+    fn janela(&self) -> usize;
+    /// As sequências de parada do modelo que responde.
+    fn paradas(&self) -> Vec<String>;
+    /// Os tokens do texto como o modelo os lê.
+    fn codificar(&self, texto: &str) -> Result<Vec<u32>>;
+    /// Se a contagem de tokens é estimada. A tela diz "≈" quando é, porque um
+    /// número contado de longe não é a medida que o servidor fez.
+    fn conta_estimada(&self) -> bool;
+    fn gerar(
+        &mut self,
+        prompt: &Prompt,
+        params: &SamplingParams,
+        stop_sequences: &[String],
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(Emission),
+    ) -> Result<Generation>;
+}
+
+impl Gerador for Engine {
+    fn janela(&self) -> usize {
+        self.context()
+    }
+
+    fn paradas(&self) -> Vec<String> {
+        self.paradas().to_vec()
+    }
+
+    fn codificar(&self, texto: &str) -> Result<Vec<u32>> {
+        self.tokenizer
+            .encode(texto, false)
+            .map(|t| t.get_ids().to_vec())
+            .map_err(|e| anyhow::anyhow!(tr("erros.tokenizar", &[("detalhe", &e.to_string())])))
+    }
+
+    fn conta_estimada(&self) -> bool {
+        false
+    }
+
+    fn gerar(
+        &mut self,
+        prompt: &Prompt,
+        params: &SamplingParams,
+        stop_sequences: &[String],
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(Emission),
+    ) -> Result<Generation> {
+        self.generate(&prompt.ids, params, stop_sequences, cancel, |emission| emit(emission))
+    }
+}
+
 /// Decodificação incremental que nunca emite um caractere UTF-8 pela metade.
 /// Só a cauda com caractere de substituição fica pendurada; o resto sai inteiro.
 /// Segurar espaço e pontuação e depois emitir apenas o delta seguinte descartava
@@ -565,11 +633,30 @@ impl Engine {
                     previsto: super::alojamento::alojar(ficha, None, janela_carga),
                     cedido: None,
                 });
-                match ggml::Motor::novo(
+                // O reempacotamento de pesos (`use_extra_bufts`) fica desligado
+                // aqui, e é a única afinacao que este degrau muda. Medido nesta
+                // máquina, com a janela de 4096 e o lote de 512 que a varredura
+                // escolheu: ligado, a carga de `granite-4.2-3b` pedia 3 848 MiB de
+                // residente contra 2 456 MiB previstos pela conta de caber — 1 392
+                // MiB que não estavam na conta; desligado, pede 2 360 MiB. No
+                // `ornith-1.5-9b` a diferença era de 8 177 para 5 084 MiB contra
+                // 5 682 previstos. A cópia reempacotada é memória privada (a
+                // leitura de `PrivateUsage` cai junto: 2 147 → 695 MiB e
+                // 4 243 → 1 185 MiB), portanto é RAM de verdade, e é ela que fazia
+                // a conta dizer "cabe" para uma máquina que ia trocar com disco.
+                // O preço é nada: a decodificação medida sai 3-5% mais rápida sem
+                // o reempacotamento (12,52 → 13,31 tokens/s no granite,
+                // 5,45 → 5,57 no ornith). Na placa os buffers extra ficam ligados:
+                // lá o reempacotamento é o que alimenta o kernel da GPU.
+                match ggml::Motor::novo_afinado(
                     dlls,
                     &weights,
                     janela_carga,
                     ggml::Destino::Sistema(escala),
+                    ggml::ffi::Afinacao {
+                        reempacotar: Some(false),
+                        ..ggml::ffi::Afinacao::nenhuma()
+                    },
                 ) {
                     Ok(motor) => {
                         let dispositivo = motor.dispositivo.clone();

@@ -204,22 +204,24 @@ o derrotam:
 
 ## Recomendações documentadas (fora deste lote, com evidência)
 
-- ~~**TLS por conexão**~~ (`bancos/motor/mssql.rs:209` `confianca_da`,
-  `postgres.rs:160` `ficha_de`) — **fechado na terceira passagem** (`BANCOS.md`): a flag opt-in existe
+- ~~**TLS por conexão**~~ (`bancos/motor/mssql.rs:228` `confianca_da`,
+  `postgres.rs:165` `ficha_de`) — **fechado na terceira passagem** (`BANCOS.md`): a flag opt-in existe
   desde a segunda leva, mas não tinha caminho até a tela; agora `ConexaoView`
-  devolve `tlsVerificado` e o `BancosDialog` tem o toggle. O padrão continua
-  desligado, e o mysql — único motor que a ignorava em silêncio — passou a
-  recusar a ligação em vez de falar em claro.
-- **TLS do postgres** (`Cargo.toml:59`, `tokio-postgres` só com
-  `with-serde_json-1`): com a marca ligada, `SslMode::Require` sobre `NoTls`
-  **impede** a conexão em vez de cifrá-la. Honestamente, mas o dono ligou o
-  interruptor esperando o contrário. Fechar pede feature de TLS em Rust puro
-  (`tokio-postgres-rustls` + `MakeTlsConnect` próprio) e só tem verificação real
-  com um Postgres na rede. Fica fora deste lote por isso.
-- **MySQL TLS** (`Cargo.toml:60`, `mysql_async` com `features = ["minimal"]`, que
-  não traz TLS): hoje recusa com motivo. Ligaria de verdade com a feature `rustls`
-  do crate — mesma decisão pendente do postgres, e o mesmo motivo para esperar:
-  sem servidor, nada é medido.
+  devolve `tlsVerificado` e o `BancosDialog` tem o toggle. O padrão **mudou de
+  lado** com `db1e282`: nasce ligado (`tls_por_padrao`, `config.rs:183`), e o
+  mysql — que era o motor fingindo — hoje manda `SslOpts` (`mysql.rs:212`).
+- ~~**TLS do postgres**~~ (`Cargo.toml:67`, `tokio-postgres` só com
+  `with-serde_json-1`): **fechado** por `bancos/motor/tls.rs` — `rustls` +
+  `rustls-native-certs` num `MakeTlsConnect` próprio, em Rust puro, sem cliente
+  nativo, com as raízes do Windows lidas uma vez por processo. O que continua
+  sem verificação medida é o byte na rede: o aperto de mão real está no teste
+  `#[ignore]` `com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:786`).
+- ~~**MySQL TLS**~~ (`Cargo.toml:79`, `mysql_async`): **fechado** — a feature é
+  `default-rustls-ring`, o mesmo `rustls` dos outros motores. A diferença que
+  ficou e está escrita no código: as raízes do mysql são as embutidas do driver
+  (pacote Mozilla), não as do Windows, porque `with_root_certs` não é público
+  (`ssl_do_dono`, `mysql.rs:222`) — e a tela diz isso (`bancos.dicaTlsMysql`,
+  `pt-BR.json:1312`).
 - **A8** recovery de mutex envenenado — **fechado na produção, e é instrumento
   que diz isso, não conta de `grep`**: a regra passou a ser conferida crate a
   crate por `contrato::testes::trava_de_dado_puro_recupera_do_envenenamento`,
@@ -337,6 +339,12 @@ seções FEITO de cada doc são os da árvore depois da correção.
 Pendências de próximo lote: nenhuma das quatro frentes do lote tem item aberto.
 As recomendações fora de lote (TLS por conexão, A8/A9, M8, DoRA,
 embedder, code-splitting, F16) seguem na seção acima.
+
+> **Correção da décima terceira leva (2026-12-01):** a frase acima vale para três
+> frentes e meia. `MEM.md` M1 foi dado por fechado com o espelho do `estado()`, e
+> a varredura continuava segurando o motor inteira — a busca seguia recusada
+> durante o índice. O item estava aberto sem que nenhum doc dissesse. Fechado de
+> verdade na seção do fim deste arquivo.
 
 ## Passagem do maintainer sobre a segunda leva (medido 2026-11-20)
 
@@ -1052,3 +1060,659 @@ passaram, 0 falharam, 0,01 s**, `--lib router` → **21 passaram, 0 falharam,
 0,01 s**; `cargo check --all-targets` → **Finished em 3,38 s, zero avisos**;
 `npm run build` → **OK, `✓ built in 171 ms`**, maior bloco `react` a 210,53 kB.
 Nenhum `.tsx` foi tocado.
+
+## Passagem do maintainer sobre a décima terceira leva: o codificador emprestado por peça (medido 2026-12-01)
+
+Um item — **M1**, o único do lote de 2026-11-20 que ficou aberto sem que o
+dossiê dissesse — e a frente inteira reconciliada com a árvore de hoje. Dossiê
+em `MEM.md`.
+
+- **O espelho tinha fechado metade do defeito.** A primeira passagem de M1 tirou
+  `estado()` do caminho do lock do motor e o item foi dado por pronto. Faltava a
+  outra metade, que é a que doía: `varrer_e_embutir` seguia segurando `carregado`
+  do primeiro ao último arquivo, e quem precisava do motor para *responder* não
+  era esperado — era recusado com `erros.memoriaIndexando`. Uma conversa aberta
+  durante um índice não lembrava de nada: a queixa do dono de que "quando atinge,
+  interfere em outros chats" era este gate, e ele pesava mais num hardware sem
+  placa, onde embutir é mais lento.
+- **A correção é o empréstimo, não o prazo.** `Motor` (`memoria.rs:2521`) declara
+  o que se sabe do codificador antes de contar vetor; `motor()` (`:2857`) lê e
+  devolve a trava; `com_motor()` (`:2875`) empresta o embutidor por uma unidade de
+  vetor; `pecas_do()` (`:2891`) fatia e `embeber()` (`:2897`) conta. Os quatro
+  laços que seguravam o guard passaram a tomar o motor peça por peça
+  (`:3697`/`:3782`/`:3796`, `:3152`, `:3456`), e os dois helpers de escrita
+  perderam o parâmetro `carregado: &mut Carregado` junto com a razão de existirem
+  separados.
+- **O que o guard dava de graça foi substituído por escrito.** Uma trava grossa
+  garantia que um índice só tinha vetores de um codificador. Com o empréstimo
+  curto, um `ajustar` no meio da varredura trocaria o modelo entre duas peças e o
+  índice sairia com dois espaços vetoriais misturados — ruído comparado. Contra
+  isso entrou o pino: `carregado.ids` é lido antes da varredura e conferido a cada
+  empréstimo, e quem não bate devolve `erros.memoriaTrocouModelo` antes de
+  publicar. Chave i18n nova nos dois idiomas (`locales/pt-BR.json:1188` e
+  `locales/en-US.json:1188`), colocada pelo maintainer, único escritor dos
+  locales; o guarda de paridade continua verde.
+- **As recusas que sobraram não eram lock, e ficaram.** `apagar` (`:2737`) e
+  `soltar` (`:2767`) não descargam pesos no meio de uma leitura; `revogar`
+  (`:3025`), `fundir_conversas` (`:3124`) e `sincronizar_base` (`:3431`) cedem o
+  índice à varredura, que é a dona dele naquele instante. A busca, não: o que ela
+  responde é o snapshot publicado, renovado a cada `SALVAR_A_CADA` arquivos
+  (`:3813`).
+- **O *Parar* obedece no meio de um arquivo.** O laço de peças verifica
+  `cancelado` antes de cada vetor (`:3792`) e sai por `'varredura` (`:3758`) sem
+  chamar `adicionar`: a assinatura do arquivo não é gravada, então ele volta
+  inteiro na próxima varredura. Antes, o cancelamento só era visto na borda do
+  arquivo em que a varredura parasse por sorte.
+- **Vermelho-primeiro com mutação medida.** `a_busca_responde_enquanto_a_varredura_corre`
+  (`memoria.rs:4125`) declara a varredura em curso e exige que `buscar` atravesse
+  o estado de `ocupado` e responda pelo que falta de verdade — nenhum codificador
+  instalado. Vermelho reproduzido com o gate de volta em `:3274`: o erro devolvido
+  era "a memória está indexando as pastas agora". Verde sem ele.
+- **Uma frase do dossiê estava falsa, e foi corrigida.** `MEM.md` afirmava que a
+  varredura "segura `carregado` o tempo todo" como razão de ela não pegar a trava
+  `escritores`. Com o empréstimo por peça a frase não descreve mais o código; a
+  razão verdadeira é a recusa dos escritores enquanto `ocupado` (`memoria.rs:2633`).
+- **Os ponteiros de `MEM.md`, re-derivados um por um** contra a árvore de hoje
+  (`grep -n`, não o instrumento): M4 `:1275`/`:3195`/`:3228`/`:3242`, M2
+  `:2013`/`:4054`, M1 `:2534`/`:2623`/`:2841`/`:3573`/`:4085`, M5
+  `:2636`/`:2997`/`:3029`/`:3133`/`:4245`, M6 `conversas.rs:215`/`:251`/`:924`,
+  M7 `conversas.rs:320`/`:355`/`:944`, M3 `download.rs:72`/`:539`/`:1035`/`:1370`/`:1404`.
+  O `ponteiro_todos.py` fecha `MEM.md` em **zero suspeitos**.
+
+Gates desta passagem: `cd src-tauri && cargo test --lib` → **859 passaram, 0
+falharam, 12 ignored, finished in 6,92 s**; `cargo check --all-targets` → **zero
+avisos**; `npm run build` → **OK, `✓ built in 573 ms`**, chunk de entrada
+**77.747 B** abaixo do teto de 160.000 B, sem aviso de bloco grande. A linha de
+509 da primeira leitura do lote é a árvore de 2026-11-20; o que cresce entre as
+duas datas é o resto da onda (download, busca web, base curada, casa `.aether`,
+bancos), não a suíte engordando sozinha.
+
+**ALEGADO, não medido**: que a busca espera no máximo o vetor de uma peça é
+aritmética do código — o guard morre dentro de `embeber` —, e não número rodado.
+Medir pede um codificador GGUF na máquina com a janela aberta, e o valor depende
+do lote e da placa; fica com a validação no aplicativo (#6), junto do *Parar* no
+meio de um arquivo grande.
+
+O que resta de reconciliação nos outros dossiês, contado pelo mesmo instrumento
+que hoje devolve zero em `MEM.md` (e que **sub**estima, porque só acusa o par
+`arquivo:linha` cujo nome mais próximo não aparece na janela de linhas): PLANO 31,
+BANCOS 22, CATALOGO 15, CONC2 12, MCP 12, CONC3 11, SEC 11, FFI 10, CONC 9, KB 7,
+MEDICAO-19 7, TEC 7, REDE 9, CPU 4, CONTRATO 3, DORA 3, FRONT4 2 — **175 suspeitos
+em 16 arquivos**. Uma parte deles é histórica por contrato: o brief lá de cima e
+as seções "medido 2026-11-2x" registram a árvore daquela hora, e a regra do
+dossiê é não reescrever medição antiga para ela continuar lida como o que foi.
+
+## Passagem do maintainer sobre a décima quarta leva: o Parar derruba o processo do comando (medido 2026-12-01)
+
+**O defeito, medido antes do código.** `local::executar` era o último chamador de
+`bloqueante_cancelavel` sem predicado nenhum: o Parar devolvia a conversa em 0 ms e
+o `cmd` continuava, escrevendo na pasta concedida cinco segundos depois. A
+reprodução e a correção estão em `MCP.md` (M6), com três mutantes rodados — a
+checagem arrancada (derruba os dois testes), o `encerrar` arrancado só do ramo
+cancelado (derruba só o teste da porta) e a fiação devolvendo `None` (idem). O
+motivo de o teste da porta existir é este: dentro de `local/terminal.rs` nenhum
+teste distingue «o futuro voltou» de «o processo morreu».
+
+**Esta passagem moveu linhas e portanto caducou ponteiros seus.** Inseri 6 linhas
+em `mcp/execucao.rs` antes da linha 301, e tudo abaixo deriva +6: `BANCOS.md` dizia
+`execucao.rs:319`/`:758` (agora `:325`/`:764`) e `CONC3.md` dizia
+`execucao.rs:309-330` (agora `:325-346`, o corpo de `bloqueante_cancelavel`).
+Corrigidos os três, lidos um a um.
+
+**O instrumento aprendeu caminho explícito.** `scratch/ponteiro_todos.py` só
+conhecia arquivos por nome base numa tabela fixa, então `local/mod.rs` era lido como
+`bancos/motor/mod.rs` e `local/terminal.rs` nem era olhado. Agora um prefixo
+escrito no texto (`local/terminal.rs:158`) manda sobre a tabela, quando o caminho
+existe. Com isso ele pegou um ponteiro que a minha própria reconciliação de `MCP.md`
+tinha deixado passar: `lib.rs:252` citado como os 5 s do `desligar`, quando os 5 s
+são `lib.rs:278` (o `timeout(PRAZO_DESLIGAR, ...)`) e a constante está em `:286`.
+Corrigido no dossiê.
+
+**Contagem depois disto**, com o instrumento novo (que cobre ponteiros que o antigo
+pulava, então os números não são comparáveis aos 175 de acima): BANCOS 28, CONC3 12,
+MCP 18 suspeitos. Cada hit restante que abri à mão é janela de uso — o nome citado
+fica mais longe que as ±9 linhas que o instrumento olha (ex.: `MCP.md:277`
+`execucao.rs:304`, cujo texto nomeia `CancellationToken`, definido em outro lugar).
+Os que não abri ficam como suspeitos, não como inocentes.
+
+Gates desta passagem: `cd src-tauri && cargo test --lib local::terminal` → **12
+passaram em 1,20 s**; `cargo test --lib mcp` → **89 em 1,75 s**; `cargo test --lib
+bancos` → **104, 4 ignored, em 1,54 s**; `cargo test --lib` → **867 passaram, 0
+falharam, 12 ignored, finished in 8,67 s** (censo 879, batendo nos três recortes);
+`cargo check --all-targets` e `--features oracle-real` → **zero avisos**, cada um de
+um rebuild forçado com `Checking aether` impresso; `npm run build` → **OK, `✓ built
+in 710 ms`**, chunk de entrada **77.747 B** abaixo do teto de 160.000 B.
+
+**ALEGADO, não medido**: continua valendo o que M5 declarava — nenhum servidor MCP
+real foi conectado e nenhuma janela foi aberta. O Parar no comando está provado por
+teste de porta (`o_parar_derruba_o_processo_do_comando`), não pelo botão na tela.
+
+## Passagem do maintainer sobre a décima quinta leva: o Parar corta a busca web (medido 2026-12-01, tarde)
+
+**O defeito era o ramo ao lado.** A leva anterior deixou `local::executar` com o
+predicado na mão e um único braço obedecendo; o outro braço comprido — `buscar_na_web`
+— continuou chamando `web::buscar(&args)` e o fonte dizia isso de si mesmo no doc-comment
+de `Parada`. Vermelho medido com o mutante C (a linha de antes escrita à mão): a busca
+devolveu `Ok` com cinco resultados reais de `html.duckduckgo.com` para uma parada já
+acesa. Dossiê no §15 de `REDE.md`, com cinco mutantes.
+
+**O detalhe que o primeiro conserto errou.** `ate_parada` consultava o predicado depois
+do primeiro tick. Com a viagem pronta no mesmo `poll`, o `select!` enviesado entrega o
+ramo 1 pendurado e polido o ramo 2 — e o primeiro `poll` da viagem é onde o soquete abre.
+A leitura teve de subir para antes do tick, e o teste que entrega isso é o que marca o
+próprio `poll` da viagem (`uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`), não o que
+confere o texto do erro: o mutante A passou no teste de porta e morreu nos dois que
+contam — o da marca e `a_parada_baixa_deixa_a_viagem_chegar`, que viu a parada zero vezes.
+
+**Custo de medir os mutantes B e C:** com a fiação arrancada, a suíte faz o pedido de
+verdade — um `GET` vivo por teste vermelho. Na árvore verde nada sai da máquina (o
+`ColetorReal` corta no segundo `poll`, provado por contagem de leituras), mas é bom
+saber que estes dois testes têm tráfego quando falham.
+
+**Esta passagem caducou ponteiros seus.** 229 linhas inseridas em `local/web.rs`
+(2688 → 2917) moveram tudo abaixo de `ate_parada`: `coletar_em_paralelo` 829 → 878,
+`chave_de_url` 956 → 1024, `pontuacao` 1004 → 1072, `escolher_resultados` 1053 → 1121,
+`saida()` 1484-1536 → 1552-1604, `validar` 460-501 → 464-505, `Coletor` 797 → 801,
+`PortaCache` 759 → 763, `CHAVES` 2005-2037 → 2073-2105, `TETO_SIMULTANEOS` 109 → 113
+(`PRAZO_FONTE` 105 conferida: não mexeu). Em `local/mod.rs`: `Parada` 41 → 43,
+`executar` 349-356 → 351-358, o braço do `cmd` 373 → 375. Corrigidos em `MCP.md` (os
+três ponteiros de `local/mod.rs`) e tabulados no §15 de `REDE.md`. Quem cita `web.rs`
+por número, conferido com
+`grep -c "web.rs:" docs/melhorias/*.md | grep -v ":0$"`: REDE 71, MCP 2 (as
+duas desta roda), CONC3 1, PLANO 4 — as quatro de PLANO são esta conta e o parágrafo
+que a faz, e `grep -rn "web.rs:" docs/melhorias | wc -l` fecha em 78 com elas dentro.
+`CONC3.md:36` dizia `web.rs:310`/`mod.rs:491` para o efeito `Rede` e agora lê
+`web.rs:314`/`mod.rs:508`, lidos os dois na linha nova.
+
+**As 71 linhas de REDE não foram reescritas à mão.** Um instrumento
+(`scratch/rederivar_ponteiro.py`, `difflib` sobre o arquivo velho contra o novo)
+reescreve a citação só quando a linha
+de destino cai num bloco *igual* do diff; o resto sai marcado suspeito e é lido.
+Dezesseis citações soltas do tipo `(:1004)` — sem nome de arquivo, portanto sem chave
+para o mapa —, quinze delas com número trocado nesta roda e uma conferida no lugar
+(`PRAZO_FONTE` 105), mais três de `local/mod.rs` (104 → 117, 512 → 529, 464 → 481).
+Cada um dos cinquenta valores de `web.rs` listados na §15 foi relido na linha dita,
+junto com os de `permissions/mod.rs`, `commands.rs`, `lib.rs`, `state.rs`, `styles.css`
+e `Cargo.toml`. A tabela do §14 ficou congelada nos dois lados, com uma linha dizendo
+que o «hoje» dela é a árvore da manhã: reescá-la apagaria a partida da tabela desta
+roda (`460-501`, `1484-1536`), e um dossiê que refaz a medição anterior deixa de ser
+conferível contra ela. A primeira corrida do instrumento pegou `git show HEAD` como
+base e errou — o `web.rs` do HEAD tem 1562 linhas porque nada desta onda foi
+commitado; a corrida boa usou `scratch/backup-20261201-antes-da-main/src-tauri/` (os
+2688 linhas da manhã). Base de re-derivação é a árvore que o dossiê descreveu, nunca
+o tip.
+
+Gates desta passagem: `cd src-tauri && cargo test --lib local::web` → **57 passaram, 0
+falharam, em 0,19 s**; `cargo test --lib local::` → **152, 1,29 s**; `cargo test --lib` →
+**874 passaram, 0 falharam, 12 ignored, finished in 8,35 s** (censo 886 = 879 da manhã + 7
+novos); `cargo check --all-targets` e `--features oracle-real` → **zero avisos**, cada um
+com a linha `Checking aether` impressa depois de tocar os dois arquivos; `npm run build` →
+**`✓ built in 222 ms`**, chunk de entrada **77.747 B** contra o teto de 160.000 B.
+
+**ALEGADO, não medido**: o `Parar` apertado na tela durante uma busca. A cadeia está
+provada da porta de execução para baixo, mas o card de aprovação do efeito `Rede` fica
+acima dela, no laço de conversa, e nenhuma janela foi aberta nesta roda.
+
+## Passagem do maintainer sobre a décima sexta leva: o Parar corta a viagem dos cinco motores de rede (medido 2026-12-01, fim de tarde)
+
+**O defeito era a viagem, e a doc dizia.** A décima quarta leva levou a parada até o
+arquivo e deixou escrito — no tipo e em `BANCOS.md` §6 — que nos cinco motores de rede
+ela era aceita e ignorada. Não era uma dívida escondida: era uma frase no doc-comment de
+`Parada`. Este degrau apaga a frase.
+
+**O que entrou.** A régua já existia em `bancos::motor`: `PASSO_PARADA` de 50 ms
+(`motor/mod.rs:88`), `ate_parada` (`:98`) e `correndo_com_parada` (`:118`). Entrou
+`conferir_parada` (`:137`), a mesma régua lida fora de qualquer espera, e cada motor
+passou a guardar o `Option<Parada>` que `abrir_para` (`:461`) entrega:
+
+- `postgres.rs`, `mysql.rs`, `mssql.rs`, `mongo.rs` — o `esperar_prazo` do arquivo
+  embrulha a ida em `correndo_com_parada`, o `abrir` disputa a própria ligação e o
+  campo atende as viagens seguintes.
+- `mongo.rs`, `oracle.rs` — `abrir` abre por `conferir_parada`, porque ali ainda não há
+  futuro a cortar: o Mongo monta o `Client` sem tocar a rede e o `oracledb` é síncrono.
+- `oracle.rs` — sem futuro, a parada é lida antes de cada chamada e **entre cada linha**
+  do `ler_cursor`, que é o relógio que sobra num driver bloqueante.
+
+**Sete mutantes, cada um com o vermelho que ele entrega.**
+
+```text
+ate_parada lê depois do 1º tick        → 80 passed; 4 failed; 1,44 s  (os quatro `uma_parada_ja_acendida…`)
+Mongo::fontes() sem parada             → 1 failed em 10,45 s  (o server_selection_timeout de fábrica)
+Mongo::colecao_conferida() sem parada  → 1 failed em 10,45 s
+Oracle::abrir sem conferir_parada      → 1 failed em 0,01 s
+Postgres::abrir com None               → 13 passed; 1 failed; 5,72 s — «error connecting to server» no lugar de «pedido cancelado»
+Mysql::abrir com None                  → 12 passed; 1 failed; 4,80 s
+Mssql::abrir com None                  → 11 passed; 1 failed; 4,78 s
+```
+
+Revertidos um a um antes do degrau seguinte. O mutante do meio do Mongo foi cravado no
+site errado numa primeira corrida (`colecao_conferida` em vez de `fontes`) e a suíte
+ficou verde em 0,01 s: o verde de um mutante não é prova de nada, é a conta de um
+chamado que nenhum teste alcançava — de lá saiu `a_parada_chega_na_conferencia_da_fonte`.
+
+**O avesso de cada teste de abertura foi medido, não afirmado.** A primeira redação
+dizia «a porta fechada devolve recusa em milissegundos»; cronometrada, ela leva ~2 s, e
+o oracle nem chega ao soquete. Então cada `< 1 s` ganhou um par
+(`sem_a_parada_o_mesmo_endereco_chega_ao_driver`) com o número de verdade embaixo:
+postgres 2,048 s, mysql 2,047 s, mssql 2,066 s, oracle 0,01 s com `no credentials
+specified` (o cadastro de teste não tem senha — o par dele discrimina pela frase, e o do
+Mongo pelo motivo: parada baixa devolve a reclamação do cadastro, não o cancelamento).
+As frases do soquete saem no idioma do Windows e não entram em assertiva.
+
+**Ponteiros que esta passagem caducou.** Nada desta onda foi commitado, então o número
+de linhas movidas não é isolável por roda — o que segue relido é o valor de hoje, na
+linha dita, contra o que a §6 publicou de manhã. `bancos/motor/mod.rs`: `Parada` 77 → 84,
+`abrir_para` 395 → 461 (e a régua nova fica entre elas: `PASSO_PARADA` 88, `ate_parada`
+98, `correndo_com_parada` 118, `conferir_parada` 137). Em `sqlite.rs`,
+`instalar_progresso` 118 → 130 e `falha` 162 → 155; em `ferramentas.rs`,
+`executar_com_parada` 162 → 163 e o teste da porta 1412 → 1413. A tabela de ignorados da
+lista final de `BANCOS.md` envelheceu mais cedo: `postgres.rs` 786 → 1012, `mssql.rs`
+776 → 951, `mongo.rs` 882 → 1098. A §6 ficou congelada com uma linha dizendo que os
+números dela são da árvore da manhã — reescrevê-los apagaria a partida desta roda.
+
+**Gates desta passagem.** `cargo test --lib bancos::motor::postgres` → **14, 0, 1
+ignorado, 3,66 s**; `::mysql` → **13, 0, 2,76 s**; `::mssql` → **12, 0, 1 ignorado, 2,74
+s**; `::mongo` → **17, 0, 1 ignorado, 0,43 s**; `::oracle` → **10, 0, 0,01 s**;
+`cargo test --lib bancos` → **134 passaram, 0 falharam, 4 ignorados, 10,65 s**;
+`cargo test --lib` → **904 passaram, 0 falharam, 12 ignorados, 8,84 s** — censo **916 =
+886 da décima quinta + 30 deste degrau**, e a mesma conta fecha em `bancos` (104 → 134)
+porque os trinta nasceram ali dentro; `cargo check --all-targets` e
+`--features oracle-real` → **zero avisos**, os dois com `Checking aether` impresso depois
+de `touch src/lib.rs`; `npm run build` → **`✓ built in 678 ms`**, chunk de entrada
+**77.747 B** contra o teto de 160.000 B.
+
+**ALEGADO, não medido**, em três partes. (1) As idas depois da primeira — `consultar`,
+`contar`, `inserir`, `atualizar`, `apagar` dos quatro assíncronos — passam pela mesma
+função e pelos mesmos argumentos, mas nenhum teste as alcança sem servidor: morrem na
+primeira viagem. Prova por construção, não por medida. (2) O corte no meio do cursor
+oracle só existe com banco; a prova está escrita e atrás de
+`#[cfg(feature = "oracle-real")] #[ignore]` (`oracle.rs:957`, com o teto de ≤ 7 linhas
+lidas), pronta para rodar. (3) O `Parar` apertado na tela durante uma consulta continua
+sem janela aberta, como nas duas rodas anteriores.
+
+## Passagem do maintainer sobre a décima sétima leva: a barra conhece as telas que nasceram, e o `@` nomeia o que a ferramenta lê (medido 2026-12-01, noite)
+
+**O pedido, na palavra do dono**: *"as ferramentas ampliar o / e @ pra funcionar de
+acordo, apenas isso"*. Dossiê da roda é `FRONT5.md`; aqui só a passagem do maintainer.
+
+**O que estava torto, e como se mediu.** O `/` tinha oito portas escritas à mão
+(`git show HEAD:src/lib/atalhos.ts | grep -c 'nome: "'` = 8) ao lado de um menu com
+doze telas que hoje são treze (`git show HEAD:src/components/AppMenu.tsx | grep -c
+'tela: "'` = 12; `grep -c 'tela: "' src/lib/telas.ts` = 13). A `rede`, aberta nesta
+onda, era a nona tela sem nome. A tabela migrou para `src/lib/telas.ts` (novo, 67
+linhas) e `listaDeAtalhos` (`atalhos.ts:44`) passou a derivar uma porta por tela; o
+instrumento `scratch/mede_atalhos.mjs` conta **16 atalhos, nenhum repetido**, com
+`/-re → rede` e `Enter "/rede" → rede`.
+
+**O `@` escrevia uma palavra que o modelo nunca tinha visto.** A barra oferece
+`pasta.nome` e o prompt listava só caminhos (`commands.rs:1162`, antes do degrau),
+enquanto `local/pastas.rs:127` não resolve nome de raiz — junta o texto relativo na
+primeira raiz. Agora `nome_da_raiz` (`commands.rs:230`) é fonte única dos dois lados
+(`:241` para a vista, `pasta_nomendada` `:252` para a linha `nome (caminho)`), e os
+dois catálogos (`locales/pt-BR.json:114`, `locales/en-US.json:114`) dizem o que fazer
+com o nome. O caminho ficou de fora da barra por medida, não por gosto:
+`buscaDeMencao("olha @C:\Aether AI")` devolve `nenhuma`, porque o token morre no
+espaço (`atalhos.ts:86`) — exatamente o que `FRONT4.md:248` registrou como item 9.
+
+**Três mutantes, dois vermelhos e um verde que é ponto cego.**
+
+```text
+pasta_nomendada devolve só o caminho   → vermelho em commands.rs:2330: "C:concedida\docs" ≠ "docs (C:concedida\docs)"
+{lista} trocado por {list} no pt-BR    → vermelho em commands.rs:2339, com a frase inteira impressa
+commands.rs:1162 volta ao display()    → VERDE — a suíte não alcança o ponto de uso
+```
+
+O terceiro verde é o único buraco aberto da roda e está escrito como tal: `run_chat_turn`
+pede `AppHandle`, então nenhum teste offline chega à linha que monta o prompt. O que a
+suíte segura é a função e a frase do idioma.
+
+**Ponteiros que esta passagem caducou.** `FRONT4.md:16` (`atalhos.ts:35`) → 44;
+`FRONT4.md:45` (`IntentBar.tsx:73`) → 74; `FRONT4.md:66` (`IntentBar.tsx:64-66,110-112`)
+→ 67 e 111-113; `FRONT4.md:7` (`AppMenu.tsx:7`, o `TelaAjuste` exportado do componente)
+→ `telas.ts:3`; `KB.md:182` (`atalhos.ts:42` e `AppMenu.tsx:63`) → a linha de `/base`
+nasceu da derivação, e o item do menu mora em `telas.ts:51`. `FRONT4.md:27`
+(`atalhos.ts:28`, o `Mãos`) é o único que sobreviveu. As alturas medidas:
+`AppMenu.tsx` 171 → 115, `IntentBar.tsx` 297 → 316, `atalhos.ts` 80 → 89 — todo
+ponteiro abaixo da tabela do menu nesses dossiês está adiantado.
+
+**Gates desta passagem.** `cargo test --lib -- commands::tests` → **3, 0, 0,01 s**;
+`cargo test --lib` → **906 passaram, 0 falharam, 12 ignorados, 14,95 s** = censo **918
+= 916 da décima sexta + 2 deste degrau**, e os dois nasceram em `commands.rs`;
+`cargo check --all-targets` com `touch src/commands.rs` → **`Checking aether`** impresso,
+`Finished` em **4,80 s**, **zero** avisos (a corrida anterior, cacheada, só disse
+`Finished in 12,67 s` e foi refeita por não medir nada); `npm run build` →
+**`✓ built in 760 ms`**, chunk de entrada **77.872 B** contra o teto de 160.000 B. A
+roda inteira saiu do bundle de entrada **77.747 → 77.573 → 77.872 B** (a tabela que foi
+para `lib/telas.ts` pagou −174 B, o efeito de rolagem custou +299 B), e a frase nova do
+idioma mexeu só os chunks de idioma — **58,63 → 58,78 kB** (`en-US`) e
+**60,72 → 60,87 kB** (`pt-BR`) — com o mesmo 77.872 B de entrada nas duas corridas.
+
+**ALEGADO, não medido**, em quatro partes. (1) A folha estourar os 320 px é aritmética
+de `styles.css:707` lido, não pixel visto: nenhuma janela abriu nesta roda, o projeto não
+tem test runner de front (`package.json:19-26`), e o teclado rolando a lista de dezesseis
+linhas é a terceira corrida seguida que deve um `Parar` visto na tela à tarefa #6.
+(2) O ponto de uso do prompt (`commands.rs:1162`) ficou verde sob mutante, como dito
+acima. (3) `fonte` — a tabela que seis ferramentas de banco exigem
+(`bancos/ferramentas.rs:41,58,71,84,98,111`) — continua sem chip: oferecer cada tabela no
+`@` seria abrir conexão de rede a cada cadastro enquanto a pessoa digita. (4) Duas pastas
+concedidas com o mesmo último trecho viram o mesmo `@nome`; o prompt agora mostra os dois
+caminhos lado a lado, e antes não mostrava nenhum.
+
+## Passagem do maintainer sobre a décima oitava leva: quatro servidores vivos, dois defeitos e uma régua que mentia (medido 2026-12-01, noite fechada)
+
+**O pedido, na palavra do dono**: *"continuar por favor e valide com bancos publicos
+pra ver se funciona..."*. A §7 de `BANCOS.md` fechava com uma lista do que não media,
+e a primeira linha era «Nenhum banco vivo». Esta roda é essa medição — e ela não
+voltou com um «funciona»: voltou com dois defeitos de código e um limite que a árvore
+negava a si mesma.
+
+**Os servidores.** `postgres:17-alpine` (PostgreSQL 17.11, sem TLS), `mysql:8.4`
+(8.4.13, certificado auto-assinado), `mcr.microsoft.com/mssql/server:2022-latest`
+(RTM-CU28, 16.0.4325) e `mongo:8.0` (8.0.38), todos em `127.0.0.1` nas portas
+55432/53306/51433/57017 — altas de propósito, porque o `5432` desta máquina já tem
+dono em outro projeto. As fichas vivem em `scratch/` (gitignore) e nenhuma senha
+saiu para o repositório: `viva()` cifra com DPAPI antes de montar o `Conexao`, que é
+o caminho do produtor.
+
+**O que entrou.** `bancos/motor/vivo.rs` — treze testes, todos `#[ignore]`, todos
+lendo `AETHER_SONDA_*`, cada corte com o par que o discrimina — registrada em
+`motor/mod.rs:550`, mais `detalhe_de` (`:57`) e a escolha do provedor em `abrir_para`
+(`:509`). Os treze passaram: `cargo test --lib bancos::motor::vivo -- --ignored
+--test-threads=1` → **13, 0, 18,28 s**.
+
+**Os dois defeitos, cada um com o mutante que o prende.**
+
+```text
+erro() sem a cadeia (postgres.rs:631 volta a e.to_string())  → vivo::o_prazo_do_cadastro VERMELHO em 1,35 s
+  → o modelo lia «o banco recusou a operação: db error»; o servidor tinha dito
+    «canceling statement due to statement timeout», e a frase morria na cadeia de causas
+detalhe_de parando no primeiro degrau                        → tests::a_cadeia_do_motor VERMELHO, left/right impressos
+abrir_para sem tls::instalar_provedor()                      → tests::abrir_para_escolhe VERMELHO  E  vivo::…mysql_auto_assinado VERMELHO em 18,10 s
+  → «Could not automatically determine the process-level CryptoProvider»: pânico do
+    processo inteiro, não recusa. Um chip ligado na tela derrubava o turno.
+a mesma chamada movida para depois do motor                  → tests::abrir_para_escolhe VERMELHO: «linha 13 > 12»
+```
+
+**A régua que mentiu foi o achado mais caro da roda.** A primeira versão do gate do
+provedor pedia `corpo.contains("instalar_provedor")` e ficou **verde com a chamada
+comentada** — a agulha estava escrita no comentário logo acima. Reescrita para exigir
+linha de código (não comentário) e ordem, os dois mutantes acima caíram. O mesmo erro
+apareceu no varredor de `pg_stat_activity`: o filtro casava com a própria consulta que
+pergunta, e o do MySQL faz até hoje (a terceira linha de cada amostra é o varredor). E
+o zero do SQL Server não foi aceito sem régua: um `waitfor delay '00:00:20'` de outro
+terminal apareceu suspenso nas dez amostras enquanto o nosso não apareceu em nenhuma.
+
+**O limite: cortar a espera não é cortar o trabalho.** Medido no servidor, idade
+contada do `query_start` dele: o cliente do Postgres foi livre em **218 ms** e o
+backend seguiu `active` até os 7,81 s dos seus 8 s de sono — **7,59 s depois do
+`pedido cancelado`**. No MySQL, idêntico (`7s || 7s || 0s` contra corte em 216,78 ms).
+No SQL Server, nada. Os cortes da suíte completa, na corrida verde: postgres
+**206,49 ms**, mysql **211,66 ms**, mssql **213,01 ms**, com os pares sem parada em
+**8,005 s** e **8,002 s**. O prazo do cadastro chegou ao servidor em **1,0036 s** com
+a frase do Postgres por extenso. As três recusas de TLS têm texto medido, e a do Mongo
+não tem: o contêiner sobe sem `--tlsMode`.
+
+**Um teste que dormia.** `o_agendador_nasce_uma_vez_para_o_processo_inteiro` perdeu o
+`#[test]` no meio desta roda — a atribuição foi engolida pela última linha do
+comentário de doc que eu mesmo editei — e o único sinal foi um `dead_code` dentro de
+um `cargo test`. Não é um defeito do produto; é um defeito do método: um gate que não
+roda é verde para sempre. Voltou, roda, e estava verde antes e depois.
+
+**Ponteiros que esta passagem caducou.** `motor/mod.rs`: `Parada` 84 → 119,
+`PASSO_PARADA` 88 → 123, `ate_parada` 98 → 133, `correndo_com_parada` 118 → 153,
+`conferir_parada` 137 → 172, `abrir_para` 461 → 497, `detalhe_de` novo em 57. Os
+handshakes ignorados de `BANCOS.md` §7 — `postgres.rs:1012`, `mssql.rs:951`,
+`mongo.rs:1098` — estão em `:1007`, `:951`, `:1099`. O par do Oracle (`:957`, `:954`,
+`:955`) não se moveu, e `ler_cursor` está em `oracle.rs:503`.
+
+**Gates desta passagem.** `cargo test --lib bancos::motor::vivo -- --ignored` → **13,
+0, 18,28 s**; `cargo test --lib bancos` → **136 passaram, 0 falharam, 17 ignorados,
+2,18 s**; `cargo test --lib` → **908 passaram, 0 falharam, 25 ignorados, 7,73 s** =
+censo **933 = 918 da décima sétima + 13 da sonda viva + 2 gates novos**; `touch
+src/lib.rs && cargo check --all-targets` → **`Checking aether`** impresso, **zero**
+avisos, e o mesmo com `--features oracle-real` → **zero** avisos, saída 0; `npm run
+build` → **`✓ built in 856 ms`**, chunk de entrada **77.872 B** contra o teto de
+160.000 B — o mesmo número da décima sétima, porque nada de front mexeu nesta roda.
+
+**ALEGADO, não medido**, em quatro partes. (1) **Oracle segue sem servidor** — os dois
+testes dele continuam `#[ignore]` atrás de `oracle-real`. (2) O **TLS medido é o
+NÃO**: as três recusas têm texto, nenhum aperto de mão bem sucedido tem; nenhuma das
+quatro imagens serve certificado que esta máquina confia. (3) O backend que sobrevive
+ao corte está **medido, não corrigido** — `pg_cancel_backend` e `KILL QUERY` seguem
+degrau seguinte. *(Fechado na roda seguinte: a décima nona escreveu os dois e mediu
+5,59 ms e 254,60 ms.)* (4) Uma máquina, uma ponte de docker, `127.0.0.1`; e o `Parar`
+clicado numa consulta em curso continua devendo a janela à tarefa #6, agora pela
+quarta roda seguida.
+
+## Passagem do maintainer sobre a décima nona leva: o servidor para junto com a espera (medido 2026-12-01, madrugada)
+
+**O pedido, na palavra do dono**: *"pode continuar"*. A décima oitava leva fechou com
+um defeito que ela mesma mediu e não corrigiu — o `pg_sleep(8)` continuando `active`
+por **7,59 s** depois de a ferramenta ter devolvido `pedido cancelado`, e o `sleep(8)`
+do MySQL idêntico. Esta roda é esse degrau, e ele foi medido dos dois lados do fio.
+
+**O que entrou.** `Corte` (`motor/mod.rs:161`) — o «párate aí também», um `Fn()` sem
+argumento e sem resultado esperado, porque nenhum servidor informa se o cancelamento
+pegou — disputado no `correndo_com_corte` (`:211`) dentro do corpo do ramo que perde,
+onde o futuro da consulta ainda está vivo. Postgres recebe a alça do `CancelToken`
+(`postgres.rs:246`), que é o CancelRequest da especificação — o mesmo que
+`pg_cancel_backend` faz por dentro, sem credencial e sem ida ao catálogo. MySQL, cujo
+motor não tem API nenhuma (`mysql_async` 0.35.1 tem `Conn::id()`, não tem `cancel()`),
+recebe um `KILL QUERY` escrito numa ligação apartada (`mysql.rs:276`). Os outros dois
+assíncronos ficaram onde estavam.
+
+**Os dois números que a árvore devia.** Com servidor vivo, varredura do
+`pg_stat_activity` e do `information_schema.processlist` contada pelo **pid** (não
+pelo texto da consulta, como em §8): o backend do Postgres deixa de existir
+**5,59 ms** depois de a parada vencer; a linha do MySQL some **254,60 ms** depois —
+maior pela razão prevista, o `KILL QUERY` custa uma conexão nova. A metade de cá não
+se moveu: os cortes desta corrida saíram entre **202,98 ms** e **214,62 ms**, os mesmos
+~210 ms da décima oitava. As cinco sondas novas passaram, e a viva inteira foi
+`cargo test --lib bancos::motor::vivo -- --ignored --nocapture --test-threads=1` →
+**18, 0, 41,14 s**.
+
+**Cada sonda tem régua antes de si.** Duas sondas de areia (`vivo.rs:615`, `:690`)
+exigem que o backend dormindo **apareça** em pelo menos três amostras e suma em pelo
+menos três depois de acordar; sem elas, `count(*)` devolve 0 tanto para «parou» quanto
+para «o pid está errado» e o `< 1 s` do gate de corte não significaria nada. Foi
+exatamente esse par que pegou três defeitos do próprio instrumento no caminho: um
+`connection_id()` devolvido como `String("15")` pelo motor do MySQL, duas janelas de
+2,5 s sobrepostas sobre um `pg_sleep(4)` que não dormia tanto, e um `ainda == 0` que
+exigia o `KILL` chegando antes de a conexão do varredor abrir — virou *primeiro zero da
+varredura < 1 s*, que é a medida certa para um pedido que custa uma viagem.
+
+**Vermelho medido — cinco mutantes.** Quatro offline, um por metade do fio (e a régua
+dorme nos dois sentidos): desligar o `corte()` (`M1`) e dispará-lo também na viagem que
+venceu (`M2`) caem no contador do teste que pede a alça; descartar a alça na espera
+(`M3`) e não guardá-la na abertura (`M4`) caem no gate textual
+`a_conexao_constroi_a_alca_e_a_espera_a_usa` (`postgres.rs:1005`) — textual, dito como
+tal, prendendo estrutura e não comportamento. O quinto mutante é a sonda viva reescrita
+à mão: com o `corte()` apagado, as duas sondas voltam vermelhas com **treze amostras de
+treze `→1`** nos dois bancos, enquanto a ferramenta devolve `pedido cancelado` em
+215 ms — a tabela de §8 reproduzida como defeito. A árvore foi restaurada por cópia +
+`touch` e a suíte voltou a 138 verde antes desta doc; a régua já tinha mentido uma vez
+nesta casa por causa de um `copy2` que preservou o mtime e deixou o binário velho
+responder pelo novo.
+
+**A correção que a medição puxou.** §8 escreveu que o SQL Server era a exceção — o
+`WAITFOR` não aparecia em `sys.dm_exec_requests` em nenhuma das dez amostras seguintes —
+e registrou «não sei dizer por quê». Esta roda respondeu, e a resposta desfaz a frase:
+`tiberius` 0.12.3 define `AttentionSignal = 6` em `tds/codec/header.rs:15` e nunca o
+escreve, não há como pedir nada a ele. Com o motor vivo depois do corte, a sessão
+aparece em **nove de nove** amostras; o zero chega no `drop` da conexão. É o soquete
+fechando que interrompe aquele driver — o que significa que §8 mediu o efeito de a
+própria conexão morrer, não um cancelamento no servidor. A medição antiga ficou como
+foi lida; a explicação que ela pedia está em §9.
+
+**Gates desta passagem.** `cargo test --lib bancos` → **138 passaram, 0 falharam, 22
+ignorados, 2,17 s**; `cargo test --lib` → **910 passaram, 0 falharam, 30 ignorados,
+7,91 s** = censo **940 = 933 da décima oitava + 5 sondas vivas + 2 gates offline**;
+`cargo test --lib bancos::motor::vivo -- --ignored` → **18, 0, 41,14 s**; `touch
+src/lib.rs && cargo check --all-targets` → **`Checking aether`** impresso, **zero**
+avisos, 16,25 s, e o mesmo com `--features oracle-real` → **zero** avisos, 6,58 s;
+`npm run build` → **`✓ built in 740 ms`**, chunk de entrada **77.872 B** contra o teto
+de 160.000 B — o mesmo de antes, porque nada de front mexeu nesta roda.
+
+**ALEGADO, não medido**, em quatro partes. (1) **Oracle** segue sem servidor e sem
+alça — o `oracledb` é síncrono, não há futuro a cortar, e os dois testes dele continuam
+`#[ignore]` atrás de `oracle-real`. (2) **Mongo** não tem primitiva de dormida ligada
+na sondagem, então ficou no `correndo_com_parada` sem medida do outro lado. (3) O corte
+é **pedido, não confirmado**: nenhum dos dois caminhos sabe se o servidor atendeu, e o
+que se mede é o efeito na planilha dele, não o retorno do pedido. (4) Uma máquina, uma
+ponte de docker, `127.0.0.1`; e o `Parar` clicado numa consulta em curso continua
+devendo a janela à tarefa #6, agora pela **quinta** roda seguida.
+
+## Passagem do maintainer sobre a vigésima leva: o aviso sai da janela (medido 2026-12-09)
+
+**O pedido, na palavra do dono**: *"veja tudo que tem hoje e colque mais recursos nesse
+assitente, deixar ele trablahr de fato, desde cricao de video até automacao de tarefas,
+agenda, notificao no sistema e asism vai"*. Esta roda é a ponta do aviso: o que hoje só
+aparece dentro da janela passa a aparecer na máquina.
+
+**O que entrou.** `local/notificar.rs` — a única porta do toast. A ferramenta `notificar`
+(`aviso` + `mensagem`, efeito `Mutating`: não lê nada, põe uma coisa na tela da pessoa; e
+não é `Rede`, porque o aviso nasce e morre na máquina) entra no catálogo base, que de 13
+virou **14** ferramentas com a rede desligada e **15** com ela ligada. O cartão
+`notificacao` é novo na `Vista`, entra pelo sino no `ToolCard` e está na allowlist do
+`ResultCard`; mostra o título, o corpo e quantos caracteres ficaram de fora. O corte é
+contado em caracteres e não em bytes — medido com 300 pares «çã»: 500 letras passam, 100
+ficam de fora e o cartão confessa os 100. `instalar` é chamado uma vez, no `setup`
+(`lib.rs:148`), com `app.config().identifier`, o `ai.aether.core` que o instalador registra.
+
+**A troca que a medição impôs.** O plugin oficial entrou primeiro e quebrou a suíte: o
+binário que o `cargo test --lib` gera foi recusado pelo Windows com `0xc0000139` antes de
+rodar um único teste. A causa tem três peças medidas — (1) o plugin chama
+`TaskDialogIndirect`; (2) o `System32\comctl32.dll` desta máquina é o 5.82 e não exporta
+nenhum símbolo de TaskDialog, que só existe no Common Controls **v6**, escolhido pelo
+RT_MANIFEST embutido no `.exe`; (3) o `aether.exe` tem esse manifesto (334 B declarando
+`Microsoft.Windows.Common-Controls 6.0.0.0`, `publicKeyToken=6595b64144ccf1df`) e o harness
+de teste não tem recurso nenhum. As duas saídas de remendo morreram medidas:
+`cargo:rustc-link-arg-tests` não vale para um pacote sem alvo `[[test]]` (a harness do lib
+não é um) e `/MANIFESTDEPENDENCY:"…"` chega ao link.exe com os espaços da string e devolve
+LNK1181. A porta honesta é falar com a central do Windows direto, pela dependência
+`windows` 0.62.2 que o crate já tinha: `XmlDocument::LoadXml` →
+`ToastNotification::CreateToastNotification` → `CreateToastNotifierWithId` → `Show`. O
+`Cargo.lock` ficou com **zero** linhas de `tauri-plugin-notification`, `notify-rust`,
+`zbus` e `tauri-winrt-notification`, e o `dumpbin -imports` do harness novo lista **12**
+DLLs sem nenhuma ocorrência de `comctl32` ou `TaskDialog` — a recusa de imagem acabou
+porque a dependência saiu da árvore, não porque foi silenciada.
+
+**O texto não vira marcação.** O corpo vem do modelo e é montado como XML do toast, então
+os cinco caracteres reservados são escapados e os de controle que o XML não aceita em lugar
+nenhum saem do texto; tab, quebra e volta ficam, porque o toast mostra as linhas que o
+modelo escreveu. Sem isto, um `<` de um trecho de código faria o `LoadXml` recusar o
+documento inteiro — e o motivo apontaria para a central, não para o texto.
+
+**Vermelho medido — dois mutantes.** M1 (escapar `&` e `>` e deixar o `<` cru) cai no
+primeiro assert (`:308`) com o `<b&gt;` cru à vista; M2 (apagar a guarda de caractere de
+controle) cai no assert do `'\u{0}'` (`:313`). A régua do filtro está nos dois vermelhos:
+**950 filtered out** ao lado de 1 testado, o que prova que a peneira escolheu exatamente o
+teste-alvo e não um vizinho. Restaurado por edição e `touch`, o verde voltou igual.
+
+**O flake que a segunda corrida pegou.** `mcp::execucao::tests::o_parar_derruba_o_processo_do_comando`
+veio vermelho na segunda suíte completa («o comando sobreviveu ao Parar e escreveu a
+marca») e verde na primeira, **na mesma árvore**. Isolado com `--test-threads=1` ele passa
+(**1, 0, 950 filtrados, 1,74 s**) e a suíte inteira reexecutada logo depois volta
+**921, 0**. É a janela de 120 ms antes do `cancel` escorregando sob a carga dos testes em
+paralelo, num comando que precisa morrer antes do próprio `echo`. A roda não tocou em
+`mcp/execucao.rs`; o dente não estava registrado em doc e fica agora.
+
+**Gates desta passagem.** `touch src/lib.rs && cargo check --all-targets` →
+**`Checking aether`** impresso, **zero** avisos, 8,63 s; o mesmo com `--features
+oracle-real` → **zero** avisos, 20,52 s; `cargo test --lib` → **921 passaram, 0 falharam,
+30 ignorados, 7,26 s** = censo **951**, e a conta fecha sem apelo: 951 − 8 testes do módulo
+= **943**, o piso da casa sem ele; `local::notificar::testes` tem **8** testes e os 8
+aparecem `ok` no log; `npm run build` → **`✓ built in 925ms`**, chunk de entrada
+**78.219 B** contra o teto de 160.000 B — o mesmo número da roda anterior, porque a vista
+nova é desenhada no cartão que já existia.
+
+**ALEGADO, não medido**, em três partes. (1) Que o toast **aparece na tela** desta máquina
+ainda não está medido: o que está provado é que o documento é montado, que o canal é o
+WinRT do próprio sistema e que a recusa devolve o motivo cru — ver o aviso exige o
+aplicativo real instalado, porque o `CreateToastNotifierWithId` pede uma identidade que só
+o instalador registra, e essa janela é a tarefa #6. (2) A agenda ainda não existe, então o
+`enviar` tem um writer só: a porta está aberta para o passo seguinte, não testada por ele.
+(3) A identidade vem do `tauri.conf.json`; trocar o valor troca quem o sistema conhece, e
+nenhuma migração de identidade foi medida.
+
+## Passagem do maintainer sobre a vigésima primeira leva: a agenda toca sozinha (medido 2026-12-09)
+
+**O pedido, na palavra do dono**: *"veja tudo que tem hoje e colque mais recursos nesse
+assitente, deixar ele trablahr de fato, desde cricao de video até automacao de tarefas,
+agenda, notificao no sistema e asism vai"*. Esta roda é a automação de tarefas: pela
+primeira vez o aplicativo faz alguma coisa sem alguém pedir na janela.
+
+**O que entrou.** `src-tauri/src/agenda.rs` (820 linhas) — a casa das tarefas. O arquivo é
+`agenda.json` (`:30`) na pasta de configuração, ao lado das outras escolhas gravadas, e é
+lido a cada toque em vez de cacheado, pelo mesmo acordo do cadastro de bancos: duas
+memórias do mesmo arquivo são duas verdades. A leitura é tolerante e conta — uma entrada
+torta sai do painel e entra no censo `ilegiveis` que a tela mostra, porque a tarefa que
+some sem dizer é a que ninguém percebeu que não veio. A escrita é uma troca atômica.
+O núcleo da roda é puro: `rodar_com(caminho, fogo, agora)` (`:234`) recebe o relógio e a
+ponta que dispara, e devolve o `Relatorio` — disparadas, adiadas (o slot estava tomado) e
+`id: motivo` para o que falhou. `rodar(app, agora)` (`:271`) é o braço vivo: a ponta
+`avisar` sai por `local::notificar::preparar`/`enviar`, a mesma porta da ferramenta, e a
+ponta `executar` entra no laço de conversa com reserva própria.
+O relógio está no ticker que já existia — `lib.rs:174`, o mesmo `interval(30 s)` que
+expira as aprovações do MCP; um ticker por tarefa seria dois acordos sobre quando o
+aplicativo olha para si mesmo. O primeiro toque acontece na abertura, e é ele que dispara o
+que venceu com a janela fechada. Três ferramentas entram pelo `.chain(crate::agenda::
+ferramentas())` de `local/mod.rs:293`, no mesmo cadastro, allowlist e gate das outras, e o
+censo de `local/mod.rs:492,503-504` confessa a troca: o catálogo local foi de 14 para **17
+com a rede desligada** e **18 com ela ligada**. Três comandos IPC (`commands.rs:1177`,
+`:1185`, `:1200`; `lib.rs:241-243`) alimentam a tela nova — `AgendaDialog.tsx` (313 linhas),
+montada lazy em `App.tsx:53`, com a entrada `agenda` em `telas.ts:16,60` (o `/` conheceu a
+tela sozinho, porque a lista sai do `SECOES`), o cartão `agenda` (`ToolCard.tsx:432`,
+vista em `local/vista.rs:269` e no tipo `types.ts:719`) e o ouvinte `agenda-evento`.
+
+**O que a medição consertou no caminho — dois defeitos meus.** (1) A primeira versão do
+ouvinte de `App.tsx` filtrava por `operacaoConversa.current !== null` e, medido no próprio
+código, esse ref nasce com `{}` (`App.tsx`, o token da operação) e não com `null`: toda
+recarga de conversa estaria recusada para sempre, e o turno agendado nunca apareceria na
+janela aberta. Os guardas de turno em curso voltaram a ser do próprio `abrirConversa`, e a
+roda só decide qual conversa reabrir (`App.tsx:1001`). (2) O cartão primeiro pôs o título
+traduzido e o censo `({n} entradas ilegíveis…)` dentro de `fatos`, que o `Cabecalho` junta
+com `" · "` — espaço sobrando na tela e título repetido. A forma correta é a do cartão de
+banco: contagem em `fatos`, nota em `card-note`.
+
+**A palavra fica de máquina, a frase sai do idioma.** `Acao::em_palavra()` devolve
+`"avisar"`/`"executar"`, não a palavra legível: um cartão que embute texto traduzido congela
+a língua do arquivo. As chaves novas (`agenda.acao`, `agenda.erro.prazoNumero`) entraram nos
+dois catálogos, e o censo da família (`agenda.rs:774+`, `toda_chave_da_agenda_tem_texto_em_
+todo_idioma`) cobre as chaves montadas em tempo de execução — que a paridade entre
+catálogos não alcança.
+
+**Vermelho medido — 19 mutantes, os 19 vermelhos.** Primeira corrida: 18 agulhas, **17
+caíram vermelhas no teste nomeado**, cada uma com `966 filtered out` ao lado de 1 testado —
+a régua escolheu exatamente o teste-alvo. M4 («a ação grava em maiúsculo e não volta»)
+ficou **verde**, e verde aqui foi defeito meu na agulha, não frouxidão do teste:
+`rename_all = "lowercase"` trocado por `uppercase` muda a gravação e a leitura na mesma
+medida, então o round-trip não tem como ver. A propriedade real — um campo que nunca chega
+ao arquivo — foi atacada de novo com M4b (`#[serde(skip)]` em `Tarefa.repetir`,
+`agenda.rs:69`) e com M19 (a palavra de máquina que o cartão e o tipo frontal prometem,
+`agenda.rs:51`); as duas caíram **vermelhas no teste nomeado**, também com **966 filtrados**.
+Censo de restauração: `{"agulhas_na_agenda":[1,1,1,1,1],"recorre_volta":[true,true],
+"vista_sem_rename":0}` e `restaurado: 1 1`, nenhum `.mut` sobrando na árvore.
+
+**Gates desta passagem.** `touch src/lib.rs && cargo check --all-targets` → **zero** avisos,
+**5,32 s**; a linha impressa foi **`Compiling aether`**, e não o `Checking aether` que a
+roda anterior registrou — o alvo é compilado aqui por causa do build script, e a divergência
+fica registrada em vez de reescrita. O mesmo check com `--features oracle-real` → **zero**
+avisos, **11,83 s**. `cargo test --lib` na árvore restaurada → **937 passaram, 0 falharam,
+30 ignorados, 6,97 s** = censo **967**, e a conta fecha sem apelo: 967 − 16 (15 de
+`agenda::testes`, todos `ok` no log, + 1 de `local::vista`) = **951**, o censo exato da
+vigésima leva. `npm run build` → **`✓ built in 183ms`**, chunk de entrada **79.739 B**
+contra o teto de 160.000 B (era 78.219 B; + 1.520 B pelo cartão e a tela novos, que ficaram
+fora do bundle de entrada: `AgendaDialog` é um chunk de **4,64 kB**).
+
+**ALEGADO, não medido**, em quatro partes. (1) Ninguém viu o aviso da agenda na tela desta
+máquina, nem um turno agendado rodar no aplicativo instalado: o que está provado é o
+arquivo, a aritmética do prazo, as recusas com motivo e a porta do toast — ver é tarefa #6,
+que pede o instalador. (2) A ponta `executar` passa pelo laço de conversa de verdade no braço
+vivo, mas os 15 testes injetam o `fogo`: nenhum modelo foi carregado para esta medição.
+(3) O caminho de recarga em `App.tsx` está provado por `tsc` e pelo build, não por um turno
+agendado observado chegando à janela aberta. (4) Fica pago o item (2) da lista de alegações
+da vigésima leva — «a agenda ainda não existe, então o `enviar` tem um writer só»: agora há
+dois writers do laço e duas chamadas da porta do aviso, e nenhuma das duas pontas foi vista
+funcionando fora do teste.
+

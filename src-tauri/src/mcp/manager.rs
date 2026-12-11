@@ -1107,6 +1107,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CONTADOR: AtomicUsize = AtomicUsize::new(0);
 
     /// Um servidor mudo não pode pendurar o botão de conectar: o prazo estoura,
     /// o erro diz qual servidor ficou sem resposta e a espera acaba na hora, não
@@ -1183,20 +1186,48 @@ mod tests {
         assert_eq!(vista["ferramentas"], serde_json::json!(11));
     }
 
-    async fn manager_conectado(modo: crate::permissions::AgentMode) -> (Arc<McpManager>, PathBuf) {
-        let raiz = std::env::temp_dir().join(format!("aether-manager-{}", std::process::id()));
+    /// A pasta do fixture vive o tempo do teste e morre com ele: o `Drop` do
+    /// guarda remove a raiz, então nada órfão fica no Temp da máquina.
+    struct Temporaria(PathBuf);
+
+    impl Drop for Temporaria {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// O nome leva pid **e** contador, e é preciso os dois. Só o pid daria a
+    /// mesma raiz a dois testes do mesmo processo — um apagaria a pasta enquanto
+    /// o outro ainda lê — e a raiz da corrida anterior, feita sob outro pid,
+    /// jamais seria alcançada por uma limpeza de entrada. Varredura por idade
+    /// está fora: dois binários de teste simultâneos apagariam um ao outro o
+    /// fixture, a colisão registrada em `docs/melhorias/CONC3.md` §7.
+    fn raiz_de_teste() -> (PathBuf, Temporaria) {
+        let n = CONTADOR.fetch_add(1, Ordering::Relaxed);
+        let raiz = std::env::temp_dir().join(format!("aether-manager-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
         std::fs::create_dir_all(&raiz).expect("pasta de teste");
-        // A raiz vem do `conceder`, e não de um `vec![raiz]` à mão: o resolver
-        // canoniza o caminho antes de comparar, e no Windows o temp chega com o
-        // nome curto (`DOUGLA~1.GRO`) enquanto o canonizado tem o longo. A raiz
-        // crua nunca casava com o alvo canonizado, e toda escrita era recusada
-        // como "fora das pastas concedidas".
+        // A raiz que entra na concessão é a do `conceder`, não a crua: o resolver
+        // canoniza o alvo antes de comparar, e no Windows o temp chega com o nome
+        // curto (`DOUGLA~1.GRO`) enquanto o canonizado tem o longo. A raiz crua
+        // nunca casava com o alvo canonizado, e toda escrita era recusada como
+        // "fora das pastas concedidas". A limpeza fica com a crua, que é a pasta
+        // que este teste criou.
         let mut concedidas = Pastas::default();
         concedidas
             .conceder(&raiz.to_string_lossy())
             .expect("concedo a pasta de teste");
-        let raiz = concedidas.raizes[0].clone();
-        let pastas = Arc::new(RwLock::new(concedidas));
+        let canonica = concedidas.raizes[0].clone();
+        (canonica, Temporaria(raiz))
+    }
+
+    async fn manager_conectado(
+        modo: crate::permissions::AgentMode,
+    ) -> (Arc<McpManager>, PathBuf, Temporaria) {
+        let (raiz, guarda) = raiz_de_teste();
+        let pastas = Arc::new(RwLock::new(Pastas {
+            raizes: vec![raiz.clone()],
+        }));
         let manager = Arc::new(McpManager::new(
             Registry::new(vec![local::conector()]).expect("conector embutido"),
             Arc::new(Mutex::new(PermissionGate::new(modo))),
@@ -1219,7 +1250,7 @@ mod tests {
             .connect(local::CONECTOR)
             .await
             .expect("conector embutido conecta");
-        (manager, raiz)
+        (manager, raiz, guarda)
     }
 
     async fn proxima_aprovacao(eventos: &mut broadcast::Receiver<McpEvent>) -> ApprovalRequest {
@@ -1243,7 +1274,8 @@ mod tests {
     async fn cancelar_turno_nao_atinge_aprovacao_de_outro_turno() {
         use tokio_util::sync::CancellationToken;
 
-        let (manager, raiz) = manager_conectado(crate::permissions::AgentMode::Default).await;
+        let (manager, raiz, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::Default).await;
         let token_um = CancellationToken::new();
         let token_dois = CancellationToken::new();
         manager.register_turn(11, token_um.clone());
@@ -1327,7 +1359,8 @@ mod tests {
 
     #[tokio::test]
     async fn chamada_manual_continua_sem_turn_id() {
-        let (manager, raiz) = manager_conectado(crate::permissions::AgentMode::Default).await;
+        let (manager, raiz, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::Default).await;
         let mut eventos = manager.subscribe();
         let alvo = raiz.join("manual.txt");
         let args = serde_json::json!({
@@ -1358,7 +1391,8 @@ mod tests {
         use tokio::sync::mpsc;
         use tokio_util::sync::CancellationToken;
 
-        let (manager, _) = manager_conectado(crate::permissions::AgentMode::FullAccess).await;
+        let (manager, _, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::FullAccess).await;
         let (sender, mut receptor) = mpsc::channel(1);
         let meta = ToolMeta {
             connector_id: local::CONECTOR.to_string(),
@@ -1385,7 +1419,8 @@ mod tests {
         use tokio::sync::mpsc;
         use tokio_util::sync::CancellationToken;
 
-        let (manager, _) = manager_conectado(crate::permissions::AgentMode::FullAccess).await;
+        let (manager, _, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::FullAccess).await;
         let (sender, mut receptor) = mpsc::channel(1);
         let meta = ToolMeta {
             connector_id: local::CONECTOR.to_string(),
@@ -1432,7 +1467,8 @@ mod tests {
 
     #[tokio::test]
     async fn publicacao_cancelada_no_meio_nao_deixa_servidor_segredo_nem_cadastro() {
-        let (manager, _) = manager_conectado(crate::permissions::AgentMode::FullAccess).await;
+        let (manager, _, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::FullAccess).await;
         let cancel = CancellationToken::new();
         let (chegou_na_conexao, mut aviso) = mpsc::channel(1);
         let tarefa = {
@@ -1510,7 +1546,8 @@ mod tests {
 
     #[tokio::test]
     async fn chamada_publicada_interna_executa_uma_vez_com_o_turno_interno() {
-        let (manager, raiz) = manager_conectado(crate::permissions::AgentMode::Default).await;
+        let (manager, raiz, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::Default).await;
         manager.replace_registry(
             Registry::new(vec![
                 local::conector(),
@@ -1709,7 +1746,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::sync::Notify;
 
-        let (manager, _) = manager_conectado(crate::permissions::AgentMode::FullAccess).await;
+        let (manager, _, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::FullAccess).await;
         let anunciadas = manager.anunciadas(local::CONECTOR);
         let iniciou = Arc::new(Notify::new());
         let cancelou = Arc::new(AtomicBool::new(false));

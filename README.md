@@ -159,14 +159,44 @@ movido se um hash divergir. Veja
   de uma chamada XML já lida não vira segunda chamada: a varredura guarda os
   intervalos que a leitura XML já tomou, porque executar duas vezes a mesma
   escrita é o pior dos dois mundos.
-- **Conector local** — 13 ferramentas de arquivo, terminal, código, memória e
-  sistema, dentro das pastas que a pessoa concedeu, mais `criar_mcp_local`, que
+- **Conector local** — 17 ferramentas de arquivo, terminal, código, memória,
+  sistema, aviso e agenda, dentro das pastas que a pessoa concedeu, mais
+  `criar_mcp_local`, que
   publica o servidor abaixo. Ele entra no mesmo cadastro, na mesma allowlist e no
   mesmo gate que um servidor MCP de terceiros. A contenção é lida do caminho real,
   não do texto: um symlink ou junção dentro da pasta concedida não abre porta para
   fora dela, e `mover` recusa renomear a própria raiz. Um comando que emende
   separadores do `cmd.exe` (`&`, `&&`, `|`) é tratado como composto na hora de
   decidir o efeito — o que exige aprovação não é só o primeiro programa da linha.
+- **O aviso sai da janela** — a ferramenta `notificar` escreve um toast na máquina:
+  o turno longo que termina com a janela atrás de outra coisa chega até a pessoa. O
+  corpo corta em 500 caracteres e o cartão conta quantos ficaram de fora, porque um
+  aviso visto pela metade sem o cartão dizer é um número torto. O texto vem do
+  modelo e vira XML, então cada um dos cinco caracteres reservados é escapado antes:
+  um `<>` aberto ali faria a central recusar o documento inteiro e o motivo
+  apontaria para o lugar errado. O canal é o WinRT do próprio Windows
+  (`ToastNotificationManager::CreateToastNotifierWithId`), pela dependência que o
+  crate já tinha; o plugin oficial foi medido e descartado — ele chama
+  `TaskDialogIndirect`, que só existe no Common Controls **v6**, escolhido pelo
+  manifesto embutido no `.exe`, e o binário que o `cargo test --lib` gera não tem
+  manifesto nenhum, então a imagem era recusada com `0xc0000139` antes de rodar um
+  único teste.
+- **A agenda dispara sozinha** — `agenda.json` na pasta de configuração guarda as
+  tarefas marcadas pela pessoa (`/agenda`, item no menu) ou pelo modelo
+  (`criar_tarefa`, `listar_tarefas`, `cancelar_tarefa` — as três no mesmo
+  cadastro, allowlist e gate das outras). A cada 30 s o relógio do aplicativo lê o
+  arquivo e toca o que venceu: a ponta `avisar` sai pela mesma porta do
+  `notificar`, e a ponta `executar` entra no laço de conversa com reserva própria,
+  porque um pedido agendado que pega o motor de um turno em curso é o turno alheio
+  perdido — recusa com o motivo e a tarefa fica na lista para o próximo toque. Uma
+  tarefa que só dispara uma vez sai do arquivo no disparo; a recorrente volta com o
+  passo contado do instante em que disparou, não do vencimento, para não «pagar»
+  atraso em sequência. O que quebrou de fato sai com o motivo no cartão: erro que
+  re-toca a cada 30 s é o problema que nunca descansa. O turno agendado não
+  transmita para a janela aberta — ele nasce com outra identidade, e a conversa viva
+  descarta eventos de turno que não lançou; o que chega é o aviso de que terminou, e
+  a tela relê o arquivo. As duas pontas ainda não foram vistas no aplicativo
+  instalado (tarefa #6).
 - **Conexão MCP local** — o agente publica as próprias ferramentas num servidor
   MCP real (Streamable HTTP) e conecta nele pelo mesmo cliente rmcp que usa para
   um servidor de terceiros. Abrir a conexão é uma decisão, não uma configuração:
@@ -187,8 +217,9 @@ movido se um hash divergir. Veja
   devolveu o catálogo do momento (as 11 ferramentas locais, antes dos bancos
   entrarem) e um `tools/call` de `info_sistema` ficou parado até a pessoa
   clicar *Aprovar* no cartão da tela — depois disso devolveu o sistema, a placa e
-  as pastas concedidas de verdade. O servidor anuncia o catálogo inteiro — as 13
-  ferramentas locais e as 9 de banco de dados; `criar_mcp_local` não é anunciada
+  as pastas concedidas de verdade. O servidor anuncia o catálogo inteiro — as 14
+  ferramentas locais da medição (17 com a agenda) e as 9 de banco de dados;
+  `criar_mcp_local` não é anunciada
   por ele, porque publicar de dentro de uma publicação seria outra porta para a
   mesma sala. Aperto de mão e descoberta de ferramentas têm 45 s de prazo
   (`PRAZO_CONEXAO`): um servidor que inicia mas não fala devolve o erro com o id
@@ -290,7 +321,7 @@ movido se um hash divergir. Veja
   duas abertas caem no assert (`docs/melhorias/KB.md`).
   A nota também é ferramenta: `escrever_na_base` entra no catálogo com efeito
   `Altera`, no mesmo gate, e o cartão mostra antes de rodar o que ela vai
-  escrever. São 13 ferramentas locais com a rede desligada, 14 com ela ligada.
+  escrever. São 17 ferramentas locais com a rede desligada, 18 com ela ligada.
   A tela (`/base`, item no menu) mostra as três contas separadas — o que está na
   pasta, o que o índice lembra, o que está preso — e diz por que a segunda pode
   ser menor que a primeira, em vez de fingir que são a mesma.

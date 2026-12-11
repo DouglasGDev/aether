@@ -9,14 +9,12 @@ import {
 } from "react";
 import { api } from "./api";
 import {
+  carregar,
+  CHAVE_GUARDADO,
   existe,
   idiomaDoSistema,
-  idiomas,
   traduzir,
-  type Idioma,
 } from "./idiomas";
-
-const GUARDADO = "aether.idioma";
 
 export type Traduzir = (
   chave: string,
@@ -25,7 +23,6 @@ export type Traduzir = (
 
 interface Contexto {
   id: string;
-  idiomas: Idioma[];
   /// Entrega a recusa do núcleo como texto, ou `null` quando ele aceitou. Quem
   /// escolhe o idioma fecha a própria tela só depois de saber o veredito.
   definir: (id: string) => Promise<string | null>;
@@ -38,11 +35,16 @@ interface Contexto {
 
 const IdiomaContexto = createContext<Contexto | null>(null);
 
-export function ProvedorIdioma({ children }: { children: ReactNode }) {
-  const [id, setId] = useState(() => {
-    const anterior = localStorage.getItem(GUARDADO);
-    return anterior !== null && existe(anterior) ? anterior : idiomaDoSistema();
-  });
+export function ProvedorIdioma({
+  children,
+  idiomaInicial,
+}: {
+  children: ReactNode;
+  idiomaInicial?: string;
+}) {
+  const [id, setId] = useState(
+    () => idiomaInicial ?? idiomaDoSistema(),
+  );
   const [falha, setFalha] = useState<string | null>(null);
 
   /// O núcleo tem de falar o idioma da tela; se recusar, a recusa volta como
@@ -62,7 +64,10 @@ export function ProvedorIdioma({ children }: { children: ReactNode }) {
   const definir = useCallback(
     async (proximo: string) => {
       if (!existe(proximo)) return null;
-      localStorage.setItem(GUARDADO, proximo);
+      // Baixar antes de trocar: `traduzir` é síncrono e lê o mapa populado;
+      // mudar o id sem o idioma no mapa mostraria a chave crua por um frame.
+      await carregar(proximo);
+      localStorage.setItem(CHAVE_GUARDADO, proximo);
       setId(proximo);
       return sincronizar(proximo);
     },
@@ -86,7 +91,7 @@ export function ProvedorIdioma({ children }: { children: ReactNode }) {
   }, [sincronizar]);
 
   const valor = useMemo<Contexto>(
-    () => ({ id, idiomas, definir, t, falha }),
+    () => ({ id, definir, t, falha }),
     [id, definir, t, falha],
   );
 

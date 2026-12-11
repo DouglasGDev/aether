@@ -111,7 +111,7 @@
   },
   "conversa": {
     "promptSistema": "You are Aether, a local assistant that runs on the user's computer. Reply in {idioma}, briefly and directly. Act with the tools instead of describing the action: the approval screen is what authorizes each one, so do not ask for confirmation in your reply. Past chats live in the local memory index: before saying you do not remember a topic, search it with buscar_memoria.",
-    "pastasConcedidas": "Granted folders — the only paths that exist for you: {lista}. Use an absolute path inside them; outside them you have access to nothing.",
+    "pastasConcedidas": "Granted folders — the only paths that exist for you: {lista}. Each one is `name (path)`: when the request calls a folder by name, that is the one the person means, and the path in parentheses is where it lives. Use an absolute path inside them; outside them you have access to nothing.",
     "raciocinio": "Reasoning",
     "ferramentas": "Tools",
     "memoria": "Memory of the request",
@@ -464,6 +464,10 @@
     "depositoVazio": "the deposit is empty: no long result has been kept yet",
     "guardados": "the newest results in the deposit are {lista}"
   },
+  "notifica": {
+    "enviado": "Alert “{titulo}” written to the system notification center with {caracteres} characters.",
+    "cortado": " {n} characters of the message were left out of the 500-character cap."
+  },
   "cartao": {
     "resultado": "Result",
     "pedaco": "characters {desde} to {ate} of {total}",
@@ -481,6 +485,9 @@
     "apagado": "Deleted",
     "comando": "Command",
     "sistema": "System",
+    "aviso": "Alert",
+    "agenda": "Agenda",
+    "cortadoN": "{n} left out",
     "criado": "Created",
     "atualizado": "Updated",
     "previa": "Preview",
@@ -582,6 +589,22 @@
       "titulo": "System information",
       "descricao": "Shows the operating system, processor, memory, and disk space. Read-only."
     },
+    "criarTarefa": {
+      "titulo": "Create scheduled task",
+      "descricao": "Marks a reminder or a request to run on its own after some minutes, once or every recurrence. The deadline is always counted from now."
+    },
+    "listarTarefas": {
+      "titulo": "List the agenda",
+      "descricao": "Shows what is scheduled, in deadline order, with each task's id. Read-only."
+    },
+    "cancelarTarefa": {
+      "titulo": "Cancel scheduled task",
+      "descricao": "Removes a task from the agenda using the id the listing returned."
+    },
+    "notificar": {
+      "titulo": "Notify on the system",
+      "descricao": "Writes an alert to the operating system's notification center, which appears outside the app window and even when it is hidden or unfocused. It asks for a title and a message. The message is capped at 500 characters: anything past that is cut, and the card says how many were left out. Use it at the end of a long job, or for a warning the person must see without opening the app."
+    },
     "criarMcpLocal": {
       "titulo": "Open a local MCP connection",
       "descricao": "Publishes the Aether tools as an MCP server on the app local address and connects Aether itself to it. Nothing listens outside the machine, and every call goes through approval."
@@ -600,7 +623,7 @@
     },
     "bancosConsultar": {
       "titulo": "Query table",
-      "descricao": "Reads rows from an exposed table, with chosen columns, optional filter, ordering and limit. Ordering accepts one real column, with ordemDesc or the legacy ASC/DESC suffix, without raw SQL. The requested limit never exceeds the cap the owner registered."
+      "descricao": "Reads rows from an exposed table, with chosen columns, optional filter, ordering and limit. Ordering accepts one real column, with ordemDesc or the legacy ASC/DESC suffix, without raw SQL. In a document database a column may be a dotted path (Perfil.cidade), and the filter accepts it too. The requested limit never exceeds the cap the owner registered."
     },
     "bancosContar": {
       "titulo": "Count rows",
@@ -620,7 +643,7 @@
     },
     "bancosSql": {
       "titulo": "Run SQL",
-      "descricao": "Runs one SQL statement on a connection with free SQL enabled. One statement per call. The connection decides whether it returns a query or affected rows."
+      "descricao": "Runs one SQL statement on a connection with free SQL enabled. One statement per call. The connection decides whether it returns a query or affected rows. In SQL Server every SELECT expression needs an AS alias: a COUNT(*) without one has no name for the reader to cite."
     }
   },
   "argumentos": {
@@ -632,6 +655,10 @@
     "notaDescricao": "The id of an existing note, to rewrite it instead of creating another. Absent, the note is new and the id comes from the title.",
     "fixar": "Pin",
     "fixarDescricao": "True pins the note: it enters every turn without being searched for. Absent, the previous decision stands.",
+    "aviso": "Alert title",
+    "avisoDescricao": "The first line of the alert, in a few words: it is what shows up highlighted in the notification center.",
+    "mensagem": "Message",
+    "mensagemDescricao": "The body of the alert. Up to 500 characters; the rest is cut and the card reports how many were left out.",
     "consultaRede": "Query",
     "consultaRedeDescricao": "The text to look for. It goes in as the value of one parameter of a fixed url: address, host and path are not the model's choices.",
     "maximoResultados": "Maximum results",
@@ -691,7 +718,54 @@
     "valores": "Values",
     "valoresDescricao": "Object of column → value to store. Example: {\"nome\": \"Ana\", \"idade\": 30}. Call bancos_colunas to see the types.",
     "sql": "SQL",
-    "sqlDescricao": "One SQL statement per call, without a trailing semicolon."
+    "sqlDescricao": "One SQL statement per call, without a trailing semicolon.",
+    "tituloTarefa": "Task title",
+    "tituloTarefaDescricao": "Short name of what the agenda will do: it is the card label and the first line of the alert.",
+    "emMinutos": "In how many minutes",
+    "emMinutosDescricao": "How many minutes pass before the task fires. Zero fires on the next clock tick, within 30 seconds.",
+    "recorrerMinutos": "Repeat every how many minutes",
+    "recorrerMinutosDescricao": "Absent or zero, the task fires once and leaves the list. Any other value is the step, in minutes, between one firing and the next.",
+    "acao": "What to do",
+    "acaoDescricao": "\"avisar\" writes the text to the system notification centre. \"executar\" runs the text as if it were a typed request, with tools and an answer in the conversation.",
+    "texto": "Text",
+    "textoDescricao": "The alert message, or the request to run. Without text there is no task.",
+    "idTarefa": "Task id",
+    "idTarefaDescricao": "The id the listing returned, exactly as it came. A title will not do: two tasks can share the same name."
+  },
+  "agenda": {
+    "titulo": "Agenda",
+    "vazia": "No task scheduled",
+    "lista": "Scheduled tasks",
+    "linha": "{titulo} · {quando} · {acao}",
+    "ilegiveis": " ({n} unreadable entries in the file)",
+    "agora": "now",
+    "emMinutos": "in {n} min",
+    "emHoras": "in {n} h",
+    "emDias": "in {n} days",
+    "criada": "Scheduled {titulo}: fires {quando}",
+    "recorre": ", repeating every {n} min",
+    "cancelada": "{titulo} left the agenda",
+    "nova": "New task",
+    "nome": "Task name",
+    "minutos": "In how many minutes",
+    "acao": "Action",
+    "recorrer": "Repeat every (min)",
+    "conteudo": "Alert or request",
+    "umaVez": "Once",
+    "avisar": "Alert",
+    "executar": "Run",
+    "marcar": "Schedule",
+    "sair": "Remove from agenda",
+    "proximo": "Next firing",
+    "erro": {
+      "tituloVazio": "The task needs a name",
+      "prazoPassado": "The deadline cannot be in the past",
+      "prazoNumero": "The deadline must be a number of minutes",
+      "textoVazio": "The alert and the request need text",
+      "acaoInvalida": "Action {valor} does not exist; the real ones are {lista}",
+      "idAusente": "No task has the id {id}; the scheduled ones are {lista}",
+      "numeroIlegivel": "{nome} must be a number of minutes"
+    }
   },
   "sistema": {
     "sistemaOperacional": "Operating system",
@@ -904,6 +978,15 @@
     "foraDaMaquina": "Outside this machine",
     "vazio": "No result arrived",
     "falha": "Provider {fornecedor} did not answer",
+    "cache": "Repeated query: these results left this machine earlier, no request was made now",
+    "titulo": "Network",
+    "ligar": "Turn on",
+    "desligar": "Turn off",
+    "ligada": "On",
+    "desligada": "Off",
+    "estado": "State",
+    "hosts": "Hosts",
+    "consultas": "Cached queries",
     "motivo": {
       "esquema": "Scheme refused: only https leaves this machine",
       "host": "Host outside the allowlist",
@@ -918,7 +1001,29 @@
     }
   },
   "erros": {
-    "redeDesligada": "Web search is off: turn it on in rede.json",
+    "notificacaoSemIdentidade": "The app has not registered the identity the Windows notification centre uses to say who alerted",
+    "agendaSemArquivo": "The agenda does not know which folder it writes its tasks to",
+    "agendaSlotOcupado": "A turn is already running, so the task stayed scheduled for the next tick",
+    "provedoresSemArquivo": "The providers do not know which folder holds their registry yet",
+    "provedorSemNome": "The provider needs a name for the list",
+    "provedorSemModelo": "Tell {nome} which model the server should read",
+    "provedorUrlInvalida": "This address is not a URL: {base}",
+    "provedorEsquema": "Only http and https can serve an inference request ({esquema} cannot)",
+    "provedorCredencialNaUrl": "The key lives in the vault, not inside the address",
+    "provedorUrlComConsulta": "The address cannot carry a query or a fragment: the request already carries the body",
+    "provedorContextoCurto": "A {contexto} token window does not even fit the fixed prompt (minimum {minimo})",
+    "provedorContextoGrande": "{contexto} tokens is larger than any known service (maximum {maximo}); the ruler would start lying",
+    "provedorTemplateVazio": "Jinja was chosen, but the template text is empty",
+    "provedorTemplateJinja": "The Jinja did not compile: {motivo}",
+    "provedorIdAusente": "No provider with id {id} is in the registry",
+    "provedorCliente": "Could not prepare the client for {nome}: {detalhe}",
+    "provedorResposta": "{nome} answered {codigo}: {mensagem}",
+    "provedorConexao": "Could not reach {nome}: {detalhe}",
+    "provedorSilencio": "{nome} sent nothing for {segundos} seconds; the answer was cut",
+    "provedorRespostaVazia": "{nome} ended the answer without sending any text",
+    "provedorRespostaIlegivel": "{nome} returned an answer that does not open in the agreed format",
+    "notificacaoFalhou": "The system refused the alert: {motivo}",
+    "redeDesligada": "Web search is off: turn it on in Settings › Network",
     "redeMotor": "Could not open the network engine",
     "redeTodosFalharam": "No provider answered: {detalhe}",
     "redeResposta": "The server replied with error {codigo}",
@@ -966,6 +1071,8 @@
     "servidorSemResposta": "the server {id} didn't answer the handshake within {segundos}s; it starts but never speaks",
     "downloadCancelado": "download canceled",
     "modeloBaixando": "this model is already being downloaded",
+    "pastaEmCurso": "{nome} is already downloading into this folder; cancel that download before asking for this one",
+    "discoCurto": "there is nowhere to write {nome}: the download needs {precisa} GiB and the volume has {livre} GiB free",
     "modeloEmUso": "the model is in use; start another conversation before deleting it",
     "motorOcupado": "the engine is busy loading or switching the model; try again in a moment",
     "motorEnvenenado": "the engine lock was poisoned by an internal error; the model in memory was dropped and will load again on the next request",
@@ -1174,6 +1281,7 @@
     "memoriaSemIndice": "there is no index yet; index the folders before searching",
     "memoriaIndexando": "memory is indexing the folders right now",
     "memoriaOcupada": "memory is already working; wait for the current scan to finish",
+    "memoriaTrocouModelo": "memory changed encoders in the middle of the work; index the folders again",
     "memoriaVetorZero": "the encoder returned a zero-norm vector",
     "memoriaDimensao": "the index holds {esperada} dimensions and the query came with {recebida}",
     "semPastaIndice": "could not write the memory index file",
@@ -1198,14 +1306,13 @@
     "bancoAbrir": "could not open the database connection: {detalhe}",
     "bancoTls": "this connection's TLS channel did not come up: {detalhe}",
     "bancoHostInvalido": "\"{host}\" is not a server address: give just the IP or the name — the port has its own field, and the scheme is always the database's",
-    "bancoSemTls": "the {tipo} connector cannot speak TLS in this app: the connection was refused instead of going on in plain text",
     "bancoErro": "the database refused the operation: {detalhe}",
     "bancoArquivoFaltando": "a SQLite connection needs the database file",
     "bancoValoresVazios": "the values are empty: provide at least one column",
     "bancoOndeObrigatorio": "a filter is required for this operation: without it, every row would be affected",
     "bancoSqlVazio": "the SQL statement is empty",
     "bancoSqlMultipla": "one SQL statement per call: the text has more than one",
-    "bancoSqlSemNome": "the database did not return the name of a result column",
+    "bancoSqlSemNome": "the database did not return the name of a result column: in SQL Server every expression in the SELECT needs an alias. Rewrite the statement with AS, as in `SELECT COUNT(*) AS total FROM sales`.",
     "bancoUsuarioFaltando": "the connection needs a user",
     "bancoNomeBancoFaltando": "the connection needs the database name",
     "filtroInvalido": "the filter must be an object of column → value or column → comparison",
@@ -1291,7 +1398,6 @@
     "hostReduzido": "will be saved as {host}",
     "dicaTlsLigado": "the channel must be encrypted and the certificate verified",
     "dicaTlsDesligado": "encrypts when the server can; plain text when it cannot",
-    "tlsIndisponivel": "this engine does not speak TLS in this app yet: with the flag on, the connection is refused",
     "chipTls": "TLS",
     "chipSemTls": "no TLS",
     "campoPrazo": "Timeout (s)",

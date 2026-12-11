@@ -10,7 +10,7 @@
 //! descreve, quanto menos consulta.
 
 use super::config::{Conexao, Config, Operacao, Tipo};
-use super::motor::{self, Cronometro, ResultadoSql};
+use super::motor::{self, Cronometro, Parada, ResultadoSql};
 use crate::idiomas::tr;
 use crate::local::vista::{ColunaCartao, ConexaoCartao, FonteCartao};
 use crate::local::{self, Ferramenta, Vista, campo, ferramenta, objeto};
@@ -147,22 +147,41 @@ pub fn e_ferramenta(nome: &str) -> bool {
 /// Síncrono de propósito: quem chama roda numa tarefa bloqueante. O cadastro é
 /// lido do disco a cada chamada — a política que a tela salvou agora é a que a
 /// ferramenta vê na próxima chamada, sem cache a desligar.
+///
+/// Sem turno, sem parada: é o caminho de quem chama por conta própria (a
+/// bancada, o editor de conexão). Quem chama dentro de um turno usa
+/// [`executar_com_parada`].
 pub fn executar(nome: &str, argumentos: Value, caminho_config: &Path) -> Result<local::Saida> {
+    executar_com_parada(nome, argumentos, caminho_config, None)
+}
+
+/// A mesma porta com o «já pode parar» de quem chamou. O Parar de um turno já
+/// derrubava a espera da ferramenta; com a parada emprestada até o motor, ela
+/// derruba também o passo que estava rodando — no arquivo pelo `progress_handler`
+/// que carrega o prazo do cadastro, nos quatro motores assíncronos pelo `select!`
+/// da própria viagem, e no Oracle antes de cada chamada e entre cada linha lida.
+pub fn executar_com_parada(
+    nome: &str,
+    argumentos: Value,
+    caminho_config: &Path,
+    parada: Option<Parada>,
+) -> Result<local::Saida> {
     let args = match argumentos {
         Value::Object(mapa) => mapa,
         _ => bail!(tr("erros.argumentosInvalidos", &[])),
     };
     let config = Config::load(caminho_config)?;
+    let parada = parada.as_ref();
     match nome {
         "bancos_listar" => listar(&config),
         "bancos_tabelas" => tabelas(&config, &args),
-        "bancos_colunas" => colunas(&config, &args),
-        "bancos_consultar" => consultar(&config, &args),
-        "bancos_contar" => contar(&config, &args),
-        "bancos_inserir" => inserir(&config, &args),
-        "bancos_atualizar" => atualizar(&config, &args),
-        "bancos_apagar" => apagar(&config, &args),
-        "bancos_sql" => sql(&config, &args),
+        "bancos_colunas" => colunas(&config, &args, parada),
+        "bancos_consultar" => consultar(&config, &args, parada),
+        "bancos_contar" => contar(&config, &args, parada),
+        "bancos_inserir" => inserir(&config, &args, parada),
+        "bancos_atualizar" => atualizar(&config, &args, parada),
+        "bancos_apagar" => apagar(&config, &args, parada),
+        "bancos_sql" => sql(&config, &args, parada),
         outra => {
             let lista = local::catalogo()
                 .into_iter()
@@ -296,13 +315,13 @@ fn tabelas(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
     Ok(local::Saida::nova(texto, Vista::BancoFontes { conexao: conexao.nome, itens }))
 }
 
-fn colunas(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn colunas(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     // Descrever o esquema é leitura: sem o `ler` do dono, a tabela não exposta
     // para consulta também não tem as colunas divulgadas — estar no cadastro
     // não basta, a política por operação é que manda.
     let fonte = fonte_pedida(&conexao, args, Operacao::Ler)?;
-    let mut motor = motor::abrir_para(&conexao, Operacao::Ler)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Ler, parada.cloned())?;
     let lista = motor.colunas(&fonte)?;
     let cartoes: Vec<ColunaCartao> = lista
         .iter()
@@ -412,14 +431,14 @@ fn vista_da_consulta(conexao: &str, fonte: &str, consulta: motor::Consulta) -> V
     }
 }
 
-fn consultar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn consultar(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     let fonte = fonte_pedida(&conexao, args, Operacao::Ler)?;
     let filtro = motor::filtro_de(args.get("filtro"))?;
     let pedidas = colunas_pedidas(args)?;
     let ordem = ordem_pedida(args)?;
     let limite = teto_da_consulta(&conexao, args);
-    let mut motor = motor::abrir_para(&conexao, Operacao::Ler)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Ler, parada.cloned())?;
     let consulta = motor.consultar(
         &fonte,
         &pedidas,
@@ -435,11 +454,11 @@ fn consultar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida>
     ))
 }
 
-fn contar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn contar(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     let fonte = fonte_pedida(&conexao, args, Operacao::Ler)?;
     let filtro = motor::filtro_de(args.get("filtro"))?;
-    let mut motor = motor::abrir_para(&conexao, Operacao::Ler)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Ler, parada.cloned())?;
     let cronometro = Cronometro::agora();
     let total = motor.contar(&fonte, &filtro)?;
     let texto = tr(
@@ -466,11 +485,11 @@ fn valores_pedidos(args: &Map<String, Value>) -> Result<Map<String, Value>> {
     }
 }
 
-fn inserir(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn inserir(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     let fonte = fonte_pedida(&conexao, args, Operacao::Inserir)?;
     let valores = valores_pedidos(args)?;
-    let mut motor = motor::abrir_para(&conexao, Operacao::Inserir)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Inserir, parada.cloned())?;
     let cronometro = Cronometro::agora();
     let linhas = motor.inserir(&fonte, &valores)?;
     let texto = tr(
@@ -489,12 +508,12 @@ fn inserir(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
     ))
 }
 
-fn atualizar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn atualizar(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     let fonte = fonte_pedida(&conexao, args, Operacao::Atualizar)?;
     let valores = valores_pedidos(args)?;
     let filtro = motor::filtro_de(args.get("filtro"))?;
-    let mut motor = motor::abrir_para(&conexao, Operacao::Atualizar)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Atualizar, parada.cloned())?;
     let cronometro = Cronometro::agora();
     let linhas = motor.atualizar(&fonte, &valores, &filtro)?;
     let texto = tr(
@@ -513,11 +532,11 @@ fn atualizar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida>
     ))
 }
 
-fn apagar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn apagar(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     let fonte = fonte_pedida(&conexao, args, Operacao::Apagar)?;
     let filtro = motor::filtro_de(args.get("filtro"))?;
-    let mut motor = motor::abrir_para(&conexao, Operacao::Apagar)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Apagar, parada.cloned())?;
     let cronometro = Cronometro::agora();
     let linhas = motor.apagar(&fonte, &filtro)?;
     let texto = tr(
@@ -538,7 +557,7 @@ fn apagar(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
 
 /// SQL escrito à mão é uma concessão do cadastro, não do gate: ligar
 /// `sql_livre` na conexão é o dono autorizando qualquer declaração nela.
-fn sql(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
+fn sql(config: &Config, args: &Map<String, Value>, parada: Option<&Parada>) -> Result<local::Saida> {
     let conexao = conexao_pedida(config, args)?;
     if !conexao.sql_livre {
         bail!(tr("erros.bancoSqlBloqueado", &[("conexao", &conexao.nome)]));
@@ -548,7 +567,7 @@ fn sql(config: &Config, args: &Map<String, Value>) -> Result<local::Saida> {
     // A declaração livre pode escrever — o dono ligou `sql_livre` exatamente para
     // isso — então a alça é a cheia. O que a leitura tem de teto aqui é o mesmo
     // das ferramentas: o cursor para no limite+1, nunca na tabela inteira.
-    let mut motor = motor::abrir_para(&conexao, Operacao::Atualizar)?;
+    let mut motor = motor::abrir_para(&conexao, Operacao::Atualizar, parada.cloned())?;
     let cronometro = Cronometro::agora();
     match motor.sql(&declaracao, limite)? {
         ResultadoSql::Consulta(consulta) => Ok(local::Saida::nova(
@@ -1382,6 +1401,42 @@ mod tests {
         }
         let depois = std::fs::read(&b.raiz.join("estoque.db")).expect("relê o arquivo");
         assert_eq!(antes, depois, "defeito 7: a ferramenta de leitura mexeu no arquivo");
+        std::fs::remove_dir_all(&b.raiz).ok();
+    }
+
+    /// A parada chega à ferramenta por cima do `executar` de sempre: o mesmo
+    /// `bancos_sql` que rodaria até o fim devolve a frase de quem parou quando o
+    /// sinal de quem chama sobe no meio da varredura. É o caminho que o turno usa
+    /// (`mcp::execucao::ferramenta_cancelavel`), e o motivo de `executar` continuar
+    /// de três argumentos para quem não tem turno — a bancada e o editor.
+    #[test]
+    fn a_ferramenta_devolve_o_pedido_cancelado_quem_chama_para() {
+        let b = bancada();
+        let mut config = Config::load(&b.config_path).expect("carrega o cadastro");
+        config.conexoes[0].sql_livre = true;
+        config.save(&b.config_path).expect("liga o sql livre");
+
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contando = std::sync::Arc::clone(&ticks);
+        let parada: Parada =
+            std::sync::Arc::new(move || contando.fetch_add(1, Ordering::Relaxed) >= 3);
+        let erro = executar_com_parada(
+            "bancos_sql",
+            json!({
+                "conexao": "Estoque",
+                "sql": "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s \
+                        WHERE i < 100000000) SELECT count(*) FROM s"
+            }),
+            &b.config_path,
+            Some(parada),
+        )
+        .expect_err("a parada de quem chama corta a declaração");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            ticks.load(Ordering::Relaxed) >= 4,
+            "a ferramenta chamou o motor sem ouvir a parada ({} ticks)",
+            ticks.load(Ordering::Relaxed)
+        );
         std::fs::remove_dir_all(&b.raiz).ok();
     }
 }

@@ -7,18 +7,19 @@ de crédito. O maintainer fechou em cima o resto — os dois HIGH de memoria.rs
 caso dos quatro últimos, o vermelho confirmado contra o código de produção antes
 de verdir. O que segue é lido do git diff desta árvore.
 
-Os `arquivo:linha` abaixo foram re-derivados na passagem de 2026-11-20, depois das
-frentes M8 (download.rs), CONC2 e CONTRATO (os `lock()` viraram `trava_estado`,
-`state.rs:30`), que mexeram os três arquivos. Cada âncora é a linha do símbolo no
-arquivo de hoje, conferida por `grep -n`.
+Os `arquivo:linha` abaixo foram re-derivados na passagem de 2026-12-01, depois da
+terceira metade de M1 (o codificador emprestado por peça, abaixo) e das frentes
+que mexeram os três arquivos desde 2026-11-20 — M8 (download.rs), CONC2, CONTRATO
+(os `lock()` viraram `trava_estado`, `state.rs:31`) e REDE. Cada âncora é a linha
+do símbolo no arquivo de hoje, conferida por `grep -n`.
 
 ## Linha de base medida neste lote
 
 - cargo test --lib em src-tauri: 499 passaram, 0 falharam, 7 ignored (gate
   central do maintainer no ponto em que M4, M1 e M2 estavam na árvore, depois da
-  correção de compilação).
+  correção de compilação). Número da árvore de 2026-11-20, não de hoje.
 - npm run build: OK.
-- O número final, depois de M6, M7, M5 e M3, está na Finalização embaixo.
+- O número re-medido na árvore de hoje está na Finalização embaixo.
 
 ## FEITO — M4 [MED] conversa truncada deixa de ser fingida como vista
 
@@ -26,11 +27,11 @@ O defeito: uma conversa cortada pelo teto LIMITE_TRECHOS no meio do laço era
 salva no índice com a prova COMPLETA. conversa_vista então a marcava como lida
 para sempre, e os trechos que faltaram nunca voltavam a ser indexados.
 
-- memoria.rs:770 substituir_conversa ganhou o quarto parâmetro truncada: bool (:775); a
-  FichaConversa guarda truncada (memoria.rs:411, com #[serde(default)] em :410) para o
-  índice antigo no disco continuar lendo, e a escrita da ficha está em :793.
-- O scan de custódia (memoria.rs:2018, com `total_lidas` em :2003) passa truncada = prontas.len()
-  < total_lidas: só o que coube inteiro é marcado visto.
+- memoria.rs:1275 substituir_conversa ganhou o quarto parâmetro truncada: bool (:1280); a
+  FichaConversa guarda truncada (memoria.rs:549, com #[serde(default)] em :548) para o
+  índice antigo no disco continuar lendo, e a escrita da ficha está em :1300.
+- O scan de custódia (memoria.rs:3195, com `total_lidas` em :3228) passa truncada = prontas.len()
+  < total_lidas (:3242): só o que coube inteiro é marcado visto.
 - O caminho de leitura agora exige !truncada junto da prova, então a conversa
   truncada volta a ser trabalho no próximo turno.
 
@@ -43,40 +44,91 @@ conversas completas) para destravar a compilação do gate central.
 O defeito: no carregar, a checagem blob.len() == trechos.len() * dimensao * 4 era
 multiplicação sem checagem. Em release um dimensao danificado no cabeçalho fazia
 o produto embrulhar até casar com um blob curto, o índice carregava torto, e a
-fatia vetores[inicio..inicio+dimensao] (memoria.rs:717, 855) entrava em pânico
+fatia vetores[inicio..inicio+dimensao] (memoria.rs:1173, 1356) entrava em pânico
 OOB mais tarde, por exemplo via revogar.
 
-- memoria.rs:1073 a conta virou uma cadeia checked_mul; overflow ou tamanho que
+- memoria.rs:2013 a conta virou uma cadeia checked_mul; overflow ou tamanho que
   não bate devolve None — o mesmo caminho honesto de um índice que não bate
   consigo mesmo (indexar de novo).
 - Vermelho-primeiro: uma_dimensao_que_estoura_a_conta_nao_carrega
-  (memoria.rs:2527) — grava um índice de três peças, mente uma dimensão gigante
+  (memoria.rs:4054) — grava um índice de três peças, mente uma dimensão gigante
   (1 << 62) com blob vazio (a colisão que embrulhava para zero) e exige None.
 
 ## FEITO — M1 [HIGH] estado() não congela a UI durante a varredura
 
-O defeito: varrer_e_embutir (memoria.rs, o guard de carregado é tomado em
-memoria.rs:2191 e seguro do primeiro ao último arquivo) e estado() pediam o mesmo
-lock carregado. Como a tela chama estado() no seu loop, cada leitura de estado
-esperava a varredura inteira — a mesma classe da UI congelada do task #40, agora
-pelo lado da memória.
+O defeito, na árvore de 2026-11-20: `varrer_e_embutir` tomava o guard de
+`carregado` e o segurava do primeiro ao último arquivo, e `estado()` pedia o mesmo
+lock. Como a tela chama `estado()` no seu loop, cada leitura de estado esperava a
+varredura inteira — a mesma classe da UI congelada do task #40, agora pelo lado da
+memória. A primeira metade da correção foi o espelho; a outra metade — o guard por
+varredura inteira — ficou aberta até 2026-12-01 e está na seção abaixo.
 
-- memoria.rs:1543 InfoMotor é um espelho pequeno e estável dos fatos do motor
+- memoria.rs:2534 InfoMotor é um espelho pequeno e estável dos fatos do motor
   carregado (dispositivo, na_placa, agrupamento, dimensao, lote), guardado em
-  info_motor: RwLock (memoria.rs:1569, init em 1609).
-- memoria.rs:1757 o espelho é escrito dentro de carregado() — o único lugar onde
-  um codificador entra no motor — sob o mesmo guard. Ordem de lock carregado antes
-  de info_motor; como estado() só lê info_motor, não há ciclo.
-- memoria.rs:1634 (dentro de `ajustar`, :1627) e :1699 (dentro de `soltar`, :1689) —
+  info_motor: RwLock (memoria.rs:2623, init em 2673).
+- memoria.rs:2841 o espelho é escrito dentro de carregado() (memoria.rs:2824) — o
+  único lugar onde um codificador entra no motor — sob o mesmo guard. Ordem de lock
+  carregado antes de info_motor; como estado() só lê info_motor, não há ciclo.
+- memoria.rs:2699 (dentro de `ajustar`, :2692) e :2772 (dentro de `soltar`, :2762) —
   os dois pontos de descarga (troca de codificador e
   soltar) limpam o espelho junto, para ele nunca mentir.
-- memoria.rs:2085 estado() lê o espelho (trava_leitura em :2091) e nunca encosta em carregado.
+- memoria.rs:3573 estado() lê o espelho (trava_leitura em :3580) e nunca encosta em carregado.
 
 Vermelho-primeiro medido: o_estado_nao_espera_o_motor_da_varredura
-(memoria.rs:2558) segura o lock do motor como a varredura faz e exige que estado()
-devolva em até 500 ms. Confirmado vermelho com o lock do motor de volta em
+(memoria.rs:4085) segura o lock do motor como um vetor em curso faz e exige que
+estado() devolva em até 500 ms. Confirmado vermelho com o lock do motor de volta em
 estado() (panico programado por recv_timeout) e verde com o espelho. O gate
 central rodou 499/0 depois de retirar a injeção de prova.
+
+## FEITO — M1 (terceira passagem, 2026-12-01) o codificador é emprestado por peça
+
+O defeito que sobrou: o espelho tirou a tela do caminho do lock, mas a varredura
+continuou segurando `carregado` do primeiro ao último arquivo — e quem precisava do
+motor para *responder* era recusado, não esperado. `buscar_com_notas` devolvia
+`erros.memoriaIndexando` enquanto houvesse varredura, então uma conversa aberta
+durante um índice não lembrava de nada: o "quando atinge, interfere em outros chats"
+era este gate, e ele era pior num hardware sem placa, onde embutir é mais lento.
+
+- memoria.rs:2521 `Motor` é o que se descobre do codificador antes de contar vetor
+  (ids, dimensao, agrupamento). O `ids` é o pino: `carregado()` pode trocar de
+  codificador entre duas aquisições, e um índice com vetores de dois modelos não é
+  um índice — é ruído comparado.
+- memoria.rs:2857 `motor()` lê e devolve o lock; memoria.rs:2875 `com_motor()`
+  empresta o codificador por uma unidade de vetor e recusa (`erros.memoriaTrocouModelo`,
+  `locales/pt-BR.json:1188`) quando o pino não bate; memoria.rs:2891 `pecas_do()`
+  fatia sob o mesmo empréstimo e memoria.rs:2897 `embeber()` conta um vetor.
+- Os quatro laços que seguravam o guard passaram a tomar o motor peça por peça:
+  `varrer_e_embutir` (memoria.rs:3697, :3782, :3796) com o histórico e a base no fim
+  (:3835, :3841), `fundir_conversas` (memoria.rs:3152 → `escrever_conversas`
+  :3195, :3218, :3234) e `sincronizar_base` (memoria.rs:3456 → `escrever_notas`
+  :3501, :3523, :3531). Os dois helpers perderam o parâmetro `carregado: &mut
+  Carregado`, e com ele a razão de existirem separados: quem segurava o lock e
+  chamava `carregado()` de novo morria ali, porque o mutex não é reentrante.
+- memoria.rs:3274 a busca não pergunta mais por `esta_indexando()`. O que ela
+  responde é o snapshot publicado, que a varredura renova a cada `SALVAR_A_CADA`
+  arquivos (:3813) — o que ela ainda não leu está fora, e é para isso que o varrer serve.
+- As recusas que não eram lock ficaram: `apagar` (memoria.rs:2738) e `soltar`
+  (:2767) não apagavam/descarregavam no meio de uma leitura de pesos, `revogar`
+  (:3025) devolve 0 porque a própria varredura reterá o que saiu da lista, e
+  `fundir_conversas` (:3124) e `sincronizar_base` (:3431) cedem o índice à
+  varredura, que o regrava no fim.
+- memoria.rs:3792 o *Parar* agora é obedecido no meio de um arquivo: o laço de peças
+  verifica `cancelado` antes de cada vetor e sai por `'varredura` (:3758) sem chamar
+  `adicionar`, então o arquivo volta inteiro na próxima varredura — a assinatura dele
+  não foi gravada.
+- memoria.rs:2633 a ordem declarada continua `escritores → carregado → indice`, com
+  uma diferença: o carregado agora é tomado por peça, não por trabalho inteiro.
+
+Vermelho-primeiro: `a_busca_responde_enquanto_a_varredura_corre` (memoria.rs:4125)
+declara a varredura em curso e exige que `buscar` atravesse o estado de `ocupado` e
+responda pelo que falta de verdade — nenhum codificador instalado. Vermelho medido
+com o gate de volta em memoria.rs:3274: o erro devolvido era "a memória está
+indexando as pastas agora". Verde sem ele.
+
+O que continua sem medição é o prazo do empréstimo — "a busca espera no máximo o
+vetor de uma peça" é aritmética do código (o guard morre dentro de `embeber`), não
+número rodado: medir exige um codificador GGUF na máquina e a janela aberta, e o
+número real depende do lote e da placa. Fica com o #6.
 
 ## Segunda passagem do maintainer — o que o limite de crédito deixou
 
@@ -119,7 +171,7 @@ turno.
   determinístico.
 
 Vermelho-primeiro: `renomear_e_gravar_concorrentes_nao_se_atropelam`
-(conversas.rs:935) — 150 rodadas, cada uma semeando a conversa e soltando um
+(conversas.rs:944) — 150 rodadas, cada uma semeando a conversa e soltando um
 `renomear` e um `gravar` no mesmo id por `Barrier`, exigindo os dois efeitos no
 arquivo final. Verde: 0 perdidas. Vermelho medido com o lock de volta só no
 sumário: as 150 rodadas perderam efeito, e o sintoma foi pior que o previsto —
@@ -134,17 +186,18 @@ escritores concorrentes liam a mesma cópia e o último publicar ressuscitava no
 disco e na memória o trecho que o primeiro acabou de apagar — inclusive o de uma
 pasta revogada.
 
-- memoria.rs:1579 `escritores: Mutex<()>` no `Custodio`.
-- memoria.rs:1826 `escrever_indice` é o único caminho de escrita fora da
-  varredura: trava (:1830) → lê → muda → grava → publica.
-- memoria.rs:1846 `revogar` passou a usar o helper; memoria.rs:1907
-  `fundir_conversas` segura a mesma trava do ler-cópia ao publicar (:1917).
+- memoria.rs:2636 `escritores: Mutex<()>` no `Custodio`.
+- memoria.rs:2997 `escrever_indice` é o único caminho de escrita fora da
+  varredura: trava (:3001) → lê → muda → grava → publica.
+- memoria.rs:3029 `revogar` passou a usar o helper; memoria.rs:3123
+  `fundir_conversas` segura a mesma trava do ler-cópia ao publicar (:3133).
 - Ordem declarada: `escritores → carregado → indice`. A varredura não pega
-  `escritores` — ela já é exclusiva por `ocupado` e segura `carregado` o tempo
-  todo; pegá-la sob esse guard fecharia um ciclo contra quem escreve. É por isso
-  que a correção certa é a trava nova, não alargar a existente.
+  `escritores` — ela já é exclusiva por `ocupado`, e os escritores se recusam
+  enquanto ela corre (`revogar` :3025 e `fundir_conversas` :3124 devolvem 0 antes
+  de tomar a trava), então os dois conjuntos nunca se encontram na mesma trava. É
+  por isso que a correção certa é a trava nova, não alargar a existente.
 
-Vermelho-primeiro: `dois_escritores_do_indice_nao_se_atropelam` (memoria.rs:2672)
+Vermelho-primeiro: `dois_escritores_do_indice_nao_se_atropelam` (memoria.rs:4245)
 semeia três arquivos, e por 150 rodadas solta dois `escrever_indice` concorrentes
 apagando arquivos diferentes, exigindo que sobre só o terceiro. Verde: 0
 perdidas. Vermelho medido com a trava retirada (sozinha, sem ela): 150 de 150
@@ -167,16 +220,16 @@ durante a pendura.
 - download.rs:253 `vigiar_cancelamento` e download.rs:539: a espera por chunk
   virou `tokio::select!` contra o cancelamento, que devolve `Cancelled` no meio
   da espera por bytes (:541, com o `stream.next()` ao lado em :540).
-- download.rs:945 `Pedida::Silenciar { bytes }` no servidor de teste: anuncia o
+- download.rs:1035 `Pedida::Silenciar { bytes }` no servidor de teste: anuncia o
   corpo inteiro, entrega `bytes` e então silencia com a conexão aberta, sem
   fechar. É o corpo que para depois que o `connect_timeout` já passou.
 
 Vermelho-primeiro medido (os dois verdes acima, cada um com o guard retirado):
-- `parar_responde_durante_um_corpo_que_silenciou` (download.rs:1280): sem o
+- `parar_responde_durante_um_corpo_que_silenciou` (download.rs:1370): sem o
   `select!`, o download ficou pendurado e o veredito de 5 s do próprio teste
   disparou — "o *Parar* não respondeu durante o silêncio".
 - `um_corpo_que_silencia_vira_falha_retentavel_pelo_read_timeout`
-  (download.rs:1314): sem o `.read_timeout` da produção, o download ficou
+  (download.rs:1404): sem o `.read_timeout` da produção, o download ficou
   pendurado e o veredito de 10 s disparou. Com ele, cada silêncio vira uma
   pedida e a retentativa para no número de tentativas, sem publicar nada.
 
@@ -185,6 +238,15 @@ Os dois vermelhos foram rodados contra o código de produção (a linha do
 
 ## Finalização desta frente
 
-M1, M2, M4, M5, M6, M7 e M3 estão na árvore. Gate central medido após o lote:
-`cargo test --lib` com 509 passaram, 0 falharam, 7 ignored; `npm run build` OK.
+M1, M2, M4, M5, M6, M7 e M3 estão na árvore, com M1 fechado em duas passagens: a
+do espelho (2026-11-20) e a do codificador emprestado por peça (2026-12-01), que
+é a que devolve a busca para uma conversa aberta durante a varredura.
+
+Gate central re-medido na árvore de hoje, depois da terceira passagem de M1:
+`cd src-tauri && cargo test --lib` → **859 passaram, 0 falharam, 12 ignored,
+finished in 6,92 s**; `cargo check --all-targets` → **zero avisos**;
+`npm run build` → **`✓ built in 573 ms`**, chunk de entrada 77.747 B abaixo do
+teto de 160.000 B, sem aviso de bloco grande. A linha de 509 acima era a árvore
+de 2026-11-20; os outros itens do lote (download, busca web, base curada, casa
+`.aether`) entraram entre as duas datas e explicam a diferença.
 memoria.rs, conversas.rs e download.rs continuam sob um único dono.

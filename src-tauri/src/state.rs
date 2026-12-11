@@ -146,6 +146,42 @@ const TETO_DE_FICHAS: usize = 128;
 
 static FICHA_CARIMBO: AtomicU64 = AtomicU64::new(0);
 
+/// A política de saída do cache de fichas, separada da leitura do arquivo.
+///
+/// Não é um segundo teto: quem decide o tamanho do cache continua sendo
+/// `TETO_DE_FICHAS`, lá em cima, e `ficha_do_caminho` é o único chamado de
+/// produção desta função — com o teto de produção, sempre. Existe à parte para a
+/// escolha da vítima poder ser medida sozinha, com teto quatro, sem que ninguém
+/// precise escrever 130 pesos em disco para saber se quem sai é a mais velha em
+/// uso. O teste com o teto de 128 e os arquivos de verdade também existe
+/// (`o_cache_de_fichas_para_no_teto_de_producao`), e é ele que prova que a poda
+/// está no caminho de leitura — as duas coisas são perguntas diferentes.
+///
+/// A vítima é sempre a de menor `carimbo`. Um acerto no cache repõe o carimbo no
+/// topo da fila (`ficha_do_caminho`, no ramo da assinatura batida), então o que
+/// o roteador continua consultando não sai, e o que sai é o que parou de ser
+/// consultado — o preço de errar é reler um cabeçalho, não faltar RAM.
+///
+/// O `while`, e não um `if`, é o que faz disto uma política em vez de um palpite:
+/// devolve o cache ao teto seja qual for o tamanho com que chegou, e hoje dá uma
+/// volta só porque quem insere corta com a mesma trava na mão — o que é justo a
+/// razão de o loop não depender disso para valer. Empate de carimbo não existe:
+/// `FICHA_CARIMBO` é monótono e cada entrada pega o seu na inserção, e isso
+/// importa porque um empate seria decidido pela ordem de iteração do `HashMap`,
+/// que é aleatória de propósito.
+fn poda(cache: &mut HashMap<PathBuf, FichaGuardada>, teto: usize) {
+    while cache.len() > teto {
+        let mais_velha =
+            cache.iter().min_by_key(|(_, f)| f.carimbo).map(|(k, _)| k.clone());
+        match mais_velha {
+            Some(chave) => {
+                cache.remove(&chave);
+            }
+            None => break,
+        }
+    }
+}
+
 /// Estado da IA local. A geração é bloqueante e pesada, então o motor fica atrás
 /// de um Mutex: um turno por vez, e quem chama roda em spawn_blocking.
 pub struct AiRuntime {
@@ -274,6 +310,51 @@ impl Drop for ReservaDona {
     }
 }
 
+/// Por que [`AiRuntime::begin_download`] recusou. As duas recusas têm remédios
+/// diferentes, então a tela não pode tratar as duas como a mesma frase.
+#[derive(Debug)]
+pub enum Recusa {
+    /// Este modelo já tem uma tarefa registrada.
+    EmCurso,
+    /// Outra quant da mesma pasta segura o `dir` — nomeá-la é o único modo de o
+    /// dono entender por que o botão dele foi recusado.
+    Pasta { por: String },
+}
+
+/// A posse de uma remessa: o id registrado em `downloads` e o cancelador dele.
+/// O `Drop` devolve o slot inclusive por panic, porque um registro que sobra
+/// preso recusa para sempre aquele modelo **e todas as suas quants** — a guarda é
+/// por pasta, não por tarefa, e só uma reinicialização do app esvazia o mapa.
+#[must_use = "mova a remessa para a tarefa de download e mantenha-a viva até o fim"]
+pub struct Remessa {
+    ai: Arc<AiRuntime>,
+    id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Remessa {
+    /// O flag que `cancel_download` acende e que a tarefa lê entre chunks.
+    pub fn cancel(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    /// Devolve a pasta no ponto em que ela para de ser escrita, antes do evento
+    /// terminal: a `refresh` que a UI faz ao receber o evento veria o slot ainda
+    /// ocupado e recusaria a próxima tentativa do dono.
+    pub fn concluir(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Remessa {
+    fn drop(&mut self) {
+        // Remover por id não pode confundir duas remessas: `begin_download`
+        // recusa o segundo registro do mesmo id enquanto este existe, e só a
+        // guarda da tarefa em curso remove o próprio registro.
+        trava_estado(&self.ai.downloads).remove(&self.id);
+    }
+}
+
 impl AiRuntime {
     pub fn new(
         models_root: PathBuf,
@@ -306,21 +387,30 @@ impl AiRuntime {
         }
     }
 
-    /// Registra um download. Devolve None se este modelo já está baixando — ou
-    /// se outra quant da mesma pasta está: as quants dividem o `dir` e, com ele,
-    /// o `tokenizer.json.part`, e duas tarefas escreveriam no mesmo arquivo.
-    pub fn begin_download(&self, id: &str, dir: &str) -> Option<Arc<AtomicBool>> {
+    /// Registra um download e devolve a posse da pasta. Recusa se este modelo já
+    /// está baixando — ou se outra quant da mesma pasta está: as quants dividem o
+    /// `dir` e, com ele, o `tokenizer.json.part`, e duas tarefas escreveriam no
+    /// mesmo arquivo. A recusa vem por motivo porque os dois têm remédio próprio:
+    /// `EmCurso` é esperar a própria remessa, `Pasta` é cancelar a vizinha. Dizer
+    /// "este modelo já está sendo baixado" no segundo caso mandaria o dono esperar
+    /// por um download que nunca foi pedido.
+    pub fn begin_download(self: &Arc<Self>, id: &str, dir: &str) -> Result<Remessa, Recusa> {
         let mut jobs = trava_estado(&self.downloads);
-        if jobs.contains_key(id) || jobs.values().any(|(_, pasta)| pasta == dir) {
-            return None;
+        if jobs.contains_key(id) {
+            return Err(Recusa::EmCurso);
+        }
+        if let Some((vizinha, _)) = jobs.iter().find(|(_, (_, pasta))| pasta == dir) {
+            return Err(Recusa::Pasta {
+                por: vizinha.clone(),
+            });
         }
         let cancel = Arc::new(AtomicBool::new(false));
         jobs.insert(id.to_string(), (Arc::clone(&cancel), dir.to_string()));
-        Some(cancel)
-    }
-
-    pub fn end_download(&self, id: &str) {
-        trava_estado(&self.downloads).remove(id);
+        Ok(Remessa {
+            ai: Arc::clone(self),
+            id: id.to_string(),
+            cancel,
+        })
     }
 
     pub fn cancel_download(&self, id: &str) -> bool {
@@ -699,6 +789,9 @@ impl AiRuntime {
     /// nunca atravessa o `fichar`: abrir um GGUF leva centenas de milissegundos,
     /// e segurar o lock durante eles prenderia qualquer outra decisão de
     /// alojamento em curso, que é justamente o que corre em thread de turno.
+    ///
+    /// A poda que devolve o cache ao `TETO_DE_FICHAS` é a função à parte `poda`,
+    /// separada justamente para poder ser medida sem pedir 128 pesos ao disco.
     fn ficha_do_caminho(
         &self,
         caminho: &Path,
@@ -730,16 +823,7 @@ impl AiRuntime {
                     carimbo: FICHA_CARIMBO.fetch_add(1, Ordering::Relaxed),
                 },
             );
-            while cache.len() > TETO_DE_FICHAS {
-                let mais_velha =
-                    cache.iter().min_by_key(|(_, f)| f.carimbo).map(|(k, _)| k.clone());
-                match mais_velha {
-                    Some(chave) => {
-                        cache.remove(&chave);
-                    }
-                    None => break,
-                }
-            }
+            poda(&mut cache, TETO_DE_FICHAS);
         }
         Some(nova)
     }
@@ -752,12 +836,6 @@ impl AiRuntime {
     pub fn descartar_ficha(&self, spec: &ModelSpec) {
         let caminho = catalog::model_dir(&self.models_root, spec).join(spec.weights_file);
         trava_estado(&self.fichas).remove(&caminho);
-    }
-
-    /// Esquece todas as fichas: o caminho largo, para quando a raiz de modelos
-    /// inteira mudou.
-    pub fn descartar_fichas(&self) {
-        trava_estado(&self.fichas).clear();
     }
 
     /// Carrega o modelo pedido se ainda não é ele, e devolve o guard do turno.
@@ -953,29 +1031,75 @@ mod tests {
     #[test]
     fn duas_quants_da_mesma_pasta_nao_baixam_juntas() {
         let ai = runtime_de_teste("downloads-pasta");
-        assert!(ai
+        // A primeira remessa precisa continuar viva até o fim do teste: um
+        // `assert!(...is_ok())` descartaria a guarda no ponto-e-vírgula, devolvia
+        // a pasta na hora, e o verde abaixo passaria sem haver duas quants em
+        // curso disputando o mesmo arquivo.
+        let q8 = ai
             .begin_download("qwen3-embedding-0.6b-q8_0", "qwen3-embedding-0.6b")
-            .is_some());
-        assert!(ai
-            .begin_download("qwen3-embedding-0.6b-f16", "qwen3-embedding-0.6b")
-            .is_none());
-        assert!(ai
-            .begin_download("qwen3-embedding-0.6b-q8_0", "qwen3-embedding-0.6b")
-            .is_none());
+            .expect("a pasta livre aceita a primeira quant");
+        let recusa = match ai.begin_download("qwen3-embedding-0.6b-f16", "qwen3-embedding-0.6b") {
+            Err(recusa) => recusa,
+            Ok(irma) => panic!(
+                "a quant irmã entrou na pasta que {} está escrevendo",
+                irma.id
+            ),
+        };
+        // O motivo nomeia a vizinha. Dizer "este modelo já está sendo baixado"
+        // para a quant que nunca foi pedida manda o dono esperar por uma remessa
+        // que não existe — e o `Parar` daquele id devolve falso.
+        match recusa {
+            Recusa::Pasta { por } => assert_eq!(por, "qwen3-embedding-0.6b-q8_0"),
+            outra => panic!("recusa errada: {outra:?}"),
+        }
+        assert!(matches!(
+            ai.begin_download("qwen3-embedding-0.6b-q8_0", "qwen3-embedding-0.6b"),
+            Err(Recusa::EmCurso)
+        ));
         // Pasta diferente não é a mesma remessa: o guarda não pode virar fila
         // global de um download por vez.
-        assert!(ai.begin_download("granite-4.2-3b-Q4_K_M", "granite-4.2-3b").is_some());
+        let granite = ai
+            .begin_download("granite-4.2-3b-Q4_K_M", "granite-4.2-3b")
+            .expect("outra pasta não é a mesma remessa");
 
-        ai.end_download("qwen3-embedding-0.6b-q8_0");
+        q8.concluir();
         let f16 = ai
             .begin_download("qwen3-embedding-0.6b-f16", "qwen3-embedding-0.6b")
             .expect("a pasta livre tem de aceitar a outra quant");
         assert!(ai.cancel_download("qwen3-embedding-0.6b-f16"));
-        assert!(f16.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(f16.cancel().load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(
             ai.downloading(),
             vec!["granite-4.2-3b-Q4_K_M", "qwen3-embedding-0.6b-f16"]
         );
+        drop(granite);
+        assert_eq!(ai.downloading(), vec!["qwen3-embedding-0.6b-f16"]);
+    }
+
+    /// A tarefa de download pode morrer por panic no meio de uma remessa de vários
+    /// gigabytes, e o slot não pode sobreviver a ela: sem o `Drop` da guarda, a
+    /// pasta ficaria recusada até o app reiniciar — o modelo inteiro e todas as
+    /// suas quants, com a UI dizendo que algo está baixando que já morreu.
+    #[test]
+    fn a_tarefa_que_panicou_devolve_a_pasta() {
+        let ai = runtime_de_teste("downloads-panic");
+        let remessa = ai
+            .begin_download("qwen3-embedding-0.6b-q8_0", "qwen3-embedding-0.6b")
+            .expect("a pasta livre aceita a primeira quant");
+        let outro = Arc::clone(&ai);
+        let panico = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _remessa = remessa;
+            panic!("a tarefa morreu antes de publicar o arquivo");
+        }));
+        assert!(panico.is_err(), "o corpo tinha de morrer no meio da remessa");
+        assert_eq!(ai.downloading(), Vec::<String>::new());
+        // Livre de verdade: a irmã entra, e o cancelador é o dela, não um eco do
+        // que afundou.
+        let irma = ai
+            .begin_download("qwen3-embedding-0.6b-f16", "qwen3-embedding-0.6b")
+            .expect("a pasta devolvida pelo panic aceita a outra quant");
+        assert!(!irma.cancel().load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(outro.downloading(), vec!["qwen3-embedding-0.6b-f16"]);
     }
 
     /// Vermelho-primeiro: o `esquecer` antigo fazia `loaded.lock()` e devolvia
@@ -1309,5 +1433,409 @@ mod tests {
             .expect("a espera do id antigo ficou presa no turno novo");
         assert!(ai.is_busy(), "a espera antiga liberou o turno novo");
     }
+
+    // ─── O cache de fichas assinado ───────────────────────────────────────────
+
+    /// Pasta de teste isolada por nome e por processo, limpa no fim — o contrato
+    /// de `raiz_de_teste` do catálogo, que este módulo ainda não tinha porque os
+    /// testes daqui não escreviam disco. Cada teste tem o seu nome: os testes
+    /// correm em threads do mesmo processo, e duas fichas de teste no mesmo
+    /// caminho pisariam uma na outra.
+    fn raiz_de_teste(nome: &str) -> PathBuf {
+        let raiz =
+            std::env::temp_dir().join(format!("aether-fichas-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).expect("pasta de teste criada");
+        raiz
+    }
+
+    fn runtime_em(raiz: &Path) -> Arc<AiRuntime> {
+        Arc::new(AiRuntime::new(
+            raiz.to_path_buf(),
+            Vec::new(),
+            raiz.join("geracao.json"),
+            raiz.join("adaptadores.json"),
+        ))
+    }
+
+    /// Um GGUF v3 de verdade, byte a byte, com só a geometria que `fichar` exige:
+    /// arquitetura, `block_count`, `embedding_length` e `attention.head_count`.
+    /// Os tipos são os do parser de `cabecalho::ler` (4 = U32, 8 = texto), e
+    /// `marca` é um texto livre no cabeçalho: é ela que muda o **tamanho** do
+    /// arquivo sem mudar o resto, que é o único tipo de mudança que a assinatura
+    /// jura pegar — ver `a_assinatura_manda_na_ficha_guardada`.
+    fn escreve_gguf(caminho: &Path, arquitetura: &str, camadas: u32, marca: &str) {
+        const U32: u32 = 4;
+        const STR: u32 = 8;
+        fn texto(s: &str) -> Vec<u8> {
+            let mut v = (s.len() as u64).to_le_bytes().to_vec();
+            v.extend_from_slice(s.as_bytes());
+            v
+        }
+        fn par(chave: &str, tipo: u32, corpo: Vec<u8>) -> Vec<u8> {
+            let mut v = texto(chave);
+            v.extend_from_slice(&tipo.to_le_bytes());
+            v.extend_from_slice(&corpo);
+            v
+        }
+        fn numero(v: u32) -> Vec<u8> {
+            v.to_le_bytes().to_vec()
+        }
+        let p = |s: &str| format!("{arquitetura}.{s}");
+        let kvs = vec![
+            par("general.architecture", STR, texto(arquitetura)),
+            par("general.marca", STR, texto(marca)),
+            par(&p("block_count"), U32, numero(camadas)),
+            par(&p("embedding_length"), U32, numero(2560)),
+            par(&p("attention.head_count"), U32, numero(8)),
+        ];
+        let mut arquivo: Vec<u8> = b"GGUF".to_vec();
+        arquivo.extend_from_slice(&3u32.to_le_bytes());
+        // Nenhum tensor: o que a ficha precisa é do cabeçalho, e o peso inteiro
+        // não precisa estar no disco para o cache ser medido.
+        arquivo.extend_from_slice(&0u64.to_le_bytes());
+        arquivo.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+        for kv in kvs {
+            arquivo.extend_from_slice(&kv);
+        }
+        std::fs::write(caminho, arquivo).expect("peso de teste escrito");
+    }
+
+    /// Uma ficha sem disco, para a poda medida pura: só os campos que as
+    /// asserções olham.
+    fn ficha_de_teste(arquivo: &str, camadas: usize) -> crate::ai::alojamento::Ficha {
+        crate::ai::alojamento::Ficha {
+            arquivo: arquivo.to_string(),
+            arquitetura: "granite".to_string(),
+            camadas,
+            pesos_total: 0,
+            camada: vec![0; camadas],
+            fixo: 0,
+            kv_por_token: 0,
+            estado_recorrente: 0,
+            janela_maxima: 0,
+            template: None,
+            eos: Vec::new(),
+            paradas: Vec::new(),
+        }
+    }
+
+    fn assinatura_de_teste(bytes: u64) -> catalog::Assinatura {
+        catalog::Assinatura::Presente { bytes, modificado: None, criado: None }
+    }
+
+    /// A política de saída, medida com teto quatro: corta a de menor carimbo, uma
+    /// por vez, até voltar para dentro do teto, e a última a chegar é a última a
+    /// sair. Os carimbos são escritos à mão porque o que se mede é a ordem
+    /// relativa entre eles — o `FICHA_CARIMBO` global avança com os outros testes
+    /// do processo, e nenhum valor absoluto daqui é contrato.
+    #[test]
+    fn a_poda_corta_a_mais_velha_e_poupa_a_ultima_chegada() {
+        let mut cache: HashMap<PathBuf, FichaGuardada> = HashMap::new();
+        for i in 0..6u64 {
+            let nome = format!("peso-{i}.gguf");
+            cache.insert(
+                PathBuf::from(&nome),
+                FichaGuardada {
+                    assinatura: assinatura_de_teste(1024 + i),
+                    ficha: ficha_de_teste(&nome, 4),
+                    carimbo: 10 + i,
+                },
+            );
+        }
+
+        poda(&mut cache, 4);
+
+        assert_eq!(cache.len(), 4, "o teto é um teto, não uma média");
+        assert!(
+            !cache.contains_key(Path::new("peso-0.gguf"))
+                && !cache.contains_key(Path::new("peso-1.gguf")),
+            "as duas mais velhas em uso é que tinham de sair"
+        );
+        assert!(
+            cache.contains_key(Path::new("peso-5.gguf")),
+            "a recém-chegada é justamente a que a poda tem de poupar"
+        );
+
+        // Dentro do teto a poda é uma não-ação: não corta por cortar.
+        poda(&mut cache, 4);
+        assert_eq!(cache.len(), 4, "poda abaixo do teto mexeu no cache");
+
+        // Um cache que chega acima do teto volta inteiro para dentro dele — é o
+        // `while`, não um `if`: sete entradas fora para o teto dois saem as
+        // cinco mais velhas, na ordem.
+        let mut cheio: HashMap<PathBuf, FichaGuardada> = HashMap::new();
+        for i in 0..9u64 {
+            let nome = format!("cheio-{i}.gguf");
+            cheio.insert(
+                PathBuf::from(&nome),
+                FichaGuardada {
+                    assinatura: assinatura_de_teste(2048 + i),
+                    ficha: ficha_de_teste(&nome, 4),
+                    carimbo: i,
+                },
+            );
+        }
+        poda(&mut cheio, 2);
+        assert_eq!(cheio.len(), 2, "o while não devolveu o cache ao teto");
+        assert!(
+            cheio.contains_key(Path::new("cheio-7.gguf"))
+                && cheio.contains_key(Path::new("cheio-8.gguf")),
+            "sobraram as duas mais novas em uso"
+        );
+    }
+
+    /// O teto de produção pelo caminho de verdade, com o `TETO_DE_FICHAS` de
+    /// sempre: um peso mínimo por entrada, escrito em disco, lido um por um. São
+    /// 130 arquivos de ~120 bytes — o que o teste não faz é baixar o teto para si
+    /// mesmo, porque um teto de teste não é o teto que roda.
+    #[test]
+    fn o_cache_de_fichas_para_no_teto_de_producao() {
+        let raiz = raiz_de_teste("teto");
+        let ai = runtime_em(&raiz);
+        let pesos: Vec<PathBuf> = (0..TETO_DE_FICHAS + 2)
+            .map(|i| {
+                let caminho = raiz.join(format!("peso-{i:03}.gguf"));
+                escreve_gguf(&caminho, "granite", 4, &format!("peso-{i:03}"));
+                caminho
+            })
+            .collect();
+
+        for caminho in &pesos {
+            assert!(
+                ai.ficha_do_caminho(caminho).is_some(),
+                "o peso {} não fichou: o fixture não é um GGUF legível",
+                caminho.display()
+            );
+        }
+
+        let cache = trava_estado(&ai.fichas);
+        assert_eq!(
+            cache.len(),
+            TETO_DE_FICHAS,
+            "o cache passou do teto: a poda não está no caminho de leitura"
+        );
+        assert!(
+            !cache.contains_key(&pesos[0]) && !cache.contains_key(&pesos[1]),
+            "a vítima tinha de ser a mais velha em uso, e não a mais nova"
+        );
+        assert!(
+            cache.contains_key(&pesos[pesos.len() - 1]),
+            "a última ficha a chegar foi a primeira a sair"
+        );
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// A assinatura é quem manda na entrada, e não o caminho.
+    ///
+    /// A reescrita muda **também o tamanho** do arquivo — nunca só o conteúdo. É
+    /// a regra da casa, medida nesta máquina em
+    /// `catalog::a_assinatura_muda_quando_o_arquivo_muda_de_tamanho`: o NTFS lê a
+    /// hora de um relógio cacheado em tique de ~16 ms, então reescrever o mesmo
+    /// comprimento pode deixar a assinatura idêntica. Um verde vindo de
+    /// "reescrevi o mesmo tamanho e a assinatura mudou" seria falso.
+    #[test]
+    fn a_assinatura_manda_na_ficha_guardada() {
+        let raiz = raiz_de_teste("assinatura");
+        let ai = runtime_em(&raiz);
+        let caminho = raiz.join("peso.gguf");
+
+        escreve_gguf(&caminho, "granite", 4, "v1");
+        let assinada_antes = catalog::Assinatura::de_arquivo(&caminho);
+        let primeira = ai.ficha_do_caminho(&caminho).expect("o primeiro peso fichou");
+        assert_eq!(primeira.camadas, 4);
+        assert_eq!(
+            trava_estado(&ai.fichas).get(&caminho).expect("uma entrada guardada").assinatura,
+            assinada_antes,
+            "a entrada entrou assinada por outro retrato do arquivo"
+        );
+
+        // Outro arquivo no mesmo caminho: outras camadas e outro comprimento.
+        escreve_gguf(&caminho, "granite", 9, "v2-com-uma-marca-bem-maior");
+        let assinatura_nova = catalog::Assinatura::de_arquivo(&caminho);
+        assert_ne!(
+            assinatura_nova, assinada_antes,
+            "o fixture mudou de tamanho e a assinatura continuou igual: o teste não vale"
+        );
+        let segunda = ai.ficha_do_caminho(&caminho).expect("o peso reescrito fichou");
+        assert_eq!(
+            segunda.camadas, 9,
+            "veio a ficha velha, guardada sob uma assinatura que já não é a do arquivo"
+        );
+        let cache = trava_estado(&ai.fichas);
+        assert_eq!(cache.len(), 1, "a entrada antiga ficou ao lado da nova: o teto contaria RAM que não existe");
+        assert_eq!(cache[&caminho].assinatura, assinatura_nova);
+        drop(cache);
+
+        // O arquivo some: `Ausente` responde antes do cache e a devolução é
+        // `None`, não a ficha de um peso que não está mais lá. A entrada velha
+        // continua no mapa até o cinto (`descartar_ficha`) ou o teto a cortar —
+        // é o preço de a assinatura não poder ser conferida contra um arquivo que
+        // não existe, e o teto é o que limita o lixo que um caminho apagado deixa.
+        std::fs::remove_file(&caminho).expect("peso de teste apagado");
+        assert_eq!(catalog::Assinatura::de_arquivo(&caminho), catalog::Assinatura::Ausente);
+        assert!(
+            ai.ficha_do_caminho(&caminho).is_none(),
+            "peso apagado devolveu ficha: o roteador decidiria sobre um arquivo ausente"
+        );
+
+        // E o peso que volta por cima — o `.part` que renomeia, a cópia de fora —
+        // é relido, não ressuscitado da entrada que ficou parada no mapa.
+        escreve_gguf(&caminho, "gemma", 6, "v3");
+        let terceira = ai.ficha_do_caminho(&caminho).expect("o peso que voltou fichou");
+        assert_eq!(terceira.camadas, 6);
+        assert_eq!(terceira.arquitetura, "gemma", "voltou a ficha do arquivo antigo");
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// O carro-chefe: tocada depois, sobrevive. Medida pelo caminho de verdade —
+    /// quem repõe o carimbo é o acerto dentro de `ficha_do_caminho`, não o teste
+    /// escrevendo carimbo à mão; só o corte é que usa a função extraída, pelo
+    /// motivo explicado na doc de `poda`.
+    #[test]
+    fn a_ficha_tocada_depois_e_a_que_sobrevive_a_poda() {
+        let raiz = raiz_de_teste("lru");
+        let ai = runtime_em(&raiz);
+        let pesos: Vec<PathBuf> = ["a", "b", "c"]
+            .iter()
+            .map(|nome| {
+                let caminho = raiz.join(format!("peso-{nome}.gguf"));
+                escreve_gguf(&caminho, "granite", 4, nome);
+                caminho
+            })
+            .collect();
+        for caminho in &pesos {
+            ai.ficha_do_caminho(caminho).expect("os três pesos ficharam");
+        }
+        {
+            let cache = trava_estado(&ai.fichas);
+            assert!(
+                cache[&pesos[0]].carimbo < cache[&pesos[1]].carimbo
+                    && cache[&pesos[1]].carimbo < cache[&pesos[2]].carimbo,
+                "a ordem de chegada não virou ordem de carimbo"
+            );
+            let da_mais_velha = cache[&pesos[0]].carimbo;
+
+            // O toque: a mesma leitura, agora servida pelo cache.
+            drop(cache);
+            ai.ficha_do_caminho(&pesos[0]).expect("a ficha tocada voltou");
+            let mut cache = trava_estado(&ai.fichas);
+            assert!(
+                cache[&pesos[0]].carimbo > cache[&pesos[2]].carimbo,
+                "o acerto não repôs a idade da entrada: ela continuaria a mais velha"
+            );
+            assert!(cache[&pesos[0]].carimbo > da_mais_velha);
+
+            // Cortando para duas, quem sai é a B — a mais velha em uso — e nunca
+            // a A, que é a que o roteador acabou de consultar.
+            poda(&mut cache, 2);
+            assert_eq!(cache.len(), 2);
+            assert!(cache.contains_key(&pesos[0]), "a entrada tocada agora caiu na poda");
+            assert!(cache.contains_key(&pesos[2]));
+            assert!(!cache.contains_key(&pesos[1]), "a poda levou a mais nova em uso, não a mais velha");
+        }
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// O cinto no ponto de escrita, provado no único ponto em que ele pode
+    /// falhar: `descartar_ficha` recebe uma `ModelSpec` e recalcula o caminho, em
+    /// vez de receber o caminho que `ficha_do_caminho` usou como chave. Se as
+    /// duas contas divergirem, a chamada existe, roda, e não solta ficha nenhuma
+    /// — e nenhuma asserção de leitura descobre isso sozinha.
+    #[test]
+    fn o_cinto_do_ponto_de_escrita_esquece_a_ficha_do_peso_lido_pelo_roteador() {
+        let raiz = raiz_de_teste("cinto");
+        let ai = runtime_em(&raiz);
+        let conversa = catalog::find("granite-4.2-3b-Q4_K_M").expect("modelo do catálogo");
+        let codificador = catalog::find("qwen3-embedding-0.6b-q8_0").expect("codificador do catálogo");
+        for spec in [conversa, codificador] {
+            let caminho = catalog::model_dir(&raiz, spec).join(spec.weights_file);
+            std::fs::create_dir_all(caminho.parent().expect("pasta do peso")).expect("pasta criada");
+            escreve_gguf(&caminho, "granite", 4, "instalado");
+        }
+
+        // A leitura vai pelo caminho público — `candidatos` é o que o roteador
+        // chama, e é ele que escreve a chave que o cinto tem de alcançar.
+        let lidos = ai.candidatos(&[conversa, codificador]);
+        assert!(lidos.iter().all(|c| c.ficha.is_some()), "os dois pesos do catálogo não ficharam");
+        let cache = trava_estado(&ai.fichas);
+        assert_eq!(cache.len(), 2, "o cache não tem uma entrada por arquivo");
+        assert!(
+            cache.contains_key(&catalog::model_dir(&raiz, conversa).join(conversa.weights_file)),
+            "a ficha foi guardada sob outro caminho: descartar_ficha nunca a alcançaria"
+        );
+        drop(cache);
+
+        ai.descartar_ficha(conversa);
+        let cache = trava_estado(&ai.fichas);
+        assert_eq!(cache.len(), 1, "o cinto não soltou a ficha do peso escrito");
+        assert!(!cache.contains_key(&catalog::model_dir(&raiz, conversa).join(conversa.weights_file)));
+        drop(cache);
+
+        // Solta e relê: o peso continua em disco, então o esquecimento foi de
+        // memória, não de arquivo — a decisão seguinte do roteador volta a ter
+        // ficha.
+        assert!(ai.candidatos(&[conversa])[0].ficha.is_some());
+        assert_eq!(trava_estado(&ai.fichas).len(), 2);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// Que o acerto não reabre o arquivo, provado sem motor falso e sem contador
+    /// em `fichar`: entre as duas leituras o próprio arquivo é negado para
+    /// leitura. `share_mode(0)` nega a abertura e não nega o `stat`, que é o par
+    /// de condições que a função exige — assinatura ainda conferível, `fichar`
+    /// impossível. As duas asserções do meio são o cinto desta prova: se a
+    /// premissa não valer nesta máquina, o teste falha dizendo isso, em vez de
+    /// passar por um motivo errado.
+    ///
+    /// Windows porque é onde `share_mode` existe, e é onde o aplicativo roda a
+    /// decisão de alojamento; `fichar` abre com `std::fs::File::open`
+    /// (`cabecalho::ler`), que é exatamente o que a negação fecha.
+    #[cfg(windows)]
+    #[test]
+    fn o_acerto_na_cache_nao_reabre_o_peso() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let raiz = raiz_de_teste("acerto");
+        let ai = runtime_em(&raiz);
+        let caminho = raiz.join("peso.gguf");
+        escreve_gguf(&caminho, "granite", 4, "unica");
+
+        let primeira = ai.ficha_do_caminho(&caminho).expect("a primeira leitura fichou");
+        let assinatura = catalog::Assinatura::de_arquivo(&caminho);
+        let carimbo_da_primeira =
+            trava_estado(&ai.fichas).get(&caminho).expect("a ficha ficou no cache").carimbo;
+
+        let negado = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&caminho)
+            .expect("negar o próprio arquivo de teste");
+        assert_eq!(
+            catalog::Assinatura::de_arquivo(&caminho),
+            assinatura,
+            "premissa caída: negar a leitura também negou o stat, e a função devolveria None por outro motivo"
+        );
+        assert!(
+            crate::ai::alojamento::fichar(&caminho).is_err(),
+            "premissa caída: fichar abriu um peso negado, então o teste abaixo não prova nada"
+        );
+
+        let segunda = ai.ficha_do_caminho(&caminho)
+            .expect("com o disco negado a ficha só podia vir do cache");
+        assert_eq!(segunda.camadas, primeira.camadas);
+        assert_eq!(segunda.arquivo, primeira.arquivo);
+        let cache = trava_estado(&ai.fichas);
+        assert!(
+            cache[&caminho].carimbo > carimbo_da_primeira,
+            "a segunda leitura não passou pelo ramo do acerto"
+        );
+        assert_eq!(cache[&caminho].assinatura, assinatura);
+        drop(cache);
+
+        drop(negado);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
 
 }

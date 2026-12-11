@@ -7,6 +7,7 @@ import type {
   AjustesGeracao,
   AjustesMemoria,
   AjustesVoz,
+  AgendaEvento,
   BancadaEvento,
   CallToolResult,
   ChatEvent,
@@ -20,6 +21,7 @@ import type {
   EstadoConversas,
   EstadoLigacoes,
   EstadoMemoria,
+  EstadoRede,
   EstadoVoz,
   FichaConversa,
   GrantedFolder,
@@ -30,6 +32,7 @@ import type {
   ModelEvent,
   NotaRemovida,
   PendingApproval,
+  PainelAgenda,
   Plano,
   Posicao,
   RespostaMemoria,
@@ -164,6 +167,27 @@ export const api = {
   bancadaCasos: () => invoke<string[]>("bancada_casos"),
   bancadaRodar: () => invoke<void>("bancada_rodar"),
   bancadaParar: () => invoke<void>("bancada_cancelar"),
+  redeEstado: () => invoke<EstadoRede>("rede_estado"),
+  redeAjustar: (ativa: boolean) => invoke<EstadoRede>("rede_ajustar", { ativa }),
+  agendaListar: () => invoke<PainelAgenda>("agenda_listar"),
+  /// A tela cria pela mesma função que a ferramenta usa, com os mesmos nomes de
+  /// argumento: uma validação só, uma régua só entre o que o modelo pode marcar e
+  /// o que a pessoa marca a mão.
+  agendaCriar: (
+    titulo: string,
+    emMinutos: number,
+    recorrerMinutos: number | null,
+    acao: string,
+    texto: string,
+  ) =>
+    invoke<PainelAgenda>("agenda_criar", {
+      titulo,
+      emMinutos,
+      recorrerMinutos,
+      acao,
+      texto,
+    }),
+  agendaCancelar: (id: string) => invoke<PainelAgenda>("agenda_cancelar", { id }),
 };
 
 export function onVozEvent(
@@ -222,6 +246,14 @@ export function onBancadaEvent(
   handler: (event: BancadaEvento) => void,
 ): Promise<UnlistenFn> {
   return listen<BancadaEvento>("bancada-evento", (event) =>
+    handler(event.payload),
+  );
+}
+
+export function onAgendaEvent(
+  handler: (event: AgendaEvento) => void,
+): Promise<UnlistenFn> {
+  return listen<AgendaEvento>("agenda-evento", (event) =>
     handler(event.payload),
   );
 }

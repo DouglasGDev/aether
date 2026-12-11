@@ -7,18 +7,27 @@
 //! com `PRAGMA query_only` — ver `abrir`.
 
 use anyhow::{Result, anyhow, bail};
-use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use rusqlite::{Connection, ErrorCode, OpenFlags, types::ValueRef};
 use serde_json::{Map, Value};
-use std::time::Duration;
+use std::ffi::c_int;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql, aparar_no_teto,
-    erro_coluna_invalida, ordem_de, teto_de_leitura,
+    Comparacao, Consulta, Cronometro, Filtro, Motor, Parada, ResultadoSql, aparar_no_teto,
+    erro_coluna_invalida, erro_de_prazo, ordem_de, prazo_de, teto_de_leitura,
 };
 use crate::bancos::config::{Conexao, Operacao};
 use crate::idiomas::tr;
 
 const ESPERA_BLOQUEIO: Duration = Duration::from_secs(5);
+
+/// Instruções da máquina virtual entre duas olhadas no relógio do prazo. Mil é o
+/// passo que o próprio SQLite recomenda para um callback barato: o custo é uma
+/// comparação a cada mil instruções, e o atraso máximo fica no tempo de mil
+/// instruções — microsegundos, não segundos.
+const PASSOS_DO_PROGRESSO: c_int = 1_000;
 
 // Quantas declarações uma leitura chega ao arquivo, e o texto de cada uma. A
 // régua é esta porque o SQLite não tem soquete para contar: aqui a viagem
@@ -49,14 +58,32 @@ pub fn comandos_lidos() -> Vec<String> {
 
 pub struct Sqlite {
     conexao: Connection,
+    /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
+    prazo: Option<Duration>,
+    /// O «já pode parar» de quem abriu a alça — o Parar de um turno. `None` é
+    /// quem chama sem turno (a bancada, o editor de conexão).
+    parada: Option<Parada>,
+    /// O relógio da conexão. Um `Instant` não é um número, e o callback do
+    /// progresso precisa comparar microsegundos sem trava: tudo é medido a
+    /// partir daqui, que nasce com a alça e vive enquanto ela.
+    desde: Instant,
+    /// Micros de `desde` em que a ida em curso expira. `u64::MAX` é sem limite,
+    /// e é o valor entre uma ida e outra, para o callback nunca cortar sozinho.
+    limite: Arc<AtomicU64>,
 }
 
 impl Sqlite {
-    pub fn abrir(conexao: &Conexao, operacao: Operacao) -> Result<Self> {
+    pub fn abrir(
+        conexao: &Conexao,
+        operacao: Operacao,
+        parada: Option<Parada>,
+    ) -> Result<Self> {
         let arquivo = conexao.arquivo.trim();
         if arquivo.is_empty() {
             bail!(tr("erros.bancoArquivoFaltando", &[]));
         }
+        // Lido antes de o nome `conexao` virar a alça: o prazo é do cadastro.
+        let prazo = prazo_de(conexao);
         // Sem SQLITE_OPEN_CREATE: o conector não inventa banco. Se o arquivo não
         // está lá, o erro é o caminho, não uma base vazia que engana o modelo.
         let conexao = Connection::open_with_flags(
@@ -75,10 +102,71 @@ impl Sqlite {
             // `SQLITE_OPEN_READONLY`: mudar a abertura inventa um caminho novo de
             // falha para uma base que o aplicativo hoje abre bem, e o que tem de
             // ser recusado é a declaração. Medido no disco, em cada modo de
-            // journal, em `a_alca_de_leitura_nao_escreve_em_nenhum_journal`.
-            conexao.pragma_update(None, "query_only", "ON").map_err(erro)?;
+            // journal, em `a_alca_de_leitura_nao_escreve_no_journal_padrao_nem_no_wal`.
+            conexao.pragma_update(None, "query_only", "ON").map_err(|e| erro(e))?;
         }
-        Ok(Self { conexao })
+        let este = Self {
+            prazo,
+            parada,
+            desde: Instant::now(),
+            limite: Arc::new(AtomicU64::new(u64::MAX)),
+            conexao,
+        };
+        // Sem número no cadastro e sem turno emprestado não há o que cortar, e o
+        // callback não é instalado: nada de pagar uma comparação a cada mil
+        // instruções para honrar um relógio que ninguém pediu.
+        if este.prazo.is_some() || este.parada.is_some() {
+            este.instalar_progresso();
+        }
+        Ok(este)
+    }
+
+    /// O relógio dentro do laço do banco. O SQLite é síncrono: um `timeout` por
+    /// fora da chamada não interrompe o passo que está rodando, só adia a
+    /// leitura do erro. O `progress_handler` é o único caminho que devolve o
+    /// controle no meio de uma varredura, e é ele que faz valer aqui duas coisas
+    /// que hoje só valiam nos motores de rede: o prazo do cadastro e o Parar do
+    /// turno.
+    fn instalar_progresso(&self) {
+        let limite = Arc::clone(&self.limite);
+        let desde = self.desde;
+        let parada = self.parada.clone();
+        self.conexao.progress_handler(PASSOS_DO_PROGRESSO, Some(move || {
+            parada.as_ref().is_some_and(|parada| parada())
+                || limite.load(Ordering::Relaxed) <= micros_passados(desde)
+        }));
+    }
+
+    /// Abre a contagem de uma ida: o limite vale da primeira à última instrução
+    /// desta chamada, e não da conexão inteira. Duas idas seguidas têm duas
+    /// contas, que é o que o dono escreveu.
+    fn armar_prazo(&mut self) {
+        self.limite.store(
+            self.prazo.map_or(u64::MAX, |prazo| prazo.as_micros() as u64),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// A falha de uma viagem dita pelo motivo dela. `OperationInterrupted` nesta
+    /// alça só pode ter vindo do relógio instalado em `instalar_progresso` — nada
+    /// mais chama `interrupt` do SQLite —, então quem falou foi o dono, pela
+    /// parada do turno ou pelo prazo escrito no cadastro, e a frase tem de dizer
+    /// qual dos dois, não a palavra "interrupted" do banco.
+    fn falha(&self, e: rusqlite::Error) -> anyhow::Error {
+        if matches!(&e, rusqlite::Error::SqliteFailure(f, _)
+            if f.code == ErrorCode::OperationInterrupted)
+        {
+            // A parada vem antes do prazo: ela é o fato mais recente, e a
+            // conversa já virou a página — cobrar um prazo aqui inventaria um
+            // número que o dono não escreveu.
+            if self.parada.as_ref().is_some_and(|parada| parada()) {
+                return anyhow!(tr("erros.pedidoCancelado", &[]));
+            }
+            if let Some(prazo) = self.prazo {
+                return erro_de_prazo(prazo);
+            }
+        }
+        erro(e)
     }
 
     fn conferir_coluna(coluna: &str, conhecidas: &[(String, String)]) -> Result<String> {
@@ -161,7 +249,7 @@ impl Sqlite {
         COMANDOS.with(|c| c.set(c.get() + 1));
         #[cfg(test)]
         TEXTOS.with(|t| t.borrow_mut().push(sql.to_string()));
-        self.conexao.prepare(sql).map_err(erro)
+        self.conexao.prepare(sql).map_err(|e| self.falha(e))
     }
 
     /// Uma só ida ao catálogo: confere a fonte como tabela do dono (não vista,
@@ -184,9 +272,9 @@ impl Sqlite {
                     linha.get::<_, String>(2).unwrap_or_default(),
                 ))
             })
-            .map_err(erro)?
+            .map_err(|e| self.falha(e))?
             .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         let Some((conferida, _, _)) = achadas.first() else {
             return Err(anyhow!(tr("erros.bancoFonteInexistente", &[("fonte", fonte)])));
         };
@@ -229,19 +317,21 @@ fn valor_texto(valor: &Value) -> Result<String> {
 
 impl Motor for Sqlite {
     fn fontes(&mut self) -> Result<Vec<String>> {
+        self.armar_prazo();
         let mut statement = self
             .preparar(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
             )?;
         let nomes = statement
             .query_map([], |linha| linha.get::<_, String>(0))
-            .map_err(erro)?
+            .map_err(|e| self.falha(e))?
             .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         Ok(nomes)
     }
 
     fn colunas(&mut self, fonte: &str) -> Result<Vec<(String, String)>> {
+        self.armar_prazo();
         Ok(self.esquema_de(fonte)?.1)
     }
 
@@ -253,6 +343,7 @@ impl Motor for Sqlite {
         ordem: Option<(&str, bool)>,
         limite: usize,
     ) -> Result<Consulta> {
+        self.armar_prazo();
         let cronometro = Cronometro::agora();
         let (fonte, esquema) = self.esquema_de(fonte)?;
         let nomes = Self::colunas_da_leitura(colunas_pedidas, &esquema)?;
@@ -285,10 +376,10 @@ impl Motor for Sqlite {
                 }
                 Ok(valores)
             })
-            .map_err(erro)?
+            .map_err(|e| self.falha(e))?
             .take(teto_de_leitura(limite))
             .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         let (linhas, truncado) = aparar_no_teto(lidas, limite);
         let colunas = (0..total_colunas)
             .map(|i| Self::nome_coluna(&statement, i))
@@ -303,6 +394,7 @@ impl Motor for Sqlite {
     }
 
     fn contar(&mut self, fonte: &str, filtro: &Filtro) -> Result<u64> {
+        self.armar_prazo();
         let (fonte, esquema) = self.esquema_de(fonte)?;
         let mut params = Vec::new();
         let onde = Self::where_sql(filtro, &esquema, &mut params)?;
@@ -311,11 +403,12 @@ impl Motor for Sqlite {
         let mut statement = self.preparar(&sql)?;
         let contagem: i64 = statement
             .query_row(rusqlite::params_from_iter(marcados.iter()), |linha| linha.get(0))
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         Ok(contagem.max(0) as u64)
     }
 
     fn inserir(&mut self, fonte: &str, valores: &Map<String, Value>) -> Result<u64> {
+        self.armar_prazo();
         let (fonte, esquema) = self.esquema_de(fonte)?;
         if valores.is_empty() {
             bail!(tr("erros.bancoValoresVazios", &[]));
@@ -338,7 +431,7 @@ impl Motor for Sqlite {
         let afetadas = self
             .preparar(&sql)?
             .execute(rusqlite::params_from_iter(marcados.iter()))
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         Ok(afetadas as u64)
     }
 
@@ -348,6 +441,7 @@ impl Motor for Sqlite {
         valores: &Map<String, Value>,
         filtro: &Filtro,
     ) -> Result<u64> {
+        self.armar_prazo();
         let (fonte, esquema) = self.esquema_de(fonte)?;
         if valores.is_empty() {
             bail!(tr("erros.bancoValoresVazios", &[]));
@@ -372,11 +466,12 @@ impl Motor for Sqlite {
         let afetadas = self
             .preparar(&sql)?
             .execute(rusqlite::params_from_iter(marcados.iter()))
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         Ok(afetadas as u64)
     }
 
     fn apagar(&mut self, fonte: &str, filtro: &Filtro) -> Result<u64> {
+        self.armar_prazo();
         let (fonte, esquema) = self.esquema_de(fonte)?;
         if filtro.is_empty() {
             bail!(tr("erros.bancoOndeObrigatorio", &[]));
@@ -388,30 +483,31 @@ impl Motor for Sqlite {
         let afetadas = self
             .preparar(&sql)?
             .execute(rusqlite::params_from_iter(marcados.iter()))
-            .map_err(erro)?;
+            .map_err(|e| self.falha(e))?;
         Ok(afetadas as u64)
     }
 
     fn sql(&mut self, declaracao: &str, limite: usize) -> Result<ResultadoSql> {
+        self.armar_prazo();
         let cronometro = Cronometro::agora();
         let mut statement = self.preparar(declaracao)?;
         // O banco mesmo classifica: uma declaração que devolve colunas é
         // consulta; as outras, escrita. Nenhuma lista de palavras no meio.
         if statement.column_count() == 0 {
-            let afetadas = statement.execute([]).map_err(erro)?;
+            let afetadas = statement.execute([]).map_err(|e| self.falha(e))?;
             return Ok(ResultadoSql::Afetadas(afetadas as u64));
         }
         let total_colunas = statement.column_count();
         let mut linhas = Vec::new();
         {
-            let mut registros = statement.query([]).map_err(erro)?;
-            while let Some(linha) = registros.next().map_err(erro)? {
+            let mut registros = statement.query([]).map_err(|e| self.falha(e))?;
+            while let Some(linha) = registros.next().map_err(|e| self.falha(e))? {
                 if linhas.len() >= teto_de_leitura(limite) {
                     break;
                 }
                 let mut valores = Vec::with_capacity(total_colunas);
                 for indice in 0..total_colunas {
-                    let cru = linha.get_ref(indice).map_err(erro)?;
+                    let cru = linha.get_ref(indice).map_err(|e| self.falha(e))?;
                     valores.push(Self::para_json(cru));
                 }
                 linhas.push(valores);
@@ -431,6 +527,12 @@ impl Motor for Sqlite {
             duracao_ms: cronometro.ms(),
         }))
     }
+}
+
+/// Micros decorridos desde a abertura da alça, no único formato que o callback
+/// do progresso entende: um número comparável sem trava e sem alocação.
+fn micros_passados(desde: Instant) -> u64 {
+    desde.elapsed().as_micros() as u64
 }
 
 fn erro(e: rusqlite::Error) -> anyhow::Error {
@@ -518,7 +620,7 @@ mod tests {
     fn a_alca_de_leitura_nao_escreve_no_journal_padrao_nem_no_wal() {
         for journal in ["delete", "wal"] {
             let (raiz, conexao) = bancada(journal, 2);
-            let mut ler = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre para ler");
+            let mut ler = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre para ler");
             let modo = match ler.sql("PRAGMA journal_mode", 1).expect("lê o modo") {
                 ResultadoSql::Consulta(consulta) => consulta.linhas[0][0].as_str().unwrap().to_string(),
                 ResultadoSql::Afetadas(_) => panic!("pragma devolve coluna"),
@@ -545,7 +647,7 @@ mod tests {
             let total = ler.contar("clientes", &sem_filtro()).expect("conta");
             assert_eq!(total, 2, "a leitura recusada não pode ter mudado o banco");
             drop(ler);
-            let mut escrever = Sqlite::abrir(&conexao, Operacao::Inserir).expect("abre para escrever");
+            let mut escrever = Sqlite::abrir(&conexao, Operacao::Inserir, None).expect("abre para escrever");
             escrever
                 .inserir("clientes", &valores(&[("nome", Value::String("de fato".into()))]))
                 .expect("a ferramenta de escrita escreve");
@@ -560,7 +662,7 @@ mod tests {
     #[test]
     fn descrever_as_colunas_e_uma_viagem_s() {
         let (raiz, conexao) = bancada("delete", 2);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         let colunas = motor.colunas("clientes").expect("descreve");
         let viagens = comandos_contados();
@@ -578,7 +680,7 @@ mod tests {
     #[test]
     fn a_leitura_faz_duas_viagens_e_devolve_as_colunas_da_fonte() {
         let (raiz, conexao) = bancada("delete", 2);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         let consulta = motor.consultar("clientes", &[], &sem_filtro(), None, 10).expect("lê");
         let viagens = comandos_contados();
@@ -603,7 +705,7 @@ mod tests {
     #[test]
     fn a_contagem_faz_duas_viagens() {
         let (raiz, conexao) = bancada("delete", 5);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         assert_eq!(motor.contar("clientes", &sem_filtro()).expect("conta"), 5);
         assert_eq!(comandos_contados(), 2, "contar custou {} declarações", comandos_contados());
@@ -616,7 +718,7 @@ mod tests {
     #[test]
     fn a_leitura_para_no_teto_e_avisao_quando_sobra_linha() {
         let (raiz, conexao) = bancada("delete", 5);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         let curta = motor.consultar("clientes", &[], &sem_filtro(), None, 3).expect("lê 3");
         assert_eq!(curta.linhas.len(), 3);
         assert!(curta.truncado, "cortou e não disse");
@@ -650,7 +752,7 @@ mod tests {
     #[test]
     fn fonte_que_nao_e_tabela_param_na_primeira_viagem() {
         let (raiz, conexao) = bancada("delete", 2);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         for fonte in ["nao_existe", "clientes_maiores"] {
             leitura_zerada();
             let erro = motor.consultar(fonte, &[], &sem_filtro(), None, 10).unwrap_err();
@@ -669,7 +771,7 @@ mod tests {
     #[test]
     fn coluna_fora_da_fonte_nao_alarga_a_leitura() {
         let (raiz, conexao) = bancada("delete", 2);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         let erro = motor
             .consultar("clientes", &["senha".to_string()], &sem_filtro(), None, 10)
@@ -722,7 +824,7 @@ mod tests {
     #[test]
     fn a_fonte_e_a_coluna_volvem_na_caixa_do_banco() {
         let (raiz, conexao) = bancada("delete", 2);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         let consulta = motor
             .consultar("CLIENTES", &["NOME".to_string()], &sem_filtro(), Some(("SALDO", true)), 10)
@@ -743,7 +845,7 @@ mod tests {
     #[test]
     fn o_filtro_vai_na_mesma_viagem_com_o_valor_ligado() {
         let (raiz, conexao) = bancada("delete", 5);
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         let filtro = vec![
             Condicao { coluna: "saldo".into(), comparacao: Comparacao::Maior, valor: Value::from(2.0) },
@@ -772,12 +874,12 @@ mod tests {
         // leitura não pode criar o próprio dado que vai conferir, e é justamente
         // isso que `a_alca_de_leitura_nao_escreve_…` garante.
         {
-            let mut escrever = Sqlite::abrir(&conexao, Operacao::Inserir).expect("abre para escrever");
+            let mut escrever = Sqlite::abrir(&conexao, Operacao::Inserir, None).expect("abre para escrever");
             escrever
                 .inserir("clientes", &valores(&[("nome", Value::String("sem saldo".into()))]))
                 .expect("insere sem saldo");
         }
-        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler).expect("abre");
+        let mut motor = Sqlite::abrir(&conexao, Operacao::Ler, None).expect("abre");
         leitura_zerada();
         let filtro = vec![Condicao {
             coluna: "saldo".into(),
@@ -790,6 +892,129 @@ mod tests {
         assert!(texto.contains("WHERE \"saldo\" IS NULL"), "nulo virou comparação: {texto}");
         assert_eq!(comandos_contados(), 2);
         drop(motor);
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    /// O prazo que o dono escreveu no cadastro vale no arquivo local também. Os
+    /// outros cinco motores envolvem a ida num `timeout` de tokio; aqui a chamada
+    /// é síncrona, e o único relógio que interrompe o passo em curso é o
+    /// `progress_handler` do SQLite. Vermelho medido com o `armar_prazo` neutro: a
+    /// mesma declaração percorreu os cem milhões de passos em 22,78 s e devolveu a
+    /// linha contada em vez do erro do prazo. Verde, com o relógio armado: 0,22 s
+    /// e a frase do cadastro. O número estava na tela e nenhum byte dele mandava.
+    #[test]
+    fn o_prazo_do_cadastro_corta_a_consulta_que_nao_acaba() {
+        let (raiz, mut cadastro) = bancada("delete", 2);
+        // O cadastro fala em segundos inteiros. O teste encurta só o número
+        // armado, para não amarrar a suíte a um segundo, e deixa intacta a
+        // cadeia que decide instalar o relógio: é `abrir` quem instala, é
+        // `instalar_progresso` quem o liga ao arquivo, é `armar_prazo` quem o
+        // abre em cada ida.
+        cadastro.prazo_segundos = Some(1);
+        let mut motor = Sqlite::abrir(&cadastro, Operacao::Ler, None).expect("abre com prazo");
+        motor.prazo = Some(Duration::from_millis(200));
+        let inicio = Instant::now();
+        let cortou = motor.sql(
+            "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 100000000) \
+             SELECT count(*) FROM s",
+            10,
+        );
+        let durou = inicio.elapsed();
+        let Err(erro) = cortou else {
+            panic!("cem milhões de passos não caberiam em 200 ms; a consulta terminou");
+        };
+        assert_eq!(
+            format!("{erro}"),
+            format!("{}", erro_de_prazo(Duration::from_millis(200))),
+            "o corte tem de dizer o prazo do dono, não a palavra do banco: {erro}"
+        );
+        assert!(
+            durou < Duration::from_secs(5),
+            "quem devolveu o controle foi o prazo, não o fim do banco: {durou:?}"
+        );
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    /// O relógio instalado não incomoda quem cabe nele: a mesma alça, com o
+    /// prazo do cadastro de verdade, lê a tabela, conta as linhas e segue viva
+    /// para a segunda ida. É o contrapeso do teste acima — um corte que pegasse
+    /// também as consultas rápidas pareceria um prazo funcionando.
+    #[test]
+    fn o_prazo_instalado_nao_interfere_na_leitura_que_cabe() {
+        let (raiz, mut cadastro) = bancada("delete", 3);
+        cadastro.prazo_segundos = Some(30);
+        let mut motor = Sqlite::abrir(&cadastro, Operacao::Ler, None).expect("abre com prazo");
+        let consulta = motor
+            .consultar("clientes", &[], &sem_filtro(), None, 10)
+            .expect("lê com o relógio armado");
+        assert_eq!(consulta.linhas.len(), 3);
+        assert_eq!(
+            motor.contar("clientes", &sem_filtro()).expect("conta depois de ler"),
+            3,
+            "a segunda ida herdou um limite vencido"
+        );
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    /// O Parar de um turno chega ao laço do banco pelo mesmo relógio do prazo: a
+    /// parada é um predicado emprestado (`motor::Parada`), consultado a cada mil
+    /// instruções da máquina virtual. O contador abaixo é o relógio do teste em
+    /// vez de um sono, e prova as duas pontas de uma vez: que o sinal foi
+    /// consultado **depois** de a varredura começar, e que a frase devolvida é a
+    /// de quem parou — não a do prazo, que este cadastro nem tem.
+    #[test]
+    fn a_parada_do_turno_corta_a_varredura_no_meio() {
+        let (raiz, cadastro) = bancada("delete", 2);
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contando = Arc::clone(&ticks);
+        let parada: Parada = Arc::new(move || contando.fetch_add(1, Ordering::Relaxed) >= 3);
+        let mut motor = Sqlite::abrir(&cadastro, Operacao::Ler, Some(parada))
+            .expect("abre sem prazo e com parada");
+        let inicio = Instant::now();
+        let cortou = motor.sql(
+            "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 100000000) \
+             SELECT count(*) FROM s",
+            10,
+        );
+        let durou = inicio.elapsed();
+        let Err(erro) = cortou else {
+            panic!("a varredura inteira passou por uma parada que já estava ligada");
+        };
+        assert_eq!(
+            format!("{erro}"),
+            tr("erros.pedidoCancelado", &[]),
+            "quem cortou foi o turno, a frase tem de ser a do turno: {erro}"
+        );
+        assert!(
+            durou < Duration::from_secs(2),
+            "sem a parada o mesmo banco leva ~22 s para acabar: {durou:?}"
+        );
+        assert!(
+            ticks.load(Ordering::Relaxed) >= 4,
+            "o callback foi chamado {} vezes — a parada não chegou a ser lida no laço",
+            ticks.load(Ordering::Relaxed)
+        );
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    /// O outro lado do mesmo fio: parada emprestada e baixa não toca em nada. A
+    /// alça lê, conta e segue viva para a segunda ida — uma parada que cortasse
+    /// por existir, e não por subir, seria o Parar antes do Parar.
+    #[test]
+    fn a_parada_baixa_nao_toca_na_viagem() {
+        let (raiz, cadastro) = bancada("delete", 3);
+        let parada: Parada = Arc::new(|| false);
+        let mut motor =
+            Sqlite::abrir(&cadastro, Operacao::Ler, Some(parada)).expect("abre com parada baixa");
+        let consulta = motor
+            .consultar("clientes", &[], &sem_filtro(), None, 10)
+            .expect("lê com a parada baixa");
+        assert_eq!(consulta.linhas.len(), 3);
+        assert_eq!(
+            motor.contar("clientes", &sem_filtro()).expect("conta depois de ler"),
+            3,
+            "a parada desligada cortou a segunda ida"
+        );
         std::fs::remove_dir_all(&raiz).ok();
     }
 }

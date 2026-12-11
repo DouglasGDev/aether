@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod agenda;
 pub mod bancada;
 pub mod bancos;
 pub mod commands;
@@ -141,7 +142,17 @@ pub fn run() {
             });
 
             let handle = app.handle().clone();
+            // A identidade do aplicativo é o que a central de notificações do
+            // Windows procura para dizer quem avisou, e é ela que o instalador
+            // NSIS registra. Entregada uma vez, aqui, porque nem a ferramenta nem
+            // a agenda devem calcular um segundo identificador.
+            local::notificar::instalar(&app.config().identifier);
+            // A agenda mora na mesma pasta de configuração que as outras escolhas
+            // gravadas, e a raiz é calculada aqui uma vez: duas contas fariam dois
+            // arquivos e uma tela que mostra metade do que o relógio disparou.
+            agenda::instalar(app.path().app_config_dir()?.join(agenda::ARQUIVO));
             let mut events = manager.subscribe();
+            let relogio = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     match events.recv().await {
@@ -164,6 +175,14 @@ pub fn run() {
                 loop {
                     tick.tick().await;
                     expiry.expire_approvals();
+                    // A agenda toca no mesmo relógio que expira as aprovações: um
+                    // ticker por tarefa seria dois acordos sobre quando o aplicativo
+                    // olha para si mesmo. O primeiro toque acontece já, na abertura,
+                    // e é ele que dispara o que venceu com a janela fechada.
+                    let relatorio = agenda::rodar(&relogio, agenda::agora_ms());
+                    if !relatorio.mudo() {
+                        let _ = relogio.emit("agenda-evento", &relatorio.evento());
+                    }
                 }
             });
 
@@ -219,6 +238,9 @@ pub fn run() {
             commands::chat_cancel,
             commands::chat_compactar,
             commands::chat_send,
+            commands::agenda_listar,
+            commands::agenda_criar,
+            commands::agenda_cancelar,
             commands::conversas_listar,
             commands::conversa_nova,
             commands::conversa_abrir,
@@ -258,6 +280,8 @@ pub fn run() {
             commands::bancada_casos,
             commands::bancada_rodar,
             commands::bancada_cancelar,
+            commands::rede_estado,
+            commands::rede_ajustar,
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Aether")

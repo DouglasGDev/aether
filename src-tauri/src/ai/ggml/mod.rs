@@ -221,6 +221,19 @@ impl Motor {
     /// com `camadas_gpu` dela, ou a CPU do sistema com a escala medida. Erro se o
     /// destino não existir na máquina — o chamador decide o que tentar depois.
     pub fn novo(dlls: &[PathBuf], pesos: &Path, janela: usize, destino: Destino) -> Result<Motor> {
+        Self::novo_afinado(dlls, pesos, janela, destino, ffi::Afinacao::nenhuma())
+    }
+
+    /// A mesma carga com os lotes, a atenção rápida e o reempacotamento de pesos
+    /// afinados — a porta da sonda para as ablações, sem que o aplicativo tenha de
+    /// saber que ela existe. Com `Afinacao` vazia é exatamente `novo`.
+    pub fn novo_afinado(
+        dlls: &[PathBuf],
+        pesos: &Path,
+        janela: usize,
+        destino: Destino,
+        afinacao: ffi::Afinacao,
+    ) -> Result<Motor> {
         let (ggml, _pasta) = Ggml::abrir(dlls).map_err(anyhow::Error::msg)?;
         let dispositivos = ggml.devices();
         let (bruto, nome, camadas_gpu, params, na_placa) = match destino {
@@ -232,7 +245,7 @@ impl Motor {
                     dispositivos[placa.indice].bruto,
                     placa.nome.clone(),
                     camadas_gpu,
-                    ggml.params_contexto(janela as u32),
+                    ggml.params_contexto_afinado(janela as u32, afinacao),
                     true,
                 )
             }
@@ -253,9 +266,10 @@ impl Motor {
         // Lista NULL-terminated, lida durante a carga: o array local é o dono, e
         // um único elemento é o que mantém o modelo inteiro num só device.
         let mut selecionados = [bruto, std::ptr::null_mut()];
-        let modelo =
-            unsafe { ggml.carregar(pesos, ggml.params_modelo(camadas_gpu), &mut selecionados) }
-                .map_err(anyhow::Error::msg)?;
+        let modelo = unsafe {
+            ggml.carregar(pesos, ggml.params_modelo_afinado(camadas_gpu, afinacao), &mut selecionados)
+        }
+        .map_err(anyhow::Error::msg)?;
 
         let n_vocab = ggml.vocabulario(modelo);
         if n_vocab == 0 {

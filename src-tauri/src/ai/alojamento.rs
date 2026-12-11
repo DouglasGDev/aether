@@ -764,6 +764,68 @@ pub fn memoria_do_sistema() -> Option<MemoriaSistema> {
     medir_memoria_do_sistema().ok()
 }
 
+/// A memória que ESTE processo ocupa, medida pelo sistema operacional.
+///
+/// Existe porque [`caber_no_sistema`] é uma soma do que a casa sabe alojar —
+/// pesos, cache, estado — e nunca foi conferida contra as páginas que a
+/// biblioteca realmente pisa numa carga sem placa. Sem um leitor do processo, a
+/// única régua disponível era a `livre` do sistema, que muda por causa de
+/// qualquer outra janela aberta e não diz nada de quem carregou o quê.
+///
+/// Os três números não são a mesma moeda: `residente` são as páginas físicas do
+/// processo agora, inclusive os pesos que a biblioteca mapeia do arquivo — essas
+/// são limpas, o sistema pode reclaimá-las sobre pressão, o que é troca com
+/// disco e não recusa; `privada` é o que não tem arquivo por trás e precisa de
+/// endereço livre de verdade; `pico` é o maior residente da vida do processo,
+/// então se lê o valor, não a diferença.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoriaProcesso {
+    pub residente: u64,
+    pub pico: u64,
+    pub privada: u64,
+}
+
+/// `None` é "esta plataforma não mede", nunca zero — um processo de zero bytes
+/// residentes entraria na conta como carga grátis.
+#[cfg(windows)]
+pub fn memoria_do_processo() -> Option<MemoriaProcesso> {
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mut contadores = PROCESS_MEMORY_COUNTERS_EX {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    let cb = contadores.cb;
+    // SAFETY: `GetCurrentProcess` devolve o pseudo-handle do próprio processo,
+    // sempre válido até o fim dele; `contadores` é um EX com `cb` no tamanho
+    // real e a função só escreve nele. O cast para o struct menor é o contrato
+    // de PSAPI: o EX começa com todos os campos do menor, e é `cb` que diz qual
+    // dos dois foi entregue.
+    let respondeu = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut contadores as *mut PROCESS_MEMORY_COUNTERS_EX as *mut _,
+            cb,
+        )
+    };
+    if !respondeu.as_bool() {
+        return None;
+    }
+    Some(MemoriaProcesso {
+        residente: contadores.WorkingSetSize as u64,
+        pico: contadores.PeakWorkingSetSize as u64,
+        privada: contadores.PrivateUsage as u64,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn memoria_do_processo() -> Option<MemoriaProcesso> {
+    None
+}
+
 /// O que uma carga inteira custa na RAM do sistema para uma janela: os pesos, o
 /// cache da janela e o estado dos modelos que não têm janela.
 ///
@@ -1118,6 +1180,60 @@ mod testes {
             gibs(memoria.livre),
             gibs(memoria.total)
         );
+    }
+
+    /// A leitura que a sonda de CPU usa para conferir a conta de caber: o
+    /// sistema operacional tem de responder para o próprio processo, o residente
+    /// não pode passar do pico da vida dele, e nenhum dos dois é zero — zero é a
+    /// ausência vestida de número, e uma carga de zero bytes seria carga grátis.
+    #[cfg(windows)]
+    #[test]
+    fn a_memoria_do_processo_responde_e_o_pico_cobre_o_presente() {
+        let medida = memoria_do_processo().expect("o próprio processo tem memória lida");
+        assert!(medida.residente > 0, "residente zero é ausência, não medida: {medida:?}");
+        assert!(medida.privada > 0, "privada zero é ausência, não medida: {medida:?}");
+        assert!(
+            medida.pico >= medida.residente,
+            "o pico é o máximo da vida do processo, não pode ficar abaixo do agora: {medida:?}"
+        );
+        eprintln!(
+            "processo lido nesta máquina: {} MiB residentes, {} MiB de pico, {} MiB privados",
+            medida.residente / 1_048_576,
+            medida.pico / 1_048_576,
+            medida.privada / 1_048_576
+        );
+    }
+
+    /// A régua se mexe: um instrumento que devolve sempre o mesmo número prova
+    /// que lê um campo, não que mede memória. Aqui é o lado de baixo da asserção
+    /// que importa — 256 MiB pisados página a página têm de aparecer no
+    /// residente, e o ruído dos testes que rodam na mesma linha só pode ajudar,
+    /// nunca esconder o crescimento.
+    #[cfg(windows)]
+    #[test]
+    fn a_memoria_do_processo_cresce_com_o_que_o_processo_pisa() {
+        const MIB: u64 = 1_048_576;
+        const AMOSTRA: usize = 256 * 1024 * 1024;
+        let antes = memoria_do_processo().expect("leitura antes da alocação");
+        let mut bloco = vec![0u8; AMOSTRA];
+        // Uma escrita por página: sem tocar, o sistema operacional ainda não
+        // trouxe nada para a memória física, e o que se mediria seria a reserva.
+        for pagina in bloco.chunks_mut(4096) {
+            pagina[0] = 7;
+        }
+        let depois = memoria_do_processo().expect("leitura depois da alocação");
+        eprintln!(
+            "256 MiB pisados: residente {} MiB → {} MiB (pico {} → {} MiB)",
+            antes.residente / MIB,
+            depois.residente / MIB,
+            antes.pico / MIB,
+            depois.pico / MIB
+        );
+        assert!(
+            depois.residente >= antes.residente + 128 * MIB,
+            "a leitura não se mexeu com 256 MiB pisados: {antes:?} → {depois:?}"
+        );
+        drop(bloco);
     }
 
     #[test]

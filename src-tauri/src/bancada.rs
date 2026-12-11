@@ -877,7 +877,7 @@ fn caso_dobrar(
     let mut tokens_do_resumo = 0usize;
     let decisão = loop {
         match encaixe(engine, template, &history, &config, None, resumo.as_ref())? {
-            Encaixe::Cabe { ids, dobradas } => break Ok((ids.len(), dobradas)),
+            Encaixe::Cabe { prompt, dobradas } => break Ok((prompt.ids.len(), dobradas)),
             Encaixe::SemLugar { janela, fixo, pedido } => break Err(tr(
                 "bancada.dobrar.semLugar",
                 &[

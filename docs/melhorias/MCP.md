@@ -44,16 +44,16 @@ aceitava a escrita desligada. Não era um segundo gate — era a ausência dele:
 `FullAccess` do cliente bastava para rodar o que o usuário fechou.
 
 **Correção.** O cadastro passa a ser um só objeto dividido com a execução:
-`McpManager` guarda `Arc<RwLock<Registry>>` (`manager.rs:80`) e o entrega à
-`Execucao` no construtor (`manager.rs:138`), campo declarado em
-`execucao.rs:30`. A leitura é `Execucao::permite_local` (`execucao.rs:112`), que
+`McpManager` guarda `Arc<RwLock<Registry>>` (`manager.rs:97`) e o entrega à
+`Execucao` no construtor (`manager.rs:159`), campo declarado em
+`execucao.rs:34`. A leitura é `Execucao::permite_local` (`execucao.rs:116`), que
 confere a allowlist do conector embutido e responde `false` quando o cadastro não
 tem o conector — a mesma resposta de `manager::permitidas`, para o mesmo ato não
 ter duas. O servidor usa isso nos três lugares onde fala do catálogo:
 
-- `catalogo_publicado(&execucao)` filtra (`servidor.rs:358`);
-- `ferramentas_anunciadas(&execucao)` anuncia o recorte (`servidor.rs:368`);
-- `call_tool` resolve o efeito no recorte (`servidor.rs:313`): nome desligado cai
+- `catalogo_publicado(&execucao)` filtra (`servidor.rs:359`);
+- `ferramentas_anunciadas(&execucao)` anuncia o recorte (`servidor.rs:369`);
+- `call_tool` resolve o efeito no recorte (`servidor.rs:314`): nome desligado cai
   no ramo que já existia — `erros.ferramentaInexistente`, com a lista das
   ferramentas realmente ligadas. Nenhuma chave de i18n nova, nenhum caminho novo,
   e a lista que devolve o nome errado não entrega capacidade desligada.
@@ -125,15 +125,16 @@ instalado (rmcp 3.10.0, `transport/child_process.rs`): a futura stdio carrega o
 assim para ninguém "consertar" o que não existe; o defeito real era a falta de
 prazo.
 
-**Correção.** `PRAZO_CONEXAO` de 45 s (`manager.rs:721`) — folgado o bastante
+**Correção.** `PRAZO_CONEXAO` de 45 s (`manager.rs:1050`) — folgado o bastante
 para um `npx` que precisa baixar o pacote, apertado o bastante para não ser a
-tela girando. `dentro_do_prazo` (`manager.rs:731`) recebe o prazo como parâmetro
+tela girando. `dentro_do_prazo` (`manager.rs:1060`) recebe o prazo como parâmetro
 para a conta poder ser conferida em teste sem esperar 45 s reais, e o erro diz
 **qual** servidor ficou calado (`erros.servidorSemResposta`, nos dois idiomas).
-Coberto o `dial` (`manager.rs:354`) e a descoberta (`:361`); se a descoberta
-estoura, o cliente é cancelado antes de devolver o erro. Na saída do aplicativo,
-`desligar` (`manager.rs:633`) derruba o servidor publicado e cada conector, e
-entra no gancho de `RunEvent::Exit` com teto próprio de 5 s (`lib.rs:241-252`)
+Coberto o `dial` (`manager.rs:938`, chamado em `:391` e `:394`) e a descoberta
+(`:400`); se a descoberta estoura, o cliente é cancelado antes de devolver o erro. Na saída do aplicativo,
+`desligar` (`manager.rs:923`) derruba o servidor publicado e cada conector, e
+entra no gancho de `RunEvent::Exit` (`lib.rs:275-280`) com teto próprio de 5 s
+(`PRAZO_DESLIGAR`, `lib.rs:286`)
 para um servidor teimoso não segurar a janela aberta.
 
 Que o gancho é chamado antes do `cleanup_before_exit()` é lido do fonte do
@@ -159,7 +160,7 @@ passagem. O que está medido é o `dentro_do_prazo` com prazos de teste; o valor
 ## M5 — o servidor caía e a conexão aberta continuava sendo atendida
 
 **Defeito (lido).** `aceitar` ouvia a placa e, para cada soquete aceito, chamava
-`tokio::spawn` sem registrar a tarefa em lugar nenhum. `fechar` (`servidor.rs:198`)
+`tokio::spawn` sem registrar a tarefa em lugar nenhum. `fechar` (`servidor.rs:197`)
 promete outra coisa — "cancela o laço de aceitação, espera a tarefa sair e só então
 solta a porta" — e essa promessa só alcançava o laço: a tarefa do listener
 (`servidor.rs:204`) voltava, o `fechar` devolvia `true`, a tela registrava
@@ -169,12 +170,12 @@ cancelamento era conferido entre aceitações, nunca dentro de uma conexão — 
 um cliente keep-alive com a soquete de pé era servido para sempre por um servidor
 que o aplicativo já declarava derrubado, ainda autenticado pelo token antigo que a
 tela esqueceu. Não é só higiene: `desligar` do aplicativo tem 5 s para derrubar o
-gerente inteiro (`lib.rs:252`) e o servidor MCP é uma das coisas que ele derruba.
+gerente inteiro (`lib.rs:278`) e o servidor MCP é uma das coisas que ele derruba.
 
 **Correção.** O conjunto de conexões passa a ser do laço, e o laço é esperado:
 
 - `conexoes: tokio::task::JoinSet<()>` criado no topo do `aceitar`
-  (`servidor.rs:424`) e dreno antes de devolver (`servidor.rs:438`);
+  (`servidor.rs:425`) e dreno antes de devolver (`servidor.rs:439`);
 - `conectar` (`servidor.rs:445`) registra em vez de soltar: `conexoes.spawn`
   (`servidor.rs:460`). Um erro de aceitação continua sendo um pacote fora do
   lugar, não a morte do servidor — o `let Ok(..) else { return }` preserva o
@@ -184,12 +185,12 @@ gerente inteiro (`lib.rs:252`) e o servidor MCP é uma das coisas que ele derrub
   porque uma soquete pendurada no meio de um pedido não é razão para o fecho não
   acontecer;
 - as que terminam saem do conjunto enquanto o laço ainda aceita
-  (`servidor.rs:430`), senão a lista só cresceria até o `fechar`;
-- `drenar` (`servidor.rs:494`) espera o que está em curso com teto
-  (`PRAZO_DRENO`, 2 s em `servidor.rs:408`) e, estourado, corta o resto com
-  `conexoes.shutdown()` (`servidor.rs:500`) — o `fechar` do aplicativo não fica
+  (`servidor.rs:434`), senão a lista só cresceria até o `fechar`;
+- `drenar` (`servidor.rs:498`) espera o que está em curso com teto
+  (`PRAZO_DRENO`, 2 s em `servidor.rs:412`) e, estourado, corta o resto com
+  `conexoes.shutdown()` (`servidor.rs:504`) — o `fechar` do aplicativo não fica
   refém de um cliente mudo do outro lado da loopback. Os dois segundos cabem nos
-  cinco de `lib.rs:253` com folga, e é por isso que o valor é 2.
+  cinco de `PRAZO_DESLIGAR` (`lib.rs:286`) com folga, e é por isso que o valor é 2.
 
 **Medido.** Vermelho, com o teste da árvore contra o comportamento de antes (spawn
 solto, sem `parada` e sem dreno):
@@ -199,7 +200,7 @@ solto, sem `parada` e sem dreno):
 Verde, hoje: `cargo test --lib mcp::servidor` → **12 passaram, 0 falharam,
 finished in 0.12 s**.
 
-O teste (`fechar_corta_a_conexao_que_ja_estava_aberta`, `servidor.rs:709`) é
+O teste (`fechar_corta_a_conexao_que_ja_estava_aberta`, `servidor.rs:758`) é
 auto-provado de propósito, nas três leituras que faz:
 
 1. um `GET /mcp` com o bearer precisa **ser respondido** antes do `fechar` — sem
@@ -221,9 +222,120 @@ verificável com o app aberto". **Falso**: `publicador()` + `abrir()` já exerci
 o laço inteiro numa porta efêmera de loopback, pelo mesmo caminho do teste antigo
 `abrir_e_idempotente_e_fechar_solta_a_porta`. O que continua **ALEGADO**, e não
 medido aqui: o estouro do teto de 2 s contra um `tools/call` comprido de verdade e
-o `desligar` dentro dos 5 s reais de `lib.rs:252` — o teste fecha uma conexão que
+o `desligar` dentro dos 5 s reais de `lib.rs:278` (o teto é `PRAZO_DESLIGAR`,
+`lib.rs:286`) — o teste fecha uma conexão que
 não está no meio de um trabalho, então o ramo do `shutdown()` é lido do fonte, não
 cronometrado.
+
+## M6 — o Parar devolvia a conversa e o `cmd` ficava escrevendo na pasta
+
+**Defeito (medido antes de tocar no código).** A cadeia de cancelamento termina em
+`bloqueante_cancelavel` (`execucao.rs:325`), que corta a **espera** do
+`spawn_blocking` e não o trabalho: derrubar o `JoinHandle` não mata um
+`std::process::Command` — é o que o teste `cancelamento_encerra_a_espera_do_spawn_blocking_sem_matar_o_processo`
+(`execucao.rs:764`) declara verde, e ele continua verde hoje. Faltava o ramo local
+ter a própria alça, e `local::executar` era o único chamador de
+`bloqueante_cancelavel` sem predicado nenhum (o ramo de bancos já tinha o seu desde
+a §6 de `BANCOS.md`). Medi com um teste temporário na porta, comando
+`ping -n 6 127.0.0.1 >nul & echo vive > marca.txt`, `tempoLimite: 30`, cancelamento
+aos 400 ms:
+
+```text
+MEDIDA espera_da_espera=0ms futuro_ok=true erro=Some("pedido cancelado")
+MEDIDA marca_existe=true conteudo=Some("vive \r\n")
+```
+
+O turno voltou em zero centésimos — e cinco segundos depois o comando, intacto,
+tinha escrito na pasta concedida. Não era um cartão atrasado na tela: era um
+processo filho fazendo trabalho de um turno que o aplicativo já enterrava, com os
+direitos daquele cadastro na mão.
+
+**Correção.** O mesmo formato que a §6 usou no SQLite — um predicado emprestado, o
+módulo local sem saber o que é turno:
+
+- `local::Parada` (`local/mod.rs:43`) é o alias estrutural
+  `Arc<dyn Fn() -> bool + Send + Sync>`, duplicado de propósito: `local` não passa
+  a depender de `bancos::motor` por causa de um tipo.
+- `local::executar` ganhou o último parâmetro (`local/mod.rs:351-358`) e o entrega só ao
+  ramo que espera um processo: `"executar_comando" => terminal::executar_com_parada(&args, pastas, parada)`
+  (`local/mod.rs:375`). Os outros doze braços continuam sem receber nada porque não há
+  o que cortar neles — `ler_arquivo` volta quando o disco volta. (Na manhã desta
+  roda eram treze com um vazio: `buscar_na_web` passou a receber o predicado à
+  tarde, `local/mod.rs:382`, e o braço saiu desta lista no §15 de `REDE.md`.)
+- `terminal::executar_com_parada` (`local/terminal.rs:97`) é a função de verdade e
+  `terminal::executar` (`local/terminal.rs:89`) virou o wrapper `None`, o que deixou as
+  sete chamadas existentes de `executar` no arquivo apontando para o mesmo caminho,
+  sem tocar nelas.
+- A checagem está dentro do laço de 30 ms (`PASSO`, `local/terminal.rs:22`), no ramo
+  `Ok(None)` (`local/terminal.rs:158-162`) — ali o filho está provado vivo, e é isso que
+  distingue a parada de uma conferência na entrada, que só adiaria a ida. Estourado
+  o prazo (`local/terminal.rs:163`) ou cancelado o turno, o mesmo `encerrar` derruba a
+  árvore: no Windows é `taskkill /T /F /PID` (`local/terminal.rs:70-81`), que mata o `cmd`
+  e os netos; matar só o processo direto deixaria um `npm` rodando escondido.
+- Devolver `Err(erros.pedidoCancelado)` (`local/terminal.rs:181-183`) em vez de um campo
+  `cancelado` em `Vista::Comando`: a chave já existe (`locales/pt-BR.json:944`), o
+  contrato da frente não muda, e o cartão não corre o risco de desenhar como
+  resultado uma saída lida pela metade — os tubos nem são drenados nesse ramo.
+- A fiação: `execucao.rs:304-305` converte o `CancellationToken` do turno no
+  predicado e `execucao.rs:313` o entrega.
+
+**Mutantes (três, cada um matando a metade que o teste dele afirma).**
+
+A — a checagem arrancada do laço (a forma de antes, com `let _ = parada;` no lugar
+para o `cargo` não avisar):
+
+```text
+test local::terminal::tests::a_parada_e_ouvida_enquanto_o_comando_ainda_rodava ... FAILED
+  panicked at src\local\terminal.rs:376: a parada não cortou: o comando rodou até o fim
+test result: FAILED. 0 passed; 1 failed; finished in 5.15s
+test mcp::execucao::tests::o_parar_derruba_o_processo_do_comando ... FAILED
+  panicked at src\mcp\execucao.rs:871: o comando sobreviveu ao Parar e escreveu a marca
+test result: FAILED. 0 passed; 1 failed; finished in 1.75s
+```
+
+(O pânico sai em `:376` porque a árvore do mutante tem seis linhas a menos ali
+dentro; na de hoje a mesma linha é `local/terminal.rs:382`.) Os 5,15 s do primeiro são o
+`ping -n 6` inteiro, e é exatamente esse inteiro que o teste recusa.
+
+B — a checagem fica, o `encerrar` do ramo cancelado sai: o terminal devolve
+`pedido cancelado` em 0,05 s e o teste dele **passa**, porque ele afirma que a
+parada foi lida no meio da espera, não que o processo morreu. A porta é que pega:
+`FAILED ... execucao.rs:871: o comando sobreviveu ao Parar e escreveu a marca`,
+1,74 s.
+
+C — o terminal inteiro certo e a fiação devolvendo `None` no lugar de
+`Some(parada)`: `local::terminal` → **12 passed em 1,21 s** e a porta → **FAILED**
+no mesmo `:871`, 1,74 s. É por isso que o teste mora depois de `ferramenta_cancelavel`
+e não só dentro de `local/terminal.rs`: é ali que o argumento se perde.
+
+**Verde medido (a árvore de hoje).**
+
+```text
+$ cd "C:/Aether AI/src-tauri" && cargo test --lib local::terminal
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 867 filtered out; finished in 1.20s
+$ cd "C:/Aether AI/src-tauri" && cargo test --lib mcp
+test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 790 filtered out; finished in 1.75s
+$ cd "C:/Aether AI/src-tauri" && cargo test --lib bancos
+test result: ok. 104 passed; 0 failed; 4 ignored; 0 measured; 771 filtered out; finished in 1.54s
+$ cd "C:/Aether AI/src-tauri" && cargo test --lib
+test result: ok. 867 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 8.67s
+$ cd "C:/Aether AI/src-tauri" && cargo check --all-targets                        → 0 linhas "warning"
+$ cd "C:/Aether AI/src-tauri" && cargo check --all-targets --features oracle-real → 0 linhas "warning"
+$ cd "C:/Aether AI" && npm run build → ✓ built in 710ms, chunk de entrada 77747 B <= teto 160000 B
+```
+
+12+867 = 89+790 = 104+4+771 = 879 = 867+12: o censo bate nos três recortes. Os dois
+`cargo check` saem de rebuilds forçados (os três arquivos tocados antes de cada um,
+com `Checking aether` impresso antes do `Finished`): check com cache não mede aviso.
+
+**O que a parada ainda não fazia aqui.** Ela era aceita por `local::executar` e
+obedecida por um ramo. `web::buscar` (`local/web.rs:916`, despachada em `local/mod.rs:382`)
+corria até o `PRAZO_GERAL` de 15 s (`web.rs:97`) sem olhar quem chamou — a roda da
+mesma tarde fechou esse ramo, com cinco mutantes, no §15 de `REDE.md`. Nos cinco
+motores de banco de rede a §6 de `BANCOS.md` continua declarando o mesmo: `block_on`
+até o fim, sem `select!` por dentro de `esperar_prazo` nos quatro que o têm. O que
+mudou aqui é o único ramo local que deixava um processo vivo depois do Parar — que
+é o ramo que escreve.
 
 ## Gates
 
@@ -242,3 +354,34 @@ finished in 4.22 s** (o um novo é o teste de M5); `cargo test --lib mcp::servid
 → **12 passaram, 0 falharam, finished in 0.12 s**.
 `cargo check --all-targets` → **zero avisos, zero erros**; `npm run build` →
 **OK, sem aviso** (`✓ built in 176 ms`).
+
+## Sexta leitura (2026-12-01): os ponteiros re-derivados
+
+Cada `arquivo:NNN` deste dossiê foi re-aberto contra a árvore de hoje. O que
+estava velho e foi corrigido no corpo do texto: `manager.rs:80`/`138` → `:97`/`:159`
+(o campo `registry` e o `Execucao::nova` que o recebe), `execucao.rs:30`/`112` →
+`:34`/`:116`, `servidor.rs:358`/`368`/`313` → `:359`/`:369`/`:314`,
+`servidor.rs:198` → `:197`, `:424`/`:438` → `:425`/`:439`, `:430` → `:434`,
+`:494`/`:408`/`:500` → `:498`/`:412`/`:504`, `:709` → `:758`,
+`manager.rs:721`/`731`/`354`/`361`/`633` → `:1050`/`:1060`/`:938` (com as chamadas
+em `:391` e `:394`)/`:400`/`:923`, e os três `lib.rs` → `:275-280`, `:278`, `:286`.
+Nenhum deles apontava para uma linha inexistente: apontava para outra coisa do mesmo
+arquivo, que é o erro que o `cargo` não vê.
+
+As portas de hoje, medidas antes de escrever este parágrafo:
+
+```
+$ cd src-tauri && cargo test --lib mcp
+test result: ok. 88 passed; 0 failed; 0 ignored; 0 measured; 782 filtered out; finished in 0.15s
+$ cargo test --lib mcp::servidor
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 857 filtered out; finished in 0.12s
+$ cargo test --lib mcp::manager
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 857 filtered out; finished in 0.08s
+```
+
+88 + 782 = 870, o censo da suíte inteira **naquela árvore** — com M6, abaixo, ele
+passou a 879 e as portas medidas são as daquele bloco, não as de agora. O recorte `mcp::manager` saiu de 4 para
+13 e `mcp::servidor` de 12 para 13 desde a quinta passagem — os testes novos são
+das rodadas seguintes, não desta lista de correções. Continua sem medição o que
+o M5 já declarava: nenhum servidor MCP real foi conectado e nenhuma janela foi
+aberta.

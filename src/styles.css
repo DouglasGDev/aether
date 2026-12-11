@@ -2867,6 +2867,21 @@ details[open] > .talk-tool-head .talk-tool-seta {
   color: #ffd7dd;
 }
 
+/* O corpo do aviso do sistema é prosa, não saída de comando: sai da fonte
+   monoespaçada do `card-out` e entra na do texto da conversa. */
+.card-aviso {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: rgba(4, 8, 14, 0.72);
+  font-size: 13px;
+  line-height: 1.5;
+  color: #c7d2e8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Etiqueta do idioma do código: a faixa do topo é reservada para ela. */
 .card-code[data-linguagem]:not([data-linguagem=""]) {
   padding-top: 26px;

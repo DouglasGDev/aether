@@ -21,8 +21,8 @@ use serde_json::{Map, Value};
 use std::time::Duration;
 
 use super::{
-    Comparacao, Consulta, Cronometro, Filtro, Motor, ResultadoSql,
-    aparar_no_teto, erro_de_prazo, ordem_de, teto_de_leitura,
+    Comparacao, Consulta, Cronometro, Filtro, Motor, Parada, ResultadoSql,
+    aparar_no_teto, correndo_com_parada, erro_de_prazo, ordem_de, teto_de_leitura,
 };
 use crate::bancos::config::Conexao;
 use crate::idiomas::tr;
@@ -36,6 +36,8 @@ pub struct Mongo {
     banco: String,
     /// O prazo que o dono pediu nesta conexão; `None` é sem prazo.
     prazo: Option<std::time::Duration>,
+    /// O «já pode parar» de quem abriu; `None` é a chamada de ninguém que pare.
+    parada: Option<Parada>,
 }
 
 /// Nome de campo que o Mongo aceita como identificador: não vazio e sem `$`
@@ -62,6 +64,21 @@ fn conferir_caminho(nome: &str) -> Result<&str> {
     if nome.is_empty()
         || comando
         || nome.split('.').any(|parte| parte.is_empty() || parte.starts_with('$'))
+    {
+        bail!(tr("erros.bancoCampoInvalido", &[("coluna", nome)]));
+    }
+    Ok(nome)
+}
+
+/// O caminho que uma projeção ou um filtro aceita: segmentos que são nomes, nenhum
+/// vazio e nenhum começando com `$` — que no Mongo é operador da gramática, não
+/// letra de campo. É a régua de `conferir_campo` com os segmentos somados, e feita
+/// de propósito mais frouxa que `conferir_caminho` (a da ordem): aqui um campo
+/// chamado `first name` é legítimo, e recusá-lo seria criar o erro que se veio
+/// evitar.
+fn conferir_caminho_de_campo(nome: &str) -> Result<&str> {
+    let nome = nome.trim();
+    if nome.is_empty() || nome.split('.').any(|parte| parte.is_empty() || parte.starts_with('$'))
     {
         bail!(tr("erros.bancoCampoInvalido", &[("coluna", nome)]));
     }
@@ -132,7 +149,7 @@ fn valor_texto(valor: &Value) -> Result<String> {
 fn filtro_bson(filtro: &Filtro) -> Result<DocBson> {
     let mut consulta = DocBson::new();
     for condicao in filtro {
-        let campo = conferir_campo(&condicao.coluna)?;
+        let campo = conferir_caminho_de_campo(&condicao.coluna)?;
         let pedaco = match condicao.comparacao {
             Comparacao::Igual => {
                 if condicao.valor.is_null() {
@@ -265,6 +282,24 @@ fn bson_para_json(valor: &Bson) -> Value {
     }
 }
 
+/// O valor que um caminho pontuado aponta num documento já convertido. Sem ponto
+/// é a chave de topo, como sempre foi; com ponto, desce segmento por segmento. A
+/// chave literal com ponto dentro do nome ganha precedência sobre a descida: onde
+/// os dois existem, o nome que o documento grafa é o que o documento tem.
+///
+/// Um array no meio do caminho é ausência, não o primeiro elemento dele: escolher
+/// um índice seria devolver um documento que a consulta não pediu.
+fn no_caminho<'a>(raiz: &'a Value, caminho: &str) -> Option<&'a Value> {
+    if let Some(valor) = raiz.get(caminho) {
+        return Some(valor);
+    }
+    let mut atual = raiz;
+    for segmento in caminho.split('.') {
+        atual = atual.get(segmento)?;
+    }
+    Some(atual)
+}
+
 /// O tipo que a amostra viu primeiro para cada campo — o que o cartão mostra
 /// como "tipo" da coluna. O rótulo é o nome do valor BSON, o vocabulário do
 /// próprio banco.
@@ -305,27 +340,36 @@ fn tls_da(conexao: &Conexao) -> Option<Tls> {
     conexao.tls_verificado.then(|| Tls::Enabled(TlsOptions::default()))
 }
 
-/// A espera com o prazo do dono — e sem prazo nenhum quando ele não escreveu
-/// um. O `timeout` nasce DENTRO do `block_on`: o `Sleep` do prazo não se
-/// constrói fora de um agendador.
+/// A espera com o prazo do dono — e com o «já pode parar» de quem chamou. Sem
+/// prazo nenhum quando ele não escreveu um. O `timeout` nasce DENTRO do
+/// `block_on`: o `Sleep` do prazo não se constrói fora de um agendador.
+///
+/// A parada não é um terceiro relógio: não tem número e vence o prazo porque é o
+/// dono da conversa dizendo que a resposta não vale mais. Aqui ela pega também o
+/// `server_selection_timeout` de dez segundos do `Client`, que é o que segurava a
+/// conversa quando o cadastro apontava para um Mongo que não respondia.
 fn esperar_prazo<T>(
     runtime: &'static tokio::runtime::Runtime,
     prazo: Option<std::time::Duration>,
+    parada: Option<Parada>,
     futuro: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    runtime.block_on(async move {
+    runtime.block_on(correndo_com_parada(parada, async move {
         match prazo {
             Some(prazo) => tokio::time::timeout(prazo, futuro)
                 .await
                 .map_err(|_| erro_de_prazo(prazo))?,
             None => futuro.await,
         }
-    })
+    }))?
 }
 
 
 impl Mongo {
-    pub fn abrir(conexao: &Conexao) -> Result<Self> {
+    pub fn abrir(conexao: &Conexao, parada: Option<Parada>) -> Result<Self> {
+        // Construir o `Client` não toca a rede, mas monta a tarefa do driver — e
+        // de um turno que já pediu para parar não há nada a montar.
+        super::conferir_parada(&parada)?;
         if conexao.banco.trim().is_empty() {
             bail!(tr("erros.bancoNomeBancoFaltando", &[]));
         }
@@ -361,6 +405,7 @@ impl Mongo {
             cliente,
             banco: conexao.banco.trim().to_string(),
             prazo: super::prazo_de(conexao),
+            parada,
         })
     }
 
@@ -371,7 +416,7 @@ impl Mongo {
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
         let pedida = fonte.trim().to_string();
-        let nomes = esperar_prazo(self.runtime, self.prazo, {
+        let nomes = esperar_prazo(self.runtime, self.prazo, self.parada.clone(), {
             let procurada = pedida.clone();
             async move {
                 cliente
@@ -415,7 +460,7 @@ impl Motor for Mongo {
     fn fontes(&mut self) -> Result<Vec<String>> {
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        esperar_prazo(self.runtime, self.prazo, async move {
+        esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async move {
             let mut nomes = cliente
                 .database(&banco)
                 .list_collection_names()
@@ -431,7 +476,7 @@ impl Motor for Mongo {
 
     fn colunas(&mut self, fonte: &str) -> Result<Vec<(String, String)>> {
         let colecao = self.colecao_conferida(fonte)?;
-        let amostra = esperar_prazo(self.runtime, self.prazo, self.amostrar(&colecao))?;
+        let amostra = esperar_prazo(self.runtime, self.prazo, self.parada.clone(), self.amostrar(&colecao))?;
         Ok(amostra)
     }
 
@@ -450,7 +495,7 @@ impl Motor for Mongo {
         // apenas pista para preservar a caixa dos nomes que viu; não fecha o
         // conjunto de campos que a coleção pode ter.
         let amostra = if colunas_pedidas.is_empty() || ordem.is_some() {
-            Some(esperar_prazo(self.runtime, self.prazo, self.amostrar(&colecao))?)
+            Some(esperar_prazo(self.runtime, self.prazo, self.parada.clone(), self.amostrar(&colecao))?)
         } else {
             None
         };
@@ -464,10 +509,7 @@ impl Motor for Mongo {
         } else {
             colunas_pedidas
                 .iter()
-                .map(|c| {
-                    conferir_campo(c)?;
-                    Ok(c.trim().to_string())
-                })
+                .map(|c| Ok(conferir_caminho_de_campo(c)?.to_string()))
                 .collect::<Result<Vec<_>>>()?
         };
         let alvo = self
@@ -496,7 +538,7 @@ impl Motor for Mongo {
         // A busca e o despejo do cursor cabem numa espera só, sem relógio: o
         // cursor é despejado até o fim, e quem desiste é o Parar do turno.
         let colunas_da_linha = pedidas.clone();
-        let saida = esperar_prazo(self.runtime, self.prazo, async move {
+        let saida = esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async move {
             let mut cursor = achado.await.map_err(erro)?;
             let mut linhas: Vec<Vec<Value>> = Vec::new();
             while linhas.len() < teto_de_leitura(limite) {
@@ -504,14 +546,17 @@ impl Motor for Mongo {
                     break;
                 }
                 let documento = cursor.deserialize_current().map_err(erro)?;
+                // O documento inteiro vira JSON uma vez por linha. A projeção de um
+                // caminho pontuado chega do servidor embrulhada nos pais
+                // (`{"Perfil":{"cidade":…}}`), então ler a chave por nome plano
+                // devolve nulo para um campo que o Mongo devolveu — o trabalho está
+                // feito do outro lado e jogado fora daqui.
+                let raiz = bson_para_json(&Bson::Document(documento));
                 linhas.push(
                     colunas_da_linha
                         .iter()
                         .map(|coluna| {
-                            documento
-                                .get(coluna)
-                                .map(bson_para_json)
-                                .unwrap_or(Value::Null)
+                            no_caminho(&raiz, coluna).cloned().unwrap_or(Value::Null)
                         })
                         .collect(),
                 );
@@ -527,7 +572,7 @@ impl Motor for Mongo {
         let consulta = filtro_bson(filtro)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        esperar_prazo(self.runtime, self.prazo, async move {
+        esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -542,7 +587,7 @@ impl Motor for Mongo {
         let documento = documento_de(valores)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        esperar_prazo(self.runtime, self.prazo, async move {
+        esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -573,7 +618,7 @@ impl Motor for Mongo {
         let consulta = filtro_bson(filtro)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        let atualizadas = esperar_prazo(self.runtime, self.prazo, async move {
+        let atualizadas = esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -592,7 +637,7 @@ impl Motor for Mongo {
         let consulta = filtro_bson(filtro)?;
         let cliente = self.cliente.clone();
         let banco = self.banco.clone();
-        let apagadas = esperar_prazo(self.runtime, self.prazo, async move {
+        let apagadas = esperar_prazo(self.runtime, self.prazo, self.parada.clone(), async move {
             cliente
                 .database(&banco)
                 .collection::<DocBson>(&colecao)
@@ -691,6 +736,77 @@ mod tests {
         }
     }
 
+    /// A projeção de um caminho pontuado é resolvida pelo servidor, que devolve o
+    /// campo embrulhado nos pais (`Perfil.cidade` chega como
+    /// `{"Perfil":{"cidade":…}}`). Ler por nome plano devolvia nulo para um campo
+    /// que o Mongo devolveu — o trabalho feito do outro lado, jogado fora daqui.
+    /// Uma chave literal que tem ponto dentro do nome manda sobre a descida, e um
+    /// array no meio do caminho é ausência: escolher um índice seria devolver um
+    /// documento que a consulta não pediu.
+    #[test]
+    fn um_caminho_pontuado_busca_o_campo_aninhado() {
+        let raiz = json!({
+            "_id": "0123456789abcdef01234567",
+            "first name": "Douglas",
+            "Perfil": { "cidade": "Sinop", "endereco": { "cep": "78550-000" } },
+            "itens": [ { "nome": "arroz" } ],
+        });
+        assert_eq!(no_caminho(&raiz, "_id"), Some(&json!("0123456789abcdef01234567")));
+        assert_eq!(no_caminho(&raiz, "first name"), Some(&json!("Douglas")));
+        assert_eq!(no_caminho(&raiz, "Perfil.cidade"), Some(&json!("Sinop")));
+        assert_eq!(no_caminho(&raiz, "Perfil.endereco.cep"), Some(&json!("78550-000")));
+        // O pai pedido inteiro continua sendo o objeto inteiro, como era.
+        assert_eq!(
+            no_caminho(&raiz, "Perfil"),
+            Some(&json!({ "cidade": "Sinop", "endereco": { "cep": "78550-000" } }))
+        );
+        // Ausência é ausência nos dois sentidos do caminho.
+        assert_eq!(no_caminho(&raiz, "Perfil.pais"), None);
+        assert_eq!(no_caminho(&raiz, "itens.nome"), None);
+        assert_eq!(no_caminho(&raiz, "Perfil."), None);
+        assert_eq!(no_caminho(&raiz, ".Perfil"), None);
+
+        // Nome literal com ponto vence a descida — é o nome que o documento grafa.
+        let literal = json!({ "a.b": 1, "a": { "b": 2 } });
+        assert_eq!(no_caminho(&literal, "a.b"), Some(&json!(1)));
+        assert_eq!(no_caminho(&literal, "a"), Some(&json!({ "b": 2 })));
+    }
+
+    /// O mesmo caminho que a ordem aceita vale para projeção e filtro, com uma
+    /// regra a menos: a ordem não pode levar espaço porque chega de um texto que
+    /// pode ser SQL, o nome de campo pode. `$` em qualquer segmento e segmento
+    /// vazio continuam barrados — são a gramática do Mongo, não letra de campo.
+    #[test]
+    fn o_caminho_de_campo_aceita_espaco_e_recusa_operador_em_qualquer_segmento() {
+        for nome in [
+            "cidade",
+            "Perfil.cidade",
+            "Perfil.endereco.cep",
+            "first name",
+            "Perfil.first name",
+        ] {
+            assert_eq!(conferir_caminho_de_campo(nome).unwrap(), nome, "{nome}");
+        }
+        for entrada in [
+            "",
+            "   ",
+            ".Perfil",
+            "Perfil.",
+            "Perfil..cidade",
+            "$where",
+            "Perfil.$where",
+            "Perfil.$",
+        ] {
+            let erro = conferir_caminho_de_campo(entrada)
+                .expect_err("{entrada} não poderia virar nome de campo")
+                .to_string();
+            assert!(
+                erro.contains(entrada.trim()),
+                "{entrada}: o motivo não diz qual campo foi recusado: {erro}"
+            );
+        }
+    }
+
     /// Sem prazo no cadastro, uma ida longa volta com o resultado; com prazo, o
     /// relógio que corta é o do dono, e o erro diz o número dele.
     #[test]
@@ -700,11 +816,213 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             Ok::<u32, anyhow::Error>(7)
         };
-        assert_eq!(esperar_prazo(runtime, None, ida()).expect("sem prazo, a ida termina"), 7);
+        assert_eq!(
+            esperar_prazo(runtime, None, None, ida()).expect("sem prazo, a ida termina"),
+            7
+        );
 
-        let erro = esperar_prazo(runtime, Some(std::time::Duration::from_millis(20)), ida())
-            .expect_err("com prazo, o relógio do dono corta");
+        let erro = esperar_prazo(
+            runtime,
+            Some(std::time::Duration::from_millis(20)),
+            None,
+            ida(),
+        )
+        .expect_err("com prazo, o relógio do dono corta");
         assert!(erro.to_string().contains('0'), "a frase do prazo diz o número: {erro}");
+    }
+
+    /// Os cinco motores de rede recebiam a parada do turno e faziam de conta. A
+    /// corrida está em `motor::correndo_com_parada`; os três primeiros testes são
+    /// dela daqui de dentro, no desenho medido em `mysql.rs`. O Mongo é o único em
+    /// que a construção do `Client` não fala com o mundo, então a quarta prova é a
+    /// do fio inteiro: uma `fontes()` de verdade contra uma porta fechada.
+    #[test]
+    fn a_parada_do_turno_corta_a_espera_de_um_servidor_mudo() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let partida = std::time::Instant::now();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(std::sync::Arc::new(|| true)),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("parada acesa não espera o servidor");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// A parada que acende durante a espera — o `Parar` apertado no meio da
+    /// consulta. O contador de leituras prova que a espera pergunta de novo.
+    #[test]
+    fn a_parada_acendida_no_meio_da_espera_corta_a_espera() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let lidas = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contador = lidas.clone();
+        let parada: super::super::Parada = std::sync::Arc::new(move || {
+            contador.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3
+        });
+        let partida = std::time::Instant::now();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("a parada acendeu no meio da espera");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(5),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+        assert!(
+            lidas.load(std::sync::atomic::Ordering::Relaxed) >= 3,
+            "a parada foi lida {} vezes",
+            lidas.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    /// A parada baixa deixa a ida chegar; sem este teste, um `ate_parada` que
+    /// acorda sem olhar quem chamou cortaria toda consulta normal.
+    #[test]
+    fn a_parada_baixa_deixa_a_consulta_chegar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let parada: super::super::Parada = std::sync::Arc::new(|| false);
+        let resultado = esperar_prazo(
+            runtime,
+            None,
+            Some(parada),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                Ok::<u32, anyhow::Error>(7)
+            },
+        );
+        assert_eq!(resultado.expect("a ida termina"), 7);
+    }
+
+    /// O fio inteiro, e é o único teste desta roda que atravessa o `self.parada`:
+    /// a conexão nasce com a parada baixa — o `abrir` do Mongo não fala com o
+    /// mundo, e a guarda dele tem de deixar construir o cliente —, o `Parar`
+    /// acende entre uma chamada e outra, e `fontes()` abre a viagem com ela acesa.
+    /// O que tem de voltar é o cancelamento, e não o `server_selection_timeout` de
+    /// dez segundos que o cadastro pagaria com a parada ignorada. O Motor fica na
+    /// pilha: um `Client` do Mongo segura a tarefa do driver, e o agendador é o do
+    /// processo — desligá-lo derrubaria as idas de outras conversas.
+    #[test]
+    fn a_parada_chega_na_viagem_do_motor() {
+        let mut conexao = conexao_de_teste(Tipo::Mongo);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let acesa = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = acesa.clone();
+        let parada: super::super::Parada =
+            std::sync::Arc::new(move || marca.load(std::sync::atomic::Ordering::Relaxed));
+        let mut motor = Mongo::abrir(&conexao, Some(parada))
+            .expect("parada baixa: abrir não fala com o servidor");
+        acesa.store(true, std::sync::atomic::Ordering::Relaxed);
+        let partida = std::time::Instant::now();
+        let erro = motor
+            .fontes()
+            .expect_err("parada acesa não espera a seleção de servidor");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
+    }
+
+    /// O `poll` da viagem é onde o driver fala com o mundo: uma parada já acesa
+    /// não pode deixar a ida começar. É o teste que entrega a ordem leitura/tick
+    /// dentro de `ate_parada`, e o mesmo que existe nos outros três assíncronos.
+    #[test]
+    fn uma_parada_ja_acendida_nao_deixa_a_ida_comecar() {
+        let runtime = super::super::agendador().expect("o agendador do processo nasce");
+        let polida = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = polida.clone();
+        let erro = esperar_prazo(
+            runtime,
+            None,
+            Some(std::sync::Arc::new(|| true)),
+            async move {
+                marca.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok::<u32, anyhow::Error>(7)
+            },
+        )
+        .expect_err("parada acesa devolve resultado mesmo assim");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            !polida.load(std::sync::atomic::Ordering::Relaxed),
+            "a viagem foi polida com a parada já acesa"
+        );
+    }
+
+    /// A guarda do `abrir` é o `conferir_parada` compartilhado com o Oracle, e ela
+    /// é a primeira coisa da função — o que o controle negativo prova: o banco está
+    /// vazio de propósito, e sem a guarda a resposta voltaria sendo o nome faltando
+    /// do cadastro, não o cancelamento do turno.
+    #[test]
+    fn a_parada_corta_antes_de_montar_o_cliente() {
+        let mut conexao = conexao_de_teste(Tipo::Mongo);
+        conexao.banco = "".into();
+        let erro = match Mongo::abrir(&conexao, Some(std::sync::Arc::new(|| true))) {
+            Ok(_) => panic!("com a parada acesa, nada deveria ser montado"),
+            Err(erro) => erro,
+        };
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+    }
+
+    /// A outra metade do par, medida: com a parada baixa, a mesma ficha vazia
+    /// responde pelo cadastro, não pelo turno. É o que mostra que o teste acima
+    /// corta por causa da guarda e não por acaso do `banco` vazio.
+    #[test]
+    fn sem_a_parada_a_mesma_ficha_reclama_o_cadastro() {
+        let mut conexao = conexao_de_teste(Tipo::Mongo);
+        conexao.banco = "".into();
+        let erro = match Mongo::abrir(&conexao, Some(std::sync::Arc::new(|| false))) {
+            Ok(_) => panic!("sem nome de banco não há coleção a montar"),
+            Err(erro) => erro,
+        };
+        assert_eq!(erro.to_string(), tr("erros.bancoNomeBancoFaltando", &[]));
+    }
+
+    /// A segunda viagem do Mongo, e ela é um site diferente do `fontes()`: a
+    /// conferência da fonte antes de descrever coluna nenhuma cai no
+    /// `colecao_conferida`, que é outra chamada ao `esperar_prazo`. Cobrir só o
+    /// `fontes()` deixaria este voltando a esperar os dez segundos do
+    /// `server_selection_timeout` — o `colunas()` é o que o modelo mais chama.
+    #[test]
+    fn a_parada_chega_na_conferencia_da_fonte() {
+        let mut conexao = conexao_de_teste(Tipo::Mongo);
+        conexao.host = "127.0.0.1".into();
+        conexao.porta = Some(59999);
+        let acesa = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = acesa.clone();
+        let parada: super::super::Parada =
+            std::sync::Arc::new(move || marca.load(std::sync::atomic::Ordering::Relaxed));
+        let mut motor = Mongo::abrir(&conexao, Some(parada))
+            .expect("parada baixa: abrir não fala com o servidor");
+        acesa.store(true, std::sync::atomic::Ordering::Relaxed);
+        let partida = std::time::Instant::now();
+        let erro = motor
+            .colunas("Peça")
+            .expect_err("parada acesa não espera a conferência da fonte");
+        assert_eq!(erro.to_string(), tr("erros.pedidoCancelado", &[]));
+        assert!(
+            partida.elapsed() < std::time::Duration::from_secs(1),
+            "cortou depois de {:?}",
+            partida.elapsed()
+        );
     }
 
     /// Uma chave `$` no valor é operador da gramática do Mongo, não dado:
@@ -770,17 +1088,20 @@ mod tests {
     /// O que só um servidor de verdade responde: com a flag ligada, um Mongo
     /// que não fala TLS tem de recusar a conexão; um que fala TLS com
     /// certificado auto-assinado tem de ser barrado pela cadeia. Ignorado
-    /// porque não há mongod nesta máquina.
+    /// porque o cadastro de teste não é um servidor.
     ///
     /// A abertura do cliente do Mongo é preguiçosa: ela não toca a rede, então
     /// o que se mede sem servidor é a opção que o cliente recebeu — o aperto de
-    /// mão só existe contra um mongod de verdade.
+    /// mão só existe contra um mongod de verdade. A sonda viva (`motor::vivo`)
+    /// correu contra um mongod 8.0 sem TLS e leu o catálogo dele; ela não
+    /// exercita este caminho, porque a imagem de casa sobe sem `--tlsMode` (§8
+    /// de `docs/melhorias/BANCOS.md`).
     #[ignore = "precisa de um servidor Mongo real com --tlsMode; sem ele não há aperto de mão para medir"]
     #[test]
     fn tls_conferido_so_falha_com_servidor_verdadeiro() {
         let mut conferida = conexao_de_teste(Tipo::Mongo);
         conferida.tls_verificado = true;
-        assert!(Mongo::abrir(&conferida).is_ok(), "abrir é preguiçoso: nada de rede aqui");
+        assert!(Mongo::abrir(&conferida, None).is_ok(), "abrir é preguiçoso: nada de rede aqui");
         assert_eq!(tls_da(&conferida), Some(Tls::Enabled(TlsOptions::default())));
     }
 }

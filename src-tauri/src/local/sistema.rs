@@ -79,6 +79,15 @@ fn disco(_caminho: &Path) -> Option<(u64, u64)> {
     None
 }
 
+/// Bytes livres no volume que hospedaria `caminho`. A medição é do volume, não da
+/// pasta: ela vale antes de a pasta existir, que é exatamente quando ela precisa
+/// ser consultada — um download de dezenas de gigabytes não descobre o disco cheio
+/// no nonagésimo nono por cento. `None` é ausência de medição, não espaço zero:
+/// fora do Windows não há número, e inventar um recusaria remessas que cabem.
+pub fn espaco_livre(caminho: &Path) -> Option<u64> {
+    disco(caminho).map(|(_, livre)| livre)
+}
+
 pub fn informacoes(pastas: &Pastas) -> Result<Saida> {
     let mut linhas: Vec<Par> = Vec::new();
     linhas.push(Par::texto(tr("sistema.sistemaOperacional", &[]), nome_do_sistema()));

@@ -559,11 +559,38 @@ mod tests {
     use rmcp::transport::StreamableHttpClientTransport;
     use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::RwLock;
+
+    static CONTADOR: AtomicUsize = AtomicUsize::new(0);
+
+    /// A pasta do fixture vive o tempo do teste e morre com ele: o `Drop` do
+    /// guarda remove a raiz, então nada órfão fica no Temp da máquina.
+    struct Temporaria(PathBuf);
+
+    impl Drop for Temporaria {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// O nome leva pid **e** contador, e é preciso os dois. Só o pid daria a
+    /// mesma raiz para dois testes do mesmo processo — um apagaria a pasta
+    /// enquanto o outro ainda lê — e a raiz da corrida anterior, feita sob outro
+    /// pid, jamais seria alcançada por nenhuma limpeza de entrada. Varredura por
+    /// idade está fora: dois binários de teste simultâneos apagariam um ao outro
+    /// o fixture, a colisão registrada em `docs/melhorias/CONC3.md` §7.
+    fn raiz_de_teste() -> (PathBuf, Temporaria) {
+        let n = CONTADOR.fetch_add(1, Ordering::Relaxed);
+        let raiz = std::env::temp_dir().join(format!("aether-servidor-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).expect("pasta de teste");
+        (raiz.clone(), Temporaria(raiz))
+    }
 
     /// Um publicador com gate de verdade e pasta concedida de verdade: o mesmo
     /// objeto que roda no aplicativo, montado com o mínimo de arranjo.
-    fn publicador(modo: AgentMode) -> (Publicador, PathBuf) {
+    fn publicador(modo: AgentMode) -> (Publicador, PathBuf, Temporaria) {
         publicador_com_grafo(modo, None)
     }
 
@@ -573,9 +600,9 @@ mod tests {
     fn publicador_com_grafo(
         modo: AgentMode,
         allowlist: Option<Vec<String>>,
-    ) -> (Publicador, PathBuf) {
-        let (publicador, raiz, _) = publicador_com_eventos(modo, allowlist);
-        (publicador, raiz)
+    ) -> (Publicador, PathBuf, Temporaria) {
+        let (publicador, raiz, _, guarda) = publicador_com_eventos(modo, allowlist);
+        (publicador, raiz, guarda)
     }
 
     fn publicador_com_eventos(
@@ -585,10 +612,10 @@ mod tests {
         Publicador,
         PathBuf,
         tokio::sync::broadcast::Receiver<crate::mcp::manager::McpEvent>,
+        Temporaria,
     ) {
         let (eventos, receber) = tokio::sync::broadcast::channel(8);
-        let raiz = std::env::temp_dir().join(format!("aether-servidor-{}", std::process::id()));
-        std::fs::create_dir_all(&raiz).expect("pasta de teste");
+        let (raiz, guarda) = raiz_de_teste();
         let pastas = Arc::new(RwLock::new(Pastas {
             raizes: vec![raiz.clone()],
         }));
@@ -613,7 +640,7 @@ mod tests {
             Arc::new(raiz.join("bancos.json")),
             Arc::new(raiz.join("resultados")),
         );
-        (Publicador::novo(execucao), raiz, receber)
+        (Publicador::novo(execucao), raiz, receber, guarda)
     }
 
     type Cliente = rmcp::service::RunningService<rmcp::RoleClient, ()>;
@@ -631,7 +658,7 @@ mod tests {
 
     #[test]
     fn o_estado_inativo_mostra_o_catalogo_inteiro_sem_endereco() {
-        let (publicador, _) = publicador(AgentMode::FullAccess);
+        let (publicador, _, _guarda) = publicador(AgentMode::FullAccess);
         let estado = publicador.estado();
         assert!(!estado.ativa);
         assert_eq!(estado.url, "");
@@ -651,7 +678,7 @@ mod tests {
     /// grafo desligou.
     #[test]
     fn a_contagem_do_estado_e_o_recorte_do_grafo() {
-        let (publicador, _) = publicador_com_grafo(
+        let (publicador, _, _guarda) = publicador_com_grafo(
             AgentMode::FullAccess,
             Some(vec!["ler_arquivo".into(), "info_sistema".into()]),
         );
@@ -707,7 +734,7 @@ mod tests {
 
     #[tokio::test]
     async fn abrir_e_idempotente_e_fechar_solta_a_porta() {
-        let (publicador, _) = publicador(AgentMode::FullAccess);
+        let (publicador, _, _guarda) = publicador(AgentMode::FullAccess);
         let (primeiro, token) = publicador.abrir().await.expect("abre");
         let (de_novo, outro_token) = publicador.abrir().await.expect("abre de novo");
         assert_eq!(primeiro, de_novo, "abrir duas vezes não muda a porta");
@@ -730,7 +757,7 @@ mod tests {
     #[tokio::test]
     async fn fechar_corta_a_conexao_que_ja_estava_aberta() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (publicador, _) = publicador(AgentMode::FullAccess);
+        let (publicador, _, _guarda) = publicador(AgentMode::FullAccess);
         let (estado, token) = publicador.abrir().await.expect("abre");
         let mut soquete = tokio::net::TcpStream::connect(("127.0.0.1", estado.porta))
             .await
@@ -804,7 +831,7 @@ mod tests {
 
     #[tokio::test]
     async fn o_cliente_do_aplicativo_descobre_e_roda_uma_ferramenta() {
-        let (publicador, _) = publicador(AgentMode::FullAccess);
+        let (publicador, _, _guarda) = publicador(AgentMode::FullAccess);
         let (estado, token) = publicador.abrir().await.expect("abre");
         let cliente = conectar(&estado.url, &token).await.expect("conecta");
 
@@ -844,7 +871,7 @@ mod tests {
 
     #[tokio::test]
     async fn sem_o_token_nao_ha_mao_apertada() {
-        let (publicador, _) = publicador(AgentMode::FullAccess);
+        let (publicador, _, _guarda) = publicador(AgentMode::FullAccess);
         let (estado, _) = publicador.abrir().await.expect("abre");
         assert!(
             conectar(&estado.url, "um-token-que-ninguem-emitiu")
@@ -859,7 +886,7 @@ mod tests {
     /// rodar: no modo Plan uma escrita não chega ao disco.
     #[tokio::test]
     async fn no_plan_a_escrita_publicada_nao_roda() {
-        let (publicador, raiz) = publicador(AgentMode::Plan);
+        let (publicador, raiz, _guarda) = publicador(AgentMode::Plan);
         let (estado, token) = publicador.abrir().await.expect("abre");
         let cliente = conectar(&estado.url, &token).await.expect("conecta");
         let alvo = raiz.join("proibido.txt");
@@ -889,7 +916,7 @@ mod tests {
     /// `FullAccess` no cliente não reabre o que o usuário fechou na tela.
     #[tokio::test]
     async fn o_recorte_do_grafo_vale_na_placa_publicada() {
-        let (publicador, raiz) = publicador_com_grafo(
+        let (publicador, raiz, _guarda) = publicador_com_grafo(
             AgentMode::FullAccess,
             Some(vec!["ler_arquivo".into(), "info_sistema".into()]),
         );
@@ -949,7 +976,8 @@ mod tests {
         use crate::mcp::manager::McpEvent;
         use rmcp::model::{RequestMetaObject, RequestParamsMeta};
 
-        let (publicador, raiz, mut eventos) = publicador_com_eventos(AgentMode::Default, None);
+        let (publicador, raiz, mut eventos, _guarda) =
+            publicador_com_eventos(AgentMode::Default, None);
         let (estado, token) = publicador.abrir().await.expect("abre");
         let cliente = conectar(&estado.url, &token).await.expect("conecta");
         let alvo = raiz.join("publicada-cancelada.txt");
