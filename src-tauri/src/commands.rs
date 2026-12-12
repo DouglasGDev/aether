@@ -2426,6 +2426,54 @@ pub fn rede_ajustar(state: State<'_, AppState>, ativa: bool) -> Result<EstadoRed
     Ok(estado_rede())
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// CLIPBOARD — histórico, fixar, remover, colar
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[tauri::command]
+pub fn clipboard_historico() -> Vec<crate::clipboard::ClipboardItem> {
+    crate::clipboard::ler_clipboard()
+}
+
+#[tauri::command]
+pub fn clipboard_fixar(id: u64) -> bool {
+    crate::clipboard::fixar_item(id)
+}
+
+#[tauri::command]
+pub fn clipboard_remover(id: u64) -> bool {
+    crate::clipboard::remover_item(id)
+}
+
+#[tauri::command]
+pub fn clipboard_limpar() {
+    crate::clipboard::limpar_historico();
+}
+
+#[tauri::command]
+pub fn clipboard_colar(texto: String) -> bool {
+    crate::clipboard::escrever_clipboard(&texto)
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SYSTEM UTILS — info sistema, rede, processos
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[tauri::command]
+pub fn sistema_info() -> crate::system_utils::InfoSistema {
+    crate::system_utils::info_sistema()
+}
+
+#[tauri::command]
+pub fn sistema_rede() -> crate::system_utils::InfoRede {
+    crate::system_utils::info_rede()
+}
+
+#[tauri::command]
+pub fn sistema_processos() -> Vec<crate::system_utils::ProcessoInfo> {
+    crate::system_utils::lista_processos()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,8 @@ import {
   type Atalho,
   type Mencao,
 } from "../lib/atalhos";
+import { avaliarExpressao, formatarResultado } from "../lib/calculadora";
+import { contarTexto } from "../lib/devtools";
 import { useT } from "../lib/i18n";
 import { useFecharComEscape } from "../lib/teclado";
 import { Icon } from "./Icon";
@@ -183,6 +185,20 @@ export function IntentBar({
   const escuta =
     microfone && ouvindo ? t("voz.gravando") : transcrevendo ? t("geral.carregando") : t("app.fale");
 
+  // Calculadora inline: detecta expressão matemática e mostra resultado.
+  const calcResult = useMemo(() => {
+    if (value.startsWith("/") || value.startsWith("@")) return null;
+    const resultado = avaliarExpressao(value);
+    if (resultado === null) return null;
+    return formatarResultado(resultado);
+  }, [value]);
+
+  // Smart input: contador discreto que aparece quando o texto tem substância.
+  const inputStats = useMemo(() => {
+    if (value.length < 20 || value.startsWith("/") || value.startsWith("@")) return null;
+    return contarTexto(value);
+  }, [value]);
+
   return (
     <form
       ref={raiz}
@@ -221,6 +237,23 @@ export function IntentBar({
         }}
         onKeyDown={teclar}
       />
+      {calcResult && (
+        <span
+          className="inline-calc"
+          title="Clique para copiar"
+          onClick={() => {
+            navigator.clipboard.writeText(calcResult);
+          }}
+        >
+          <Icon name="calculadora" className="inline-calc-icon" />
+          = {calcResult}
+        </span>
+      )}
+      {inputStats && !calcResult && (
+        <span className="input-stats">
+          {inputStats.palavras}p · {inputStats.caracteres}c
+        </span>
+      )}
       {folha && (
         <div
           ref={lista}

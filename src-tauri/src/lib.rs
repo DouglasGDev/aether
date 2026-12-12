@@ -2,6 +2,7 @@ pub mod ai;
 pub mod agenda;
 pub mod bancada;
 pub mod bancos;
+pub mod clipboard;
 pub mod commands;
 pub mod config;
 pub mod connectors;
@@ -14,6 +15,7 @@ pub mod mcp;
 pub mod permissions;
 pub mod runtime;
 pub mod state;
+pub mod system_utils;
 pub mod voz;
 
 use config::McpConfig;
@@ -30,6 +32,8 @@ use tokio::sync::broadcast::error::RecvError;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let config_path = Arc::new(app.path().app_config_dir()?.join("mcp.json"));
             let config = Arc::new(Mutex::new(McpConfig::load(&config_path)?));
@@ -153,6 +157,8 @@ pub fn run() {
             agenda::instalar(app.path().app_config_dir()?.join(agenda::ARQUIVO));
             let mut events = manager.subscribe();
             let relogio = handle.clone();
+            let clip_handle = handle.clone();
+            let gs_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     match events.recv().await {
@@ -185,6 +191,30 @@ pub fn run() {
                     }
                 }
             });
+
+            // Clipboard: inicializa o estado e começa a monitorar a área de
+            // transferência. A cada segundo, compara o texto atual com o último
+            // conhecido e emite evento quando algo novo é copiado.
+            clipboard::init();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tick.tick().await;
+                    clipboard::verificar_novo(&clip_handle);
+                }
+            });
+
+            // Global shortcut: Ctrl+Space invoca o Aether de qualquer lugar.
+            // O handler é registrado aqui; o frontend escuta o evento
+            // "global-shortcut" e abre a Command Palette.
+            {
+                use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+                let _ = app.global_shortcut().on_shortcut("CmdOrCtrl+Space", move |_id, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        let _ = gs_handle.emit("global-shortcut", "toggle");
+                    }
+                });
+            }
 
             Ok(())
         })
@@ -282,6 +312,14 @@ pub fn run() {
             commands::bancada_cancelar,
             commands::rede_estado,
             commands::rede_ajustar,
+            commands::clipboard_historico,
+            commands::clipboard_fixar,
+            commands::clipboard_remover,
+            commands::clipboard_limpar,
+            commands::clipboard_colar,
+            commands::sistema_info,
+            commands::sistema_rede,
+            commands::sistema_processos,
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Aether")

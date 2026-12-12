@@ -1151,3 +1151,54 @@ export interface EstadoRede {
   hosts: string[];
   consultas: number;
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// CLIPBOARD HISTORY
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface ClipboardItem {
+  id: number;
+  kind: string;
+  text: string | null;
+  preview: string;
+  timestamp_ms: number;
+  pinned: boolean;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SYSTEM UTILS
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface InfoSistema {
+  cpu_nome: string;
+  cpu_cores: number;
+  ram_total_mb: number;
+  ram_uso_mb: number;
+  ram_pct: number;
+  discos: DiscoInfo[];
+}
+
+export interface DiscoInfo {
+  letra: string;
+  nome: string;
+  total_gb: number;
+  livre_gb: number;
+  uso_pct: number;
+}
+
+export interface InfoRede {
+  interfaces: InterfaceRede[];
+}
+
+export interface InterfaceRede {
+  nome: string;
+  ip: string;
+  tipo: string;
+  ativa: boolean;
+}
+
+export interface ProcessoInfo {
+  pid: number;
+  nome: string;
+  memoria_mb: number;
+}

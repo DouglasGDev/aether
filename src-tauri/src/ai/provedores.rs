@@ -307,6 +307,21 @@ impl Ajustes {
     pub fn encontrado(&self, id: &str) -> Option<&Provedor> {
         self.provedores.iter().find(|p| p.id == id)
     }
+
+    /// O provedor que o turno vai usar: `Local` se `ativo` é "local" ou não está
+    /// na lista, `Remoto` se está. A escolha morta (id que sumiu) volta para
+    /// `Local`: a placa é a escolha de casa, e um id que não existe mais não
+    /// pode ser a razão de o assistente sumir.
+    pub fn fonte(&self) -> Fonte {
+        if self.ativo == LOCAL {
+            Fonte::Local
+        } else {
+            match self.encontrado(&self.ativo) {
+                Some(provedor) => Fonte::Remoto(provedor),
+                None => Fonte::Local,
+            }
+        }
+    }
 }
 
 /// A decisão do cadastro, já resolvida. É o tipo que o turno lê: ele não

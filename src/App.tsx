@@ -2,6 +2,7 @@ import { Component, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRe
 import type { ReactNode } from "react";
 import { AppMenu, type Marca } from "./components/AppMenu";
 import { type TelaAjuste } from "./lib/telas";
+import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { ArgumentForm } from "./components/ArgumentForm";
 import { CapabilityCards } from "./components/CapabilityCards";
@@ -89,6 +90,27 @@ const ServerDialog = lazy(() =>
 const VozDialog = lazy(() =>
   import("./components/VozDialog").then((m) => ({ default: m.VozDialog })),
 );
+const ClipboardDialog = lazy(() =>
+  import("./components/ClipboardDialog").then((m) => ({ default: m.ClipboardDialog })),
+);
+const SystemPanel = lazy(() =>
+  import("./components/SystemPanel").then((m) => ({ default: m.SystemPanel })),
+);
+const QuickLinksDialog = lazy(() =>
+  import("./components/QuickLinksDialog").then((m) => ({ default: m.QuickLinksDialog })),
+);
+const FloatingMode = lazy(() =>
+  import("./components/FloatingMode").then((m) => ({ default: m.FloatingMode })),
+);
+const DevToolsDialog = lazy(() =>
+  import("./components/DevToolsDialog").then((m) => ({ default: m.DevToolsDialog })),
+);
+const SnippetsDialog = lazy(() =>
+  import("./components/SnippetsDialog").then((m) => ({ default: m.SnippetsDialog })),
+);
+const TimerDialog = lazy(() =>
+  import("./components/TimerDialog").then((m) => ({ default: m.TimerDialog })),
+);
 
 /// `Chats` é a folha que o item de performance pede memoizada, mas o arquivo é
 /// de outro front e editá-lo abriria conflito. O `memo` entra aqui, no import,
@@ -175,6 +197,14 @@ export default function App() {
   /// com os mesmos números, e a próxima rodada faz a linha voltar sozinha.
   const [rodadaOculta, setRodadaOculta] = useState(false);
   const [showBancos, setShowBancos] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [showClipboard, setShowClipboard] = useState(false);
+  const [showSystem, setShowSystem] = useState(false);
+  const [showQuickLinks, setShowQuickLinks] = useState(false);
+  const [showDevTools, setShowDevTools] = useState(false);
+  const [showSnippets, setShowSnippets] = useState(false);
+  const [showTimer, setShowTimer] = useState(false);
+  const [flutuante, setFlutuante] = useState(false);
   /// A rodada da bancada mora aqui, não no dialog. A folha é desmontada quando
   /// fecha, e com ela sumia o que cada caso mediu — reabrir era obrigatório
   /// rodar tudo de novo contra a placa. Pior: o núcleo continua correndo depois
@@ -402,6 +432,59 @@ export default function App() {
       setAparecendo(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", marcar);
     return () => document.removeEventListener("visibilitychange", marcar);
+  }, []);
+
+  // Ctrl+K abre a Command Palette de qualquer lugar do app.
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+      }
+      // Ctrl+Shift+F alterna modo flutuante
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "F") {
+        e.preventDefault();
+        toggleFlutuante();
+      }
+      // Ctrl+Alt+Setas: window tiling
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey) {
+        const posMap: Record<string, "left" | "right" | "top" | "bottom"> = {
+          ArrowLeft: "left", ArrowRight: "right", ArrowUp: "top", ArrowDown: "bottom",
+        };
+        const pos = posMap[e.key];
+        if (pos) {
+          e.preventDefault();
+          void import("./lib/windowManager").then((m) => m.tileWindow(pos));
+        }
+      }
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, []);
+
+  // Toggle do modo flutuante: redimensiona a janela e ativa always-on-top.
+  const toggleFlutuante = useCallback(async () => {
+    const { ativarModoFlutuante, desativarModoFlutuante } = await import("./components/FloatingMode");
+    setFlutuante((prev) => {
+      const next = !prev;
+      if (next) {
+        void ativarModoFlutuante();
+      } else {
+        void desativarModoFlutuante();
+      }
+      return next;
+    });
+  }, []);
+
+  // Global shortcut do Tauri (Ctrl+Space) também abre a palette.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    import("@tauri-apps/api/event").then((mod) => {
+      mod.listen("global-shortcut", () => {
+        setShowPalette((v) => !v);
+      }).then((fn) => { unlisten = fn; });
+    });
+    return () => { unlisten?.(); };
   }, []);
   useEffect(() => {
     if (!vivo || !aparecendo) return;
@@ -1385,8 +1468,181 @@ export default function App() {
   const aoDispensarRodada = useCallback(() => setRodadaOculta(true), []);
   const aoDispensarErro = useCallback(() => setError(null), []);
 
+  // Itens da Command Palette: ações, configurações, ferramentas, conversas.
+  const paletteItens = useMemo<PaletteItem[]>(() => {
+    const itens: PaletteItem[] = [];
+    itens.push({
+      id: "nova-conversa",
+      rotulo: "Nova conversa",
+      categoria: "acao",
+      icon: "conversa",
+      onExecutar: () => { void aoNova(); },
+    });
+    itens.push({
+      id: "toggle-chats",
+      rotulo: showChats ? "Esconder conversas" : "Mostrar conversas",
+      categoria: "acao",
+      icon: "conversa",
+      onExecutar: () => setShowChats((v) => !v),
+    });
+    itens.push({
+      id: "toggle-grafo",
+      rotulo: palco === "grafo" ? "Voltar ao orbe" : "Abrir grafo neural",
+      categoria: "acao",
+      icon: "nodes",
+      onExecutar: () => setPalco((v) => (v === "grafo" ? "orbe" : "grafo")),
+    });
+    itens.push({
+      id: "compactar",
+      rotulo: "Compactar conversa",
+      categoria: "acao",
+      icon: "camadas",
+      onExecutar: () => { void compactarAgora(); },
+    });
+    for (const atalho of atalhos) {
+      itens.push({
+        id: `config-${atalho.nome}`,
+        rotulo: t(atalho.chave),
+        categoria: "config",
+        icon: atalho.icon,
+        onExecutar: atalho.onDisparar,
+      });
+    }
+    for (const tool of capabilities) {
+      itens.push({
+        id: `tool-${tool.qualifiedName}`,
+        rotulo: tool.name,
+        categoria: "ferramenta",
+        icon: "ferramenta",
+        detalhe: tool.description?.slice(0, 60),
+        onExecutar: () => pick(tool),
+      });
+    }
+    for (const chat of chats.conversas) {
+      itens.push({
+        id: `chat-${chat.id}`,
+        rotulo: chat.titulo || "Sem título",
+        categoria: "conversa",
+        icon: "conversa",
+        detalhe: `${chat.mensagens} mensagens`,
+        onExecutar: () => { void aoAbrir(chat.id); },
+      });
+    }
+    itens.push({
+      id: "util-clipboard",
+      rotulo: "Histórico do clipboard",
+      categoria: "utilitario",
+      icon: "clipboard",
+      onExecutar: () => setShowClipboard(true),
+    });
+    itens.push({
+      id: "util-sistema",
+      rotulo: "Informações do sistema",
+      categoria: "utilitario",
+      icon: "info",
+      onExecutar: () => setShowSystem(true),
+    });
+    itens.push({
+      id: "util-quicklinks",
+      rotulo: "Quick Links",
+      categoria: "utilitario",
+      icon: "link",
+      onExecutar: () => setShowQuickLinks(true),
+    });
+    itens.push({
+      id: "util-flutuante",
+      rotulo: flutuante ? "Sair do modo flutuante" : "Modo flutuante",
+      categoria: "utilitario",
+      icon: "maximizar",
+      atalho: "Ctrl+Shift+F",
+      onExecutar: () => { void toggleFlutuante(); },
+    });
+    itens.push({
+      id: "util-devtools",
+      rotulo: "DevTools",
+      categoria: "utilitario",
+      icon: "ferramenta",
+      onExecutar: () => setShowDevTools(true),
+    });
+    itens.push({
+      id: "util-snippets",
+      rotulo: "Snippets",
+      categoria: "utilitario",
+      icon: "snippet",
+      onExecutar: () => setShowSnippets(true),
+    });
+    itens.push({
+      id: "util-timer",
+      rotulo: "Timer / Cronômetro",
+      categoria: "utilitario",
+      icon: "relogio",
+      onExecutar: () => setShowTimer(true),
+    });
+    itens.push({
+      id: "tile-left",
+      rotulo: "Janela: metade esquerda",
+      categoria: "utilitario",
+      icon: "maximizar",
+      atalho: "Ctrl+Alt+←",
+      onExecutar: () => { void import("./lib/windowManager").then((m) => m.tileWindow("left")); },
+    });
+    itens.push({
+      id: "tile-right",
+      rotulo: "Janela: metade direita",
+      categoria: "utilitario",
+      icon: "maximizar",
+      atalho: "Ctrl+Alt+→",
+      onExecutar: () => { void import("./lib/windowManager").then((m) => m.tileWindow("right")); },
+    });
+    itens.push({
+      id: "tile-top",
+      rotulo: "Janela: metade superior",
+      categoria: "utilitario",
+      icon: "maximizar",
+      atalho: "Ctrl+Alt+↑",
+      onExecutar: () => { void import("./lib/windowManager").then((m) => m.tileWindow("top")); },
+    });
+    itens.push({
+      id: "tile-bottom",
+      rotulo: "Janela: metade inferior",
+      categoria: "utilitario",
+      icon: "maximizar",
+      atalho: "Ctrl+Alt+↓",
+      onExecutar: () => { void import("./lib/windowManager").then((m) => m.tileWindow("bottom")); },
+    });
+    itens.push({
+      id: "tile-center",
+      rotulo: "Janela: centralizar",
+      categoria: "utilitario",
+      icon: "maximizar",
+      onExecutar: () => { void import("./lib/windowManager").then((m) => m.tileWindow("center")); },
+    });
+    return itens;
+  }, [atalhos, capabilities, chats.conversas, showChats, palco, t, aoNova, compactarAgora, pick, aoAbrir, flutuante, toggleFlutuante]);
+
   return (
     <div className={showChats ? "app app--chats" : "app"}>
+      {/* Modo flutuante: overlay compacto always-on-top */}
+      <FronteiraDeCarregamento>
+        <Suspense fallback={null}>
+          <FloatingMode
+            ativo={flutuante}
+            onToggle={() => { void toggleFlutuante(); }}
+            query={query}
+            onQueryChange={setQuery}
+            onSubmit={() => { void submitQuery(); }}
+            busy={calling || talking}
+            ultimoTurno={turns.length > 0 ? turns[turns.length - 1] : null}
+            microfone={escuta}
+            ouvindo={medidor.ouvindo}
+            onOuvir={() => { void startMic(); }}
+          />
+        </Suspense>
+      </FronteiraDeCarregamento>
+
+      {/* UI normal: escondida quando o modo flutuante está ativo */}
+      {!flutuante && (
+      <>
       {showChats && (
         <ChatsMemo
           estado={chats}
@@ -1690,9 +1946,41 @@ export default function App() {
                 onRefresh={() => void refreshVoz()}
               />
             )}
+
+            {showClipboard && (
+              <ClipboardDialog onClose={() => setShowClipboard(false)} />
+            )}
+
+            {showSystem && (
+              <SystemPanel onClose={() => setShowSystem(false)} />
+            )}
+
+            {showQuickLinks && (
+              <QuickLinksDialog onClose={() => setShowQuickLinks(false)} />
+            )}
+
+            {showDevTools && (
+              <DevToolsDialog onClose={() => setShowDevTools(false)} />
+            )}
+
+            {showSnippets && (
+              <SnippetsDialog onClose={() => setShowSnippets(false)} />
+            )}
+
+            {showTimer && (
+              <TimerDialog onClose={() => setShowTimer(false)} />
+            )}
           </Suspense>
         </FronteiraDeCarregamento>
+
+        <CommandPalette
+          aberto={showPalette}
+          onFechar={() => setShowPalette(false)}
+          itens={paletteItens}
+        />
       </div>
+      </>
+      )}
     </div>
   );
 }

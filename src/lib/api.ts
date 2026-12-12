@@ -12,6 +12,7 @@ import type {
   CallToolResult,
   ChatEvent,
   ChatMessage,
+  ClipboardItem,
   Compactacao,
   ConexaoBanco,
   ConexaoRegistro,
@@ -25,6 +26,8 @@ import type {
   EstadoVoz,
   FichaConversa,
   GrantedFolder,
+  InfoRede,
+  InfoSistema,
   ListaNotas,
   McpEvent,
   MemoriaEvento,
@@ -32,6 +35,7 @@ import type {
   ModelEvent,
   NotaRemovida,
   PendingApproval,
+  ProcessoInfo,
   PainelAgenda,
   Plano,
   Posicao,
@@ -188,6 +192,18 @@ export const api = {
       texto,
     }),
   agendaCancelar: (id: string) => invoke<PainelAgenda>("agenda_cancelar", { id }),
+
+  // Clipboard
+  clipboardHistorico: () => invoke<ClipboardItem[]>("clipboard_historico"),
+  clipboardFixar: (id: number) => invoke<boolean>("clipboard_fixar", { id }),
+  clipboardRemover: (id: number) => invoke<boolean>("clipboard_remover", { id }),
+  clipboardLimpar: () => invoke<void>("clipboard_limpar"),
+  clipboardColar: (texto: string) => invoke<boolean>("clipboard_colar", { texto }),
+
+  // System Utils
+  sistemaInfo: () => invoke<InfoSistema>("sistema_info"),
+  sistemaRede: () => invoke<InfoRede>("sistema_rede"),
+  sistemaProcessos: () => invoke<ProcessoInfo[]>("sistema_processos"),
 };
 
 export function onVozEvent(
