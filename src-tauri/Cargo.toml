@@ -91,6 +91,9 @@ oracledb = "=26.0.0-beta.6"
 # A senha de conexão é cifrada com DPAPI antes de tocar o disco; o texto cifrado
 # viaja em base64 dentro do bancos.json.
 base64 = "0.22"
+# A captura de tela é entregue ao cartão como PNG: os pixels saem da GDI em BGRA
+# cru, e o navegador do WebView2 só desenha um formato que ele conhece.
+png = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
@@ -101,12 +104,24 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+    # A captura de tela: o contexto e o bitmap da GDI (a mesma API do PrintScreen)
+    # e as métricas que dizem o tamanho da tela.
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    # O reconhecedor óptico do sistema, que é WinRT puro: `Windows.Media.Ocr` lê o
+    # texto dos pixels e `Graphics.Imaging` é o bitmap que ele recebe.
+    "Media_Ocr",
+    "Graphics_Imaging",
+    "Storage_Streams",
     # O toast: a central de notificações e o documento XML que ela lê. As duas
     # famílias são WinRT puro, chamadas pela API do próprio sistema — sem plugin,
     # sem runtime de janela no meio do caminho do aviso.
     "UI_Notifications",
     "Data_Xml_Dom",
 ] }
+# Os tipos assíncronos do WinRT (`IAsyncOperation` e o seu handler de conclusão)
+# moram aqui no 0.62, e a espera bloqueante do reconhecedor óptico os usa direto.
+windows-future = "0.3"
 
 [[bin]]
 name = "aether"

@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod agentes;
 pub mod agenda;
 pub mod bancada;
 pub mod bancos;
@@ -16,6 +17,7 @@ pub mod permissions;
 pub mod runtime;
 pub mod state;
 pub mod system_utils;
+pub mod tarefas;
 pub mod voz;
 
 use config::McpConfig;
@@ -143,6 +145,7 @@ pub fn run() {
                 runtime_job: Mutex::new(None),
                 conversas,
                 compactacoes_path,
+                tarefas: Arc::new(tarefas::Fila::nova()),
             });
 
             let handle = app.handle().clone();
@@ -155,6 +158,13 @@ pub fn run() {
             // gravadas, e a raiz é calculada aqui uma vez: duas contas fariam dois
             // arquivos e uma tela que mostra metade do que o relógio disparou.
             agenda::instalar(app.path().app_config_dir()?.join(agenda::ARQUIVO));
+            // O fio da fila de tarefas: um para o aplicativo inteiro. Ele nasce
+            // aqui e dorme até a primeira tarefa chegar — acordado pela chegada
+            // e pelo fim de cada turno, sem relógio nenhum.
+            tarefas::instalar(&handle);
+            // O mesmo acordo dos agentes de fundo: um fio para o aplicativo, nascido
+            // aqui, dormindo até o primeiro agente ser criado pela conversa.
+            agentes::instalar(&handle);
             let mut events = manager.subscribe();
             let relogio = handle.clone();
             let clip_handle = handle.clone();
@@ -268,6 +278,12 @@ pub fn run() {
             commands::chat_cancel,
             commands::chat_compactar,
             commands::chat_send,
+            commands::chat_tarefa,
+            commands::tarefas_listar,
+            commands::tarefa_remover,
+            commands::agentes_listar,
+            commands::agente_parar,
+            commands::agente_remover,
             commands::agenda_listar,
             commands::agenda_criar,
             commands::agenda_cancelar,

@@ -29,12 +29,14 @@ const TIPOS_VISTA: Record<Vista["type"], true> = {
   sistema: true,
   notificacao: true,
   agenda: true,
+  agentes: true,
   resultado: true,
   bancoConexoes: true,
   bancoFontes: true,
   bancoEsquema: true,
   bancoConsulta: true,
   bancoLinhas: true,
+  tela: true,
 };
 
 /// O conteúdo estruturado de uma ferramenta deste computador já é o cartão; o

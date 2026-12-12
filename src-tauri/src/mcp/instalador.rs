@@ -471,6 +471,7 @@ fn conector_com(node: &Path, pronto: &ServidorPronto, raiz: &Path) -> Result<Con
         fields: vec![],
         env: vec![],
         tool_allowlist: None,
+        tools_off: vec![],
     })
 }
 

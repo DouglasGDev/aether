@@ -299,6 +299,28 @@ impl Conversas {
         Ok(ficha)
     }
 
+    /// Uma conversa nova que NÃO vira a ativa: é a conversa de um agente de
+    /// fundo, e a conversa que a pessoa abriu continua sendo a que ela abriu.
+    /// Fora do índice não dá para manter: a ficha é o que a lista da tela mostra
+    /// e o que `gravar` exige para atualizar o arquivo do turno.
+    pub fn criar_sem_ativar(&self) -> Result<Ficha> {
+        let conversa = Conversa {
+            id: novo_id(),
+            titulo: String::new(),
+            nomeada: false,
+            criada: agora(),
+            atualizada: agora(),
+            mensagens: Vec::new(),
+            resumo: None,
+        };
+        gravar_json(&arquivo(&self.raiz, &conversa.id), &conversa)?;
+        let ficha = conversa.ficha();
+        let mut indice = trava_estado(&self.indice);
+        indice.conversas.push(ficha.clone());
+        self.salvar_indice(&indice)?;
+        Ok(ficha)
+    }
+
     /// Carrega a conversa e a torna ativa. Quem chama põe as mensagens no buffer
     /// vivo, o resumo no dele, e manda o motor esquecer o KV anterior.
     pub fn abrir(&self, id: &str) -> Result<Aberta> {
@@ -314,6 +336,22 @@ impl Conversas {
         let mut indice = trava_estado(&self.indice);
         indice.ativa = Some(id.to_string());
         self.salvar_indice(&indice)?;
+        Ok(Aberta { mensagens: conversa.mensagens, resumo: conversa.resumo })
+    }
+
+    /// Lê a conversa sem torná-la ativa. É a porta do turno de fundo: o agente
+    /// corre na conversa dele, e a conversa que a pessoa abriu não muda de lugar
+    /// por causa de um turno que ela não pediu.
+    pub fn ler(&self, id: &str) -> Result<Aberta> {
+        if !id_valido(id) {
+            bail!(tr("erros.conversaIdInvalido", &[("id", id)]));
+        }
+        let indice = trava_estado(&self.indice);
+        if !indice.conversas.iter().any(|f| f.id == id) {
+            bail!(tr("erros.conversaDesconhecida", &[("id", id)]));
+        }
+        drop(indice);
+        let conversa: Conversa = ler_json(&arquivo(&self.raiz, id))?;
         Ok(Aberta { mensagens: conversa.mensagens, resumo: conversa.resumo })
     }
 

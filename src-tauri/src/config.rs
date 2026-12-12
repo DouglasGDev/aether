@@ -44,7 +44,7 @@ impl McpConfig {
 
     /// O conector embutido faz parte do cadastro mesmo sem estar no arquivo: é
     /// o próprio aplicativo, não algo que o usuário instalou. Se ele já está no
-    /// arquivo, a versão de lá vale — é onde a allowlist dele fica guardada.
+    /// arquivo, a versão de lá vale — é onde as recusas dele ficam guardadas.
     pub fn registry(&self) -> Result<Registry, RegistryError> {
         let mut servidores = self.servers.clone();
         if !servidores.iter().any(|c| c.id == crate::local::CONECTOR) {
@@ -60,6 +60,17 @@ impl McpConfig {
                 conector.description = crate::mcp::instalador::descricao(pronto);
             } else if conector.id == crate::mcp::servidor::CONECTOR {
                 crate::mcp::servidor::relocalizar(conector);
+            }
+            // A allowlist fechada do conector embutido é uma foto do catálogo da
+            // versão que escreveu o arquivo, e o catálogo dele é código: tudo que
+            // o aplicativo lançou depois está fora da foto e sumia da conversa —
+            // foi assim que `agente_criar` deixou de existir numa máquina com o
+            // grafo aplicado. A escolha real de desligar uma ferramenta vive em
+            // `tools_off`, que não fecha nada. Um arquivo antigo, que só tem a
+            // foto, volta ao que o aplicativo é por padrão: as ferramentas dele
+            // ligadas, e o que a pessoa desligar depois fica registrado.
+            if crate::local::e_do_aplicativo(&conector.id) && conector.tool_allowlist.is_some() {
+                conector.tool_allowlist = None;
             }
         }
         Registry::new(servidores)
@@ -207,6 +218,7 @@ mod tests {
             fields: vec![],
             env: vec![],
             tool_allowlist: None,
+            tools_off: vec![],
         }
     }
 
@@ -235,6 +247,61 @@ mod tests {
     fn missing_variable_is_an_error_not_a_literal() {
         let f = lookup(&[]);
         assert!(substitute_with("${MISSING}", &f).is_err());
+    }
+
+    /// O que a allowlist velha do conector embutido fazia com toda ferramenta que
+    /// o aplicativo lançava depois dela: a lista é fechada, então o nome novo não
+    /// estava nela e o catálogo da conversa ficava sem a ferramenta — foi assim
+    /// que `agente_criar` deixou de existir na máquina de quem já tinha aplicado o
+    /// grafo. A foto não é uma escolha de ninguém, então não recusa nada.
+    #[test]
+    fn allowlist_velha_do_embutido_nao_esconde_o_que_nasceu_depois() {
+        let mut config = McpConfig::default();
+        let mut embutido = crate::local::conector();
+        embutido.tool_allowlist = Some(vec!["ler_arquivo".into()]);
+        config.upsert(embutido);
+        let registry = config.registry().expect("o embutido é registrável");
+        let guardado = registry.get(crate::local::CONECTOR).unwrap();
+        assert!(guardado.allows_tool("ler_arquivo"));
+        assert!(
+            guardado.allows_tool("agente_criar"),
+            "a foto antiga não é uma recusa"
+        );
+    }
+
+    /// Desligar uma ferramenta no grafo é escolha, e escolha sobrevive: a recusa
+    /// fica em `tools_off` e continua valendo mesmo com a allowlist aposentada.
+    #[test]
+    fn o_que_foi_desligado_no_embutido_continua_desligado() {
+        let mut config = McpConfig::default();
+        let mut embutido = crate::local::conector();
+        embutido.tool_allowlist = Some(vec!["ler_arquivo".into()]);
+        embutido.tools_off = vec!["apagar".into()];
+        config.upsert(embutido);
+        let registro = config.registry().unwrap();
+        let guardado = registro.get(crate::local::CONECTOR).unwrap();
+        assert!(!guardado.allows_tool("apagar"), "recusa é recusa");
+        assert!(guardado.allows_tool("ler_arquivo"));
+    }
+
+    /// A mesma foto, num servidor de terceiros, é a vista que a pessoa teve do
+    /// servidor dela: ali a lista fechada continua valendo, porque ligar sozinho o
+    /// que um processo de fora resolve anunciar é dar poder sem ninguém pedir.
+    #[test]
+    fn allowlist_de_servidor_externo_e_fechada_como_sempre() {
+        let mut config = McpConfig::default();
+        let mut outro = connector(McpEntry::Stdio {
+            command: "node".into(),
+            args: vec![],
+            env: HashMap::new(),
+        });
+        outro.id = "filesystem".into();
+        outro.tool_allowlist = Some(vec!["read_file".into()]);
+        config.upsert(outro);
+        let registry = config.registry().unwrap();
+        let guardado = registry.get("filesystem").unwrap();
+        assert!(guardado.allows_tool("read_file"));
+        assert!(!guardado.allows_tool("delete_file"));
     }
 
     #[test]

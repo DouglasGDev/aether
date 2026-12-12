@@ -19,7 +19,7 @@ use crate::idiomas::{self, tr};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -248,6 +248,10 @@ pub struct TurnConfig<'a> {
     /// usuário digitou, e cada pedido novo busca de novo contra as pastas de
     /// agora.
     pub memoria: Option<String>,
+    /// O objetivo do agente dono da conversa, quando o turno é de agente. Entra
+    /// como bloco de sistema e nunca como mensagem: a primeira volta morria numa
+    /// dobra de janela e o agente continuava rodando sem saber o que procurava.
+    pub objetivo: Option<String>,
     /// As pastas concedidas agora, escritas no prompt de cada pedido. Sem isso o
     /// modelo não tem como saber onde ele pode mexer: ele inventa um caminho, a
     /// contenção recusa, e a pessoa vê o assistente esbarrar três vezes na mesma
@@ -314,6 +318,117 @@ fn chamadas_unicas(calls: Vec<ToolCall>) -> Vec<ToolCall> {
         }
     }
     unicas
+}
+
+/// Quantas voltas da mesma chamada exata o turno tolera antes de parar. Duas
+/// ainda podem ser trabalho; a terceira, sem nada ter escrito no meio, devolve
+/// os mesmos bytes que as duas anteriores — é o modelo batendo na mesma tecla.
+const CHAMADAS_IGUAIS_TETO: usize = 3;
+
+/// Um JSON com as chaves em ordem. `{a:1,b:2}` e `{b:2,a:1}` são o mesmo pedido
+/// e têm de contar como um só; `serde_json` aqui preserva a ordem do texto (o
+/// feature `preserve_order` está ligado), então a forma canônica é feita à mão.
+fn valor_canonico(valor: &serde_json::Value) -> String {
+    match valor {
+        serde_json::Value::Object(campos) => {
+            let mut nomes: Vec<&String> = campos.keys().collect();
+            nomes.sort();
+            let corpo = nomes
+                .iter()
+                .map(|nome| format!("{}:{}", nome, valor_canonico(&campos[*nome])))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{{corpo}}}")
+        }
+        serde_json::Value::Array(itens) => {
+            format!("[{}]", itens.iter().map(valor_canonico).collect::<Vec<_>>().join(","))
+        }
+        outro => outro.to_string(),
+    }
+}
+
+/// A identidade de uma chamada: o nome e os argumentos canônicos. É contra isto
+/// que a repetição é contada, e não contra o nome sozinho — ler dois arquivos
+/// diferentes com a mesma ferramenta não é laço.
+fn assinatura(chamada: &ToolCall) -> String {
+    format!("{}\u{1}{}", chamada.name, valor_canonico(&chamada.arguments))
+}
+
+/// O que o turno já pediu. Separado do contador de voltas porque as voltas são
+/// custo e isto é repetição: um turno de doze chamadas distintas é trabalho
+/// comprido, não laço, e quem confunde os dois corta o trabalho.
+#[derive(Default)]
+struct Repeticoes {
+    vezes: HashMap<String, usize>,
+    /// As assinaturas de leitura, que uma escrita no meio invalida: reler depois
+    /// de editar é conferir, e contar isso como repetição acusaria um agente de
+    /// estar preso justo quando ele está verificando o próprio serviço.
+    leituras: HashSet<String>,
+    mutou: bool,
+}
+
+impl Repeticoes {
+    /// Marca as chamadas desta rodada e devolve `{ nome, vezes }` quando alguma
+    /// chegou ao teto. `None` é "siga".
+    fn marcar(
+        &mut self,
+        calls: &[ToolCall],
+        somente_leitura: &HashSet<String>,
+    ) -> Option<(String, usize)> {
+        if self.mutou {
+            for chave in self.leituras.drain() {
+                self.vezes.remove(&chave);
+            }
+            self.mutou = false;
+        }
+        let mut recusa = None;
+        for call in calls {
+            let chave = assinatura(call);
+            let vezes = self.vezes.entry(chave.clone()).or_insert(0);
+            *vezes += 1;
+            if *vezes >= CHAMADAS_IGUAIS_TETO && recusa.is_none() {
+                recusa = Some((call.name.clone(), *vezes));
+            }
+            if somente_leitura.contains(&call.name) {
+                self.leituras.insert(chave);
+            } else {
+                self.mutou = true;
+            }
+        }
+        recusa
+    }
+}
+
+/// O que uma rodada de chamadas decide sobre o turno: `None` é siga trabalhando,
+/// `Some(frase)` é pare, e a frase diz qual dos dois cortes foi.
+///
+/// A decisão mora fora do laço porque é ela que o defeito atravessava: o corte de
+/// 07:48 emendou quatro chamadas distintas — ler, editar, editar, buscar — e ouviu
+/// "pediu ferramentas 5 vezes sem concluir; parei para não entrar em laço". Não
+/// havia laço nenhum ali, havia um teto de custo baixo demais para o trabalho que
+/// a própria máquina já tinha feito, e uma frase que acusava o modelo dele.
+fn veredito_da_rodada(
+    repeticoes: &mut Repeticoes,
+    calls: &[ToolCall],
+    somente_leitura: &HashSet<String>,
+    rounds: usize,
+    max_rounds: usize,
+) -> Option<String> {
+    // A repetição é conferida primeiro, e antes de qualquer linha entrar no
+    // histórico: um pedido empurrado sem resposta deixaria a conversa torta.
+    if let Some((nome, vezes)) = repeticoes.marcar(calls, somente_leitura) {
+        return Some(tr(
+            "erros.lacoRepetido",
+            &[("nome", &nome), ("n", &vezes.to_string())],
+        ));
+    }
+    if rounds >= max_rounds {
+        return Some(tr(
+            "erros.tetoDeRodadas",
+            &[("n", &(rounds + 1).to_string()), ("maximo", &max_rounds.to_string())],
+        ));
+    }
+    None
 }
 
 /// Alguns modelos abrem o marcador XML e já respondem com um JSON completo.
@@ -422,18 +537,21 @@ fn texto_para_modelo(derrame: Option<&PathBuf>, ok: bool, texto: String) -> Stri
 }
 
 /// O histórico com os blocos de estado encaixados depois do prompt de sistema,
-/// antes de qualquer turno: a memória que o RAG recuperou para o pedido e as
-/// pastas concedidas agora. A ordem não é estética: o prompt abre a conversa com
-/// o que o modelo sempre foi, os blocos dizem o que ele sabe e onde pode mexer,
-/// e só então vêm as mensagens. Sem bloco, a lista é a mesma que veio — clonar
-/// um histórico inteiro por turno custaria tokens de cópia para não mudar nada.
+/// antes de qualquer turno: o objetivo de um agente de fundo, a memória que o RAG
+/// recuperou para o pedido e as pastas concedidas agora. A ordem não é estética: o
+/// prompt abre a conversa com o que o modelo sempre foi, o objetivo diz o que ele
+/// tem de conseguir no fim, memória e pastas dizem o que ele sabe e onde pode
+/// mexer, e só então vêm as mensagens. Sem bloco, a lista é a mesma que veio —
+/// clonar um histórico inteiro por turno custaria tokens de cópia para não mudar
+/// nada.
 fn com_estado(
     history: &[ChatMessage],
+    objetivo: Option<&str>,
     memoria: Option<&str>,
     pastas: Option<&str>,
 ) -> Vec<ChatMessage> {
-    let mut blocos: Vec<&str> = Vec::with_capacity(2);
-    for bloco in [memoria, pastas].into_iter().flatten() {
+    let mut blocos: Vec<&str> = Vec::with_capacity(3);
+    for bloco in [objetivo, memoria, pastas].into_iter().flatten() {
         if !bloco.trim().is_empty() {
             blocos.push(bloco);
         }
@@ -579,8 +697,12 @@ pub(crate) fn encaixe(
             }
         }
         recorte.extend_from_slice(&history[cabeca..]);
-        let conversa =
-            com_estado(&recorte, config.memoria.as_deref(), config.pastas.as_deref());
+        let conversa = com_estado(
+            &recorte,
+            config.objetivo.as_deref(),
+            config.memoria.as_deref(),
+            config.pastas.as_deref(),
+        );
         let texto = template
             .render(&conversa, config.tools, config.enable_thinking)
             .context(tr("erros.renderizarConversa", &[]))?;
@@ -898,6 +1020,9 @@ pub fn run_turn(
     // um objeto JSON com um `name` que não está aqui é prosa, não execução.
     let nomes: Vec<&str> = config.tools.iter().map(|t| t.name.as_str()).collect();
     let mut rounds = 0usize;
+    // As chamadas repetidas do turno. O `rounds` acima mede quanto o turno custa;
+    // isto mede se ele anda.
+    let mut repeticoes = Repeticoes::default();
     // Continuações de uma mesma chamada cortada no teto. Não é rodada de
     // ferramenta — nada foi executado —, mas também não é para ir até o modelo
     // cansar: o teto é o espaço que sobra na janela, e o `CONTINUACOES_MAX` é a
@@ -1138,11 +1263,13 @@ pub fn run_turn(
             return Ok(TurnOutcome { turn_id, text, thinking, rounds, medicao, resumo });
         }
 
-        if rounds >= config.max_rounds {
-            bail!(tr(
-                "erros.lacoDeFerramentas",
-                &[("n", &(rounds + 1).to_string())]
-            ));
+        // O teto é custo, não diagnóstico. Cair aqui não quer dizer que o modelo
+        // se repetiu — quer dizer que ele emendou voltas demais para o limite
+        // ajustado, e a frase tem de dizer isso em vez de acusá-lo de laço.
+        if let Some(motivo) =
+            veredito_da_rodada(&mut repeticoes, &calls, somente_leitura, rounds, config.max_rounds)
+        {
+            bail!("{motivo}");
         }
         rounds += 1;
 
@@ -1362,7 +1489,7 @@ mod tests {
             ChatMessage::new("user", "pergunta"),
             ChatMessage::new("assistant", "resposta"),
         ];
-        let com = com_estado(&history, Some("trechos recuperados"), None);
+        let com = com_estado(&history, None, Some("trechos recuperados"), None);
         assert_eq!(
             papel_e_texto(&com),
             vec![
@@ -1383,7 +1510,7 @@ mod tests {
             ChatMessage::new("system", "prompt"),
             ChatMessage::new("user", "crie um arquivo"),
         ];
-        let com = com_estado(&history, Some("trechos"), Some("E:\\teste"));
+        let com = com_estado(&history, None, Some("trechos"), Some("E:\\teste"));
         assert_eq!(
             papel_e_texto(&com),
             vec![
@@ -1399,16 +1526,46 @@ mod tests {
     fn sem_bloco_nada_muda_e_bloco_vazio_nao_entra() {
         let history = vec![ChatMessage::new("system", "prompt"), ChatMessage::new("user", "oi")];
         let esperado = papel_e_texto(&history);
-        assert_eq!(papel_e_texto(&com_estado(&history, None, None)), esperado);
-        assert_eq!(papel_e_texto(&com_estado(&history, Some("   "), Some("  "))), esperado);
+        assert_eq!(papel_e_texto(&com_estado(&history, None, None, None)), esperado);
+        assert_eq!(
+            papel_e_texto(&com_estado(&history, None, Some("   "), Some("  "))),
+            esperado
+        );
     }
 
     #[test]
     fn sem_prompt_na_historia_o_bloco_abre_a_conversa() {
         let history = vec![ChatMessage::new("user", "oi")];
         assert_eq!(
-            papel_e_texto(&com_estado(&history, Some("trechos"), None)),
+            papel_e_texto(&com_estado(&history, None, Some("trechos"), None)),
             vec![("system", "trechos"), ("user", "oi")]
+        );
+    }
+
+    /// O objetivo do agente vem antes da memória: é ele que diz o que o turno tem
+    /// de conseguir, e uma lembrança recuperada não pode ser a primeira coisa que
+    /// o modelo lê sobre o papel dele nesta conversa.
+    #[test]
+    fn o_objetivo_do_agente_abre_os_blocos() {
+        let history = vec![
+            ChatMessage::new("system", "prompt"),
+            ChatMessage::new("user", "continue"),
+        ];
+        let com = com_estado(
+            &history,
+            Some("objetivo: varrer os logs"),
+            Some("trechos"),
+            Some("E:\\logs"),
+        );
+        assert_eq!(
+            papel_e_texto(&com),
+            vec![
+                ("system", "prompt"),
+                ("system", "objetivo: varrer os logs"),
+                ("system", "trechos"),
+                ("system", "E:\\logs"),
+                ("user", "continue"),
+            ]
         );
     }
 
@@ -2020,5 +2177,276 @@ mod tests {
         let lotes = lotes_de(&chamadas, &HashSet::new());
         assert!(matches!(lotes[0], Lote::Serial(0)));
         assert!(matches!(lotes[1], Lote::Serial(1)));
+    }
+
+    fn pedida(nome: &str, corpo: serde_json::Value) -> ToolCall {
+        ToolCall { name: nome.to_string(), arguments: corpo }
+    }
+
+    fn duas_chaves_invertidas() -> [serde_json::Value; 2] {
+        [
+            serde_json::json!({ "caminho": "E:/a.ts", "busca": "x" }),
+            serde_json::json!({ "busca": "x", "caminho": "E:/a.ts" }),
+        ]
+    }
+
+    /// O laço de verdade: a mesma chamada, os mesmos argumentos, nada escrito no
+    /// meio. As duas primeiras voltas ainda são o modelo relendo o resultado; a
+    /// terceira devolve os mesmos bytes e não leva a lugar nenhum.
+    #[test]
+    fn a_terceira_leitura_igual_sem_nada_ter_mudado_e_parada() {
+        let leituras: HashSet<String> = ["computador__ler_arquivo".to_string()].into();
+        let pedir = || vec![pedida(
+            "computador__ler_arquivo",
+            serde_json::json!({ "caminho": "E:/a.ts" }),
+        )];
+        let mut guard = Repeticoes::default();
+
+        assert_eq!(guard.marcar(&pedir(), &leituras), None, "a primeira volta é trabalho");
+        assert_eq!(guard.marcar(&pedir(), &leituras), None, "a segunda ainda pode ser conferir");
+        let (nome, vezes) = guard.marcar(&pedir(), &leituras).expect("a terceira é laço");
+        assert_eq!(nome, "computador__ler_arquivo");
+        assert_eq!(vezes, 3);
+    }
+
+    /// O padrão que o corte antigo matava: ler, mexer, ler de novo para conferir.
+    /// Cada escrita invalida a conta das leituras — reler um arquivo editado não é
+    /// bater na mesma tecla, é o agente olhando o que fez. As edições são sempre
+    /// diferentes (é o que um trabalho real faz); a leitura é a mesma sempre.
+    #[test]
+    fn reler_depois_de_escrever_e_conferir_e_nao_laco() {
+        let leituras: HashSet<String> = ["computador__ler_arquivo".to_string()].into();
+        let ler = || {
+            vec![pedida(
+                "computador__ler_arquivo",
+                serde_json::json!({ "caminho": "E:/a.ts" }),
+            )]
+        };
+        let escrever = |n: usize| {
+            vec![pedida(
+                "computador__editar_arquivo",
+                serde_json::json!({ "caminho": "E:/a.ts", "busca": format!("x{n}"), "troca": format!("y{n}") }),
+            )]
+        };
+        let mut guard = Repeticoes::default();
+
+        for volta in 0..4 {
+            assert_eq!(
+                guard.marcar(&ler(), &leituras),
+                None,
+                "a leitura da volta {volta} foi chamada de laço antes de qualquer escrita"
+            );
+            assert_eq!(guard.marcar(&escrever(volta), &leituras), None);
+        }
+        // A quinta leitura da mesma linha de sempre, logo depois da quarta escrita:
+        // sem a invalidação a conta teria chegado a 5 e cortado na terceira volta.
+        assert_eq!(guard.marcar(&ler(), &leituras), None, "releu depois de escrever e chamou de laço");
+    }
+
+    /// Uma chamada que escreve repetida é tecla batida mesmo com leitura no meio:
+    /// ela não está no conjunto que a escrita invalida, senão o modelo que refaz o
+    /// mesmo `editar_arquivo` dez vezes giraria até o teto de custo.
+    #[test]
+    fn repetir_a_chamada_que_escreve_e_laco_mesmo_com_leituras_no_meio() {
+        let leituras: HashSet<String> = ["computador__ler_arquivo".to_string()].into();
+        let escrever = || vec![pedida(
+            "computador__editar_arquivo",
+            serde_json::json!({ "caminho": "E:/a.ts", "busca": "x", "troca": "y" }),
+        )];
+        let ler = || vec![pedida(
+            "computador__ler_arquivo",
+            serde_json::json!({ "caminho": "E:/a.ts" }),
+        )];
+        let mut guard = Repeticoes::default();
+
+        assert_eq!(guard.marcar(&escrever(), &leituras), None);
+        assert_eq!(guard.marcar(&ler(), &leituras), None);
+        assert_eq!(guard.marcar(&escrever(), &leituras), None);
+        assert_eq!(guard.marcar(&ler(), &leituras), None);
+        let (nome, vezes) = guard.marcar(&escrever(), &leituras).expect("repetição de escrita");
+        assert_eq!((nome.as_str(), vezes), ("computador__editar_arquivo", 3));
+    }
+
+    /// O turno que ele viu cortado: quatro chamadas distintas e a quinta pedida,
+    /// com `rodadas: 4` no arquivo. Nenhuma delas é repetida, então a guarda de
+    /// laço não tem nada a dizer aqui.
+    #[test]
+    fn um_turno_largo_de_chamadas_distintas_nao_e_laco() {
+        let leituras: HashSet<String> = [
+            "computador__ler_arquivo".to_string(),
+            "computador__buscar_texto".to_string(),
+        ]
+        .into();
+        let mut guard = Repeticoes::default();
+
+        for volta in 0..12 {
+            let rodada = if volta % 3 == 0 {
+                vec![pedida("computador__ler_arquivo", serde_json::json!({ "caminho": format!("E:/{}.ts", volta) }))]
+            } else if volta % 3 == 1 {
+                vec![pedida("computador__editar_arquivo", serde_json::json!({ "caminho": format!("E:/{}.ts", volta) }))]
+            } else {
+                vec![pedida("computador__buscar_texto", serde_json::json!({ "termo": format!("volta{}", volta) }))]
+            };
+            assert_eq!(
+                guard.marcar(&rodada, &leituras),
+                None,
+                "doze voltas de trabalho distinto foram chamadas de laço na volta {volta}"
+            );
+        }
+    }
+
+    /// `{caminho,busca}` e `{busca,caminho}` é o mesmo pedido. Sem a forma canônica,
+    /// o `preserve_order` do `serde_json` ver duas strings diferentes e o laço passa.
+    #[test]
+    fn os_mesmos_argumentos_em_ordem_inversa_sao_a_mesma_chamada() {
+        let leituras: HashSet<String> = ["computador__buscar_texto".to_string()].into();
+        let [direita, invertida] = duas_chaves_invertidas();
+        assert_ne!(direita.to_string(), invertida.to_string(), "a fixture não prova ordem");
+        let mut guard = Repeticoes::default();
+
+        let chamar = |argumentos: serde_json::Value| {
+            vec![pedida("computador__buscar_texto", argumentos)]
+        };
+        assert_eq!(guard.marcar(&chamar(direita.clone()), &leituras), None);
+        assert_eq!(guard.marcar(&chamar(invertida.clone()), &leituras), None);
+        let (nome, vezes) = guard
+            .marcar(&chamar(direita), &leituras)
+            .expect("a ordem dos argumentos escondeu o laço");
+        assert_eq!((nome.as_str(), vezes), ("computador__buscar_texto", 3));
+    }
+
+    /// A assinatura é o nome **e** os argumentos: varrer doze arquivos com a mesma
+    /// ferramenta é doze chamadas, não doze repetições de uma.
+    #[test]
+    fn caminhos_diferentes_na_mesma_ferramenta_nao_sao_a_mesma_chamada() {
+        let leituras: HashSet<String> = ["computador__ler_arquivo".to_string()].into();
+        let mut guard = Repeticoes::default();
+
+        for arquivo in 0..6 {
+            let rodada = vec![pedida(
+                "computador__ler_arquivo",
+                serde_json::json!({ "caminho": format!("E:/{}.ts", arquivo) }),
+            )];
+            assert_eq!(guard.marcar(&rodada, &leituras), None, "arquivos distintos viraram laço");
+        }
+    }
+
+    /// O teto de voltas não é diagnóstico de laço: a frase velha chamava qualquer
+    /// turno comprido de "pediu ferramentas sem concluir", e era mentira — o corte
+    /// de 07:48 tinha quatro chamadas distintas. Quem lê tem de saber que foi o
+    /// limite ajustado, e qual limite.
+    #[test]
+    fn os_dois_cortes_tem_texto_e_a_frase_que_acusava_saiu() {
+        // O teto é custo, não diagnóstico. Um turno pode bater no limite sem nunca
+        // ter repetido nada, e a frase velha chamava isso de laço.
+        let texto = tr("erros.tetoDeRodadas", &[("n", "13"), ("maximo", "12")]);
+        assert!(texto.contains("12") && texto.contains("13"), "sem os números: {texto}");
+        assert!(!texto.to_lowercase().contains("laço"), "o custo chamou de laço: {texto}");
+        let repetida = tr(
+            "erros.lacoRepetido",
+            &[("nome", "computador__ler_arquivo"), ("n", "3")],
+        );
+        assert!(repetida.contains("computador__ler_arquivo"), "sem o nome: {repetida}");
+        // A chave antiga saiu dos dois catálogos. `tem_texto` é a guarda que vê o
+        // ausência: chamar `tr` dela cairia na varredura do código, que cobra
+        // texto em todo idioma publicado — e a frase que mentia voltaria verde.
+        assert!(!idiomas::tem_texto("erros.lacoDeFerramentas"), "a frase que mentia voltou");
+        assert!(idiomas::tem_texto("erros.tetoDeRodadas"));
+        assert!(idiomas::tem_texto("erros.lacoRepetido"));
+    }
+
+    /// O turno de 07:48, reconstruído chamada por chamada: ler o arquivo, editar
+    /// duas vezes, buscar o texto, e a quinta pedida. Quatro chamadas distintas,
+    /// nenhuma repetida. Contra o `rodadas: 4` do arquivo dele aquilo foi cortado
+    /// com "sem concluir; parei para não entrar em laço" — aqui o veredito é
+    /// nenhum, porque o teto novo é o custo e não o sintoma.
+    #[test]
+    fn o_turno_cortado_em_0748_nao_repetiu_nada() {
+        let leituras: HashSet<String> = [
+            "computador__ler_arquivo".to_string(),
+            "computador__buscar_texto".to_string(),
+        ]
+        .into();
+        let leitura = |caminho: &str| {
+            pedida("computador__ler_arquivo", serde_json::json!({ "caminho": caminho }))
+        };
+        let edição = |busca: &str, troca: &str| {
+            pedida(
+                "computador__editar_arquivo",
+                serde_json::json!({ "caminho": "E:/site/index.html", "busca": busca, "troca": troca }),
+            )
+        };
+        let busca = || pedida("computador__buscar_texto", serde_json::json!({ "termo": "hero" }));
+
+        let mut guard = Repeticoes::default();
+        for (volta, rodada) in [
+            vec![leitura("E:/site/index.html")],
+            vec![edição("class=\"hero\"", "class=\"hero glass\"")],
+            vec![edição("<h1>", "<h1 class=\"tilt\">")],
+            vec![busca()],
+            // A quinta chamada, a que ele viu cortada.
+            vec![leitura("E:/site/style.css")],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                veredito_da_rodada(&mut guard, &rodada, &leituras, volta, 12),
+                None,
+                "a volta {volta} de um turno de chamadas distintas foi cortada"
+            );
+        }
+    }
+
+    /// A mesma chamada três vezes: o veredito tem de vir com a frase de repetição,
+    /// não com a de teto — quem lê precisa saber qual dos dois cortes aconteceu.
+    #[test]
+    fn o_veredito_de_repeticao_nao_e_o_veredito_de_teto() {
+        let leituras: HashSet<String> = ["computador__ler_arquivo".to_string()].into();
+        let rodada = || {
+            vec![pedida(
+                "computador__ler_arquivo",
+                serde_json::json!({ "caminho": "E:/a.ts" }),
+            )]
+        };
+        let mut guard = Repeticoes::default();
+        assert_eq!(veredito_da_rodada(&mut guard, &rodada(), &leituras, 0, 12), None);
+        assert_eq!(veredito_da_rodada(&mut guard, &rodada(), &leituras, 1, 12), None);
+        let frase = veredito_da_rodada(&mut guard, &rodada(), &leituras, 2, 12).expect("a terceira é laço");
+        assert!(frase.contains("computador__ler_arquivo"), "sem o nome: {frase}");
+        assert!(frase.contains("mesmos argumentos"), "sem o motivo: {frase}");
+    }
+
+    /// O corte por custo devolve o número que o dono da máquina ajusta, e não a
+    /// palavra laço: um turno pode bater no teto sem nunca ter repetido nada.
+    #[test]
+    fn o_veredito_de_teto_aponta_o_ajuste_sem_acusar() {
+        let leituras: HashSet<String> = HashSet::new();
+        let mut guard = Repeticoes::default();
+        let rodada = || {
+            vec![pedida(
+                "computador__executar_comando",
+                serde_json::json!({ "comando": "pnpm build" }),
+            )]
+        };
+        // Cada volta chama um comando diferente — nada se repetiu.
+        for volta in 0..12 {
+            let chamada = pedida(
+                "computador__executar_comando",
+                serde_json::json!({ "comando": format!("pnpm build --pass {volta}") }),
+            );
+            assert_eq!(veredito_da_rodada(&mut guard, &[chamada], &leituras, volta, 12), None);
+        }
+        let frase = veredito_da_rodada(
+            &mut guard,
+            &[rodada()[0].clone()],
+            &leituras,
+            12,
+            12,
+        )
+        .expect("o teto tinha de cortar a décima terceira volta");
+        assert!(frase.contains("12"), "sem o teto na frase: {frase}");
+        assert!(frase.contains("13"), "sem a volta pedida na frase: {frase}");
+        assert!(!frase.to_lowercase().contains("laço"), "o custo chamou de laço: {frase}");
     }
 }

@@ -27,7 +27,12 @@ pub const MAX_TOKENS_MAX: u32 = 8192;
 pub const CONTEXTO_MIN: u32 = 2048;
 pub const CONTEXTO_MAX: u32 = 262_144;
 pub const RODADAS_MIN: u32 = 1;
-pub const RODADAS_MAX: u32 = 8;
+/// Teto de idas e voltas. Medido no histórico do dono da máquina: um turno com
+/// ferramentas emenda até 7 chamadas distintas (média 3,4), e o teto anterior de 8
+/// já deixava pouca folga para um trabalho mais comprido. A repetição de verdade
+/// não é mais parada por aqui — `session.rs` para a mesma chamada repetida, com o
+/// disco igual no meio, no segundo grito. Este número só limita o custo.
+pub const RODADAS_MAX: u32 = 24;
 
 /// O que a tela de geração edita. Tudo aqui é consumido: uma escala sem efeito
 /// no núcleo seria um controle mentiroso.
@@ -80,7 +85,10 @@ impl Default for Ajustes {
             // laço de repetição mesmo num prompt curto que responde certo sem
             // ele. Por isso o padrão é desligado, não escondido.
             pensamento: false,
-            rodadas: 4,
+            // 12: o turno mais longo medido no histórico dele emendou 7 chamadas
+            // distintas e foi cortado antes da oitava pelo teto antigo. Dobrar a
+            // folga não é medo de laço — o laço tem guarda própria agora.
+            rodadas: 12,
         }
     }
 }
@@ -199,9 +207,28 @@ mod testes {
         assert_eq!(a.rodadas, RODADAS_MIN);
     }
 
+    /// O teto de voltas é custo, e por isso tem de cobrir o trabalho medido: a
+    /// maior emenda de chamadas distintas no histórico dele foi de 7 voltas, e o
+    /// teto antigo cortava exatamente ali. Um limite abaixo do que a própria
+    /// máquina já fez não protege de nada — ele interrompe trabalho.
     #[test]
-    fn zero_desliga_o_corte_na_amostragem() {
-        // O motor distingue `None` de "corte em zero posição": top-k 0 não é
+    fn o_teto_de_volta_cobre_o_turno_mais_comprido_ja_medido() {
+        const MAIS_COMPRIDO_MEDIDO: u32 = 7;
+        assert!(
+            RODADAS_MAX > MAIS_COMPRIDO_MEDIDO,
+            "o teto {RODADAS_MAX} corta o turno de {MAIS_COMPRIDO_MEDIDO} voltas que a máquina já fez"
+        );
+        let padrao = Ajustes::default().aprovar();
+        assert!(
+            padrao.rodadas > MAIS_COMPRIDO_MEDIDO,
+            "o padrão {} corta o turno medido",
+            padrao.rodadas
+        );
+        assert!(padrao.rodadas <= RODADAS_MAX, "o padrão passa do próprio teto");
+    }
+
+    #[test]
+    fn zero_desliga_o_corte_na_amostragem() {        // O motor distingue `None` de "corte em zero posição": top-k 0 não é
         // top-k 0, é top-k desligado.
         let p = Ajustes { temperatura: 0.5, top_k: 0, top_p: 1.0, ..Ajustes::default() }
             .aprovar()

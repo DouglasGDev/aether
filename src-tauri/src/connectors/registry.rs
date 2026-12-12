@@ -114,6 +114,14 @@ pub struct Connector {
     pub env: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_allowlist: Option<Vec<String>>,
+    /// As ferramentas desligadas uma por uma no grafo. Ao contrário da allowlist,
+    /// esta lista não fecha o catálogo: o que não está aqui está ligado. É assim
+    /// que o conector embutido guarda o grafo, porque o catálogo dele é código —
+    /// uma ferramenta que nasceu na versão seguinte nunca poderia ter estado na
+    /// lista escrita pela versão anterior, e tratá-la como recusada mataria em
+    /// silêncio cada recurso que o aplicativo lança.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools_off: Vec<String>,
 }
 
 impl Connector {
@@ -130,6 +138,9 @@ impl Connector {
     }
 
     pub fn allows_tool(&self, tool: &str) -> bool {
+        if self.tools_off.iter().any(|t| t == tool) {
+            return false;
+        }
         match &self.tool_allowlist {
             None => true,
             Some(allowed) => allowed.iter().any(|t| t == tool),
@@ -285,6 +296,7 @@ mod tests {
             fields: vec![],
             env: vec![],
             tool_allowlist: None,
+            tools_off: vec![],
         }
     }
 
@@ -402,6 +414,34 @@ mod tests {
         c.tool_allowlist = Some(vec!["read_file".into()]);
         assert!(c.allows_tool("read_file"));
         assert!(!c.allows_tool("delete_file"));
+    }
+
+    /// A recusa avulsa vale com ou sem allowlist, e ganha dela. É o único
+    /// registro de escolha que o conector embutido pode carregar: fechar a lista
+    /// dele mataria toda ferramenta que o aplicativo lançar depois, porque a
+    /// lista é foto do catálogo de uma versão anterior.
+    #[test]
+    fn ferramenta_desligada_nao_passa_nem_listada() {
+        let mut c = connector("x", "X", &[]);
+        assert!(c.allows_tool("apagar"));
+        c.tools_off = vec!["apagar".into()];
+        assert!(!c.allows_tool("apagar"), "desligar uma não liga as outras");
+        assert!(c.allows_tool("ler_arquivo"));
+        c.tool_allowlist = Some(vec!["ler_arquivo".into(), "apagar".into()]);
+        assert!(!c.allows_tool("apagar"), "a recusa vale contra a allowlist");
+    }
+
+    #[test]
+    fn recusas_vao_para_o_arquivo_so_quando_existem() {
+        let mut c = connector("x", "X", &[]);
+        assert!(
+            !serde_json::to_string(&c).unwrap().contains("toolsOff"),
+            "catálogo inteiro ligado não se escreve"
+        );
+        c.tools_off = vec!["apagar".into()];
+        let texto = serde_json::to_string(&c).unwrap();
+        assert!(texto.contains("\"toolsOff\":[\"apagar\"]"), "{texto}");
+        assert_eq!(serde_json::from_str::<Connector>(&texto).unwrap(), c);
     }
 
     #[test]

@@ -110,7 +110,8 @@
     "saiDaMaquina": "Leaves the machine"
   },
   "conversa": {
-    "promptSistema": "You are Aether, a local assistant that runs on the user's computer. Reply in {idioma}, briefly and directly. Act with the tools instead of describing the action: the approval screen is what authorizes each one, so do not ask for confirmation in your reply. Past chats live in the local memory index: before saying you do not remember a topic, search it with buscar_memoria.",
+    "promptSistema": "You are Aether, a local assistant that runs on the user's computer. Reply in {idioma}, briefly and directly. Act with the tools instead of describing the action: the approval screen is what authorizes each one, so do not ask for confirmation in your reply. Past chats live in the local memory index: before saying you do not remember a topic, search it with buscar_memoria. When you learn something reusable — a command that worked, a path, a rule of this machine — save it to the base with escrever_na_base. Two jobs that do not depend on each other can run at once: open a background agent with agente_criar for each and read the result when it comes back.",
+    "objetivoAgente": "You are a background agent and your objective is: {objetivo}. Work one turn at a time, with the tools, without asking permission. When the objective is met, call agente_concluir with the answer: that is what goes back to whoever asked. If you are stuck, say what is missing instead of spinning.",
     "pastasConcedidas": "Granted folders — the only paths that exist for you: {lista}. Each one is `name (path)`: when the request calls a folder by name, that is the one the person means, and the path in parentheses is where it lives. Use an absolute path inside them; outside them you have access to nothing.",
     "raciocinio": "Reasoning",
     "ferramentas": "Tools",
@@ -487,6 +488,7 @@
     "sistema": "System",
     "aviso": "Alert",
     "agenda": "Agenda",
+    "agentes": "Agents",
     "cortadoN": "{n} left out",
     "criado": "Created",
     "atualizado": "Updated",
@@ -530,12 +532,24 @@
     "bancoLer": "read",
     "bancoInserir": "insert",
     "bancoAtualizar": "update",
-    "bancoApagar": "delete"
+    "bancoApagar": "delete",
+    "tela": "Screen",
+    "telaDimensoes": "{largura} × {altura} px",
+    "telaLinhas": "{n} line(s) read",
+    "telaTexto": "Text read from the screen"
   },
   "ferramentas": {
     "buscarNaWeb": {
       "titulo": "Search the web",
       "descricao": "Searches html.duckduckgo.com and pt.wikipedia.org and returns title, url and snippet. It exists only when the network is on in rede.json, and every call needs the user's approval. The query text is the only data that leaves the machine."
+    },
+    "lerPagina": {
+      "titulo": "Read an internet page",
+      "descricao": "Reads a public https page on the internet, extracting the title, the visible text and the links, and returns the text instead of the HTML. Every address is checked before leaving the machine: https only, port 443, no credential in the URL, and no loopback, private or link-local address. It exists only when the network is on in rede.json, and every call needs the user's approval. Use it after a web search, to read the page the search returned."
+    },
+    "capturarTela": {
+      "titulo": "Capture the screen",
+      "descricao": "Captures the main monitor's screen and reads the text written on it with the operating system's own optical recognizer — no downloaded model, no network. Returns the capture image so you can check it and the text read, in screen line order. Whatever is open — another conversation, a password typed into another app — enters the capture, and that is why every capture asks for approval."
     },
     "escreverNaBase": {
       "titulo": "Write to the base",
@@ -601,6 +615,30 @@
       "titulo": "Cancel scheduled task",
       "descricao": "Removes a task from the agenda using the id the listing returned."
     },
+    "agenteCriar": {
+      "titulo": "Spawn a background agent",
+      "descricao": "Opens an agent with its own conversation and objective: it joins the engine queue and works turn after turn until it concludes or runs out of turns. Use it when two parts of a request can move separately, or when the person asks for the work to run in the background. Returns the id the other agent tools use."
+    },
+    "agenteListar": {
+      "titulo": "List the agents",
+      "descricao": "Shows every live or finished agent with its state, the turns it already ran and how many orders are waiting for it. Read only."
+    },
+    "agenteResultado": {
+      "titulo": "Read an agent result",
+      "descricao": "Returns what an agent wrote when it concluded, or the reason it stopped. Read only."
+    },
+    "agenteMandar": {
+      "titulo": "Send an order to an agent",
+      "descricao": "Adds an instruction to an agent's queue. This is what reopens an agent in error and what corrects the course of one still working."
+    },
+    "agenteParar": {
+      "titulo": "Stop an agent",
+      "descricao": "Removes the agent from the queue and, if it is running right now, cuts the turn in the middle. Stopped is final: its conversation stays on disk, but no order reopens a stopped agent."
+    },
+    "agenteConcluir": {
+      "titulo": "Finish your own work",
+      "descricao": "Closes the agent of the current turn with the result written here. This answer is what goes back to the conversation that created the agent."
+    },
     "notificar": {
       "titulo": "Notify on the system",
       "descricao": "Writes an alert to the operating system's notification center, which appears outside the app window and even when it is hidden or unfocused. It asks for a title and a message. The message is capped at 500 characters: anything past that is cut, and the card says how many were left out. Use it at the end of a long job, or for a warning the person must see without opening the app."
@@ -663,6 +701,12 @@
     "consultaRedeDescricao": "The text to look for. It goes in as the value of one parameter of a fixed url: address, host and path are not the model's choices.",
     "maximoResultados": "Maximum results",
     "maximoResultadosDescricao": "Between 1 and 5; the code cuts anything above that.",
+    "endereco": "Page address",
+    "enderecoDescricao": "The full https address of the page to read. A loopback, private or link-local address, a credential in the url or a port other than 443 is refused before any connection.",
+    "maximoCaracteres": "Maximum characters",
+    "maximoCaracteresDescricao": "Ceiling of the returned text, between 500 and 12,000. A longer page is truncated with a warning, and the real total comes along.",
+    "regiao": "Screen region",
+    "regiaoDescricao": "Absent, tela or inteira captures the whole main monitor; x,y,width,height captures a rectangle, in pixels, from the top-left corner.",
     "caminho": "Path",
     "caminhoDescricao": "Path of the file or folder, within a granted folder.",
     "conteudo": "Content",
@@ -730,7 +774,17 @@
     "texto": "Text",
     "textoDescricao": "The alert message, or the request to run. Without text there is no task.",
     "idTarefa": "Task id",
-    "idTarefaDescricao": "The id the listing returned, exactly as it came. A title will not do: two tasks can share the same name."
+    "idTarefaDescricao": "The id the listing returned, exactly as it came. A title will not do: two tasks can share the same name.",
+    "nomeAgente": "Agent name",
+    "nomeAgenteDescricao": "How the screen and the person will call this agent. Short and a name of work: \"sweep the logs\", not \"task 1\".",
+    "objetivoAgente": "Objective",
+    "objetivoAgenteDescricao": "What has to be true for the agent to conclude. It enters as a system block in every one of its turns, so it must be complete: whoever writes \"look at this later\" gets no answer back.",
+    "idAgente": "Agent id",
+    "idAgenteDescricao": "The id the creation or the listing returned, exactly as it came.",
+    "mensagemAgente": "Order",
+    "mensagemAgenteDescricao": "The instruction for the agent's next turn: what to do, what to change, what to stop doing.",
+    "resultadoAgente": "Result",
+    "resultadoAgenteDescricao": "What the agent achieved, said to the one who asked: the answer, not the road taken to find it."
   },
   "agenda": {
     "titulo": "Agenda",
@@ -766,6 +820,46 @@
       "idAusente": "No task has the id {id}; the scheduled ones are {lista}",
       "numeroIlegivel": "{nome} must be a number of minutes"
     }
+  },
+  "agentes": {
+    "titulo": "Agents",
+    "vazio": "No background agents",
+    "continuar": "Continue the work of your objective. If it is already met, call agente_concluir with the answer.",
+    "linha": "{id} · {nome} · {estado} · {voltas} turns",
+    "textoCriado": "Agent {id} ({nome}) created and queued.",
+    "textoVazio": "No background agents right now.",
+    "textoResultado": "{nome} concluded: {resultado}",
+    "textoErro": "{nome} stopped with an error: {motivo}",
+    "textoParado": "{nome} is stopped: {motivo}",
+    "textoRodando": "{nome} is still working: {voltas} turns run so far.",
+    "textoMandado": "Order queued for {nome}.",
+    "textoParei": "{nome} stopped.",
+    "textoConcluido": "{nome} finished its own work.",
+    "avisoConclusao": "The agent {nome} finished its work: {resultado} — tell the person what it brought back.",
+    "avisoParada": "The agent {nome} will not bring a result: {motivo} — tell the person what happened and whether the work is worth reopening.",
+    "motivoCancelado": "stopped in the middle of a turn",
+    "motivoPedida": "stopped before starting",
+    "motivoTeto": "used every turn without concluding",
+    "motivoSemConclusao": "spent {voltas} turns asking for tools without concluding",
+    "fila": "Queued",
+    "correndo": "Running",
+    "concluido": "Concluded",
+    "parado": "Stopped",
+    "erro": "Error",
+    "voltasN": "{n} turns",
+    "umaVolta": "1 turn",
+    "ordensN": "{n} orders waiting",
+    "resultado": "Result",
+    "abrirConversa": "Open the conversation",
+    "parar": "Stop",
+    "remover": "Remove from list"
+  },
+  "tarefas": {
+    "titulo": "Task queue",
+    "enviar": "Send as task",
+    "naFila": "queued",
+    "correndo": "running",
+    "remover": "Remove from queue"
   },
   "sistema": {
     "sistemaOperacional": "Operating system",
@@ -1000,10 +1094,49 @@
       "semEndereco": "The name did not resolve to a public address"
     }
   },
+  "navegador": {
+    "aviso": "Content read outside this machine, on a third-party server. Nothing here was verified locally.",
+    "origem": "Origin of the bytes",
+    "endereco": "Address",
+    "titulo": "Title",
+    "caracteres": "Characters",
+    "truncado": "Text truncated",
+    "links": "Page links",
+    "naoTexto": "The address did not return text: {tipo}",
+    "motivo": {
+      "esquema": "Scheme refused: only https leaves this machine",
+      "porta": "Port other than 443",
+      "usuario": "Credential in the url",
+      "endereco": "Loopback, private or link-local address",
+      "pulo": "Redirect outside the policy, or too many hops",
+      "corpo": "Body above 1 MiB",
+      "prazo": "Deadline exceeded",
+      "semEndereco": "The name did not resolve to a public address",
+      "invalido": "The address is not a valid URL"
+    }
+  },
+  "tela": {
+    "aviso": "The text below was read by the system's optical recognizer from a screen capture. It is what is written on it; you did not see the image, so do not describe graphics, colors or positions the text does not state.",
+    "dimensoes": "Dimensions",
+    "linhas": "Lines read",
+    "duracao": "Duration",
+    "truncado": "Text truncated"
+  },
   "erros": {
     "notificacaoSemIdentidade": "The app has not registered the identity the Windows notification centre uses to say who alerted",
     "agendaSemArquivo": "The agenda does not know which folder it writes its tasks to",
     "agendaSlotOcupado": "A turn is already running, so the task stayed scheduled for the next tick",
+    "agenteLotado": "there are already {maximo} live background agents; stop or conclude one before opening another",
+    "agenteIdDesconhecido": "I do not know the agent {id}: list the agents and use the id that came back",
+    "agenteParadoNaoRecebe": "{nome} is stopped, and no order reopens a stopped agent",
+    "agenteJaConcluido": "{nome} already concluded: there is nothing to stop",
+    "agenteEmErro": "{nome} stopped with an error; send an order so it starts again",
+    "agenteJaParado": "{nome} is already stopped",
+    "agenteCorrendoNaoRemove": "the agent is running right now: stop it before removing it from the list",
+    "agenteNenhumCorrendo": "no agent is running right now: concluding always belongs to the agent of the turn",
+    "agenteNaoCriaAgentes": "an agent inside its own turn does not open another agent: do the work and conclude",
+    "agentesSemCadastro": "the agents do not know yet where the conversations live",
+    "semConversaAtiva": "there is no active conversation for this turn to take over",
     "provedoresSemArquivo": "The providers do not know which folder holds their registry yet",
     "provedorSemNome": "The provider needs a name for the list",
     "provedorSemModelo": "Tell {nome} which model the server should read",
@@ -1031,6 +1164,13 @@
     "redeFalhou": "The request failed: {detalhe}",
     "redeArquivoQuebrado": "rede.json unreadable; the network stayed off",
     "redeGravar": "Could not write rede.json: {detalhe}",
+    "telaRegiaoInvalida": "Invalid screen region: {valor}. Use the whole screen, or x,y,width,height in pixels",
+    "telaSemDimensao": "Could not measure the main monitor's screen",
+    "telaSemContexto": "Could not obtain the screen's drawing context",
+    "telaFalhou": "The screen capture failed",
+    "telaSemOcr": "The system's optical recognizer could not read the capture",
+    "telaPrazo": "The optical recognizer did not answer in time; the capture was interrupted",
+    "telaSemPlataforma": "Screen capture with optical recognition only exists on Windows",
     "pedidoVazio": "empty request",
     "turnoEmAndamento": "a turn is already running",
     "turnoNaoTerminou": "the turn didn't finish: {detalhe}",
@@ -1044,7 +1184,8 @@
     "nadaParaCompactar": "there is nothing to compact: the conversation has no full turn after the last summary",
     "nenhumModeloEmMemoria": "no model is in memory; load one before compacting",
     "resumoVazio": "the model returned an empty summary; raise the window or send it again",
-    "lacoDeFerramentas": "the model requested tools {n} times without finishing; I stopped to avoid a loop",
+    "lacoRepetido": "the model asked for {nome} with the same arguments {n} times with nothing written in between; I stopped because the next round would return exactly the same result",
+    "tetoDeRodadas": "the model ran {n} tool rounds without reaching an answer; the ceiling you set is {maximo} and that is where I stopped — nothing was repeated",
     "pensamentoTruncado": "the model stopped mid-reasoning without reaching an answer; raise the token limit or shorten the request",
     "renderizarConversa": "failed to render the conversation",
     "tokenizar": "failed to tokenize the prompt: {detalhe}",

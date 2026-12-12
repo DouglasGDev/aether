@@ -1,4 +1,5 @@
 import {
+  ESTADO_AGENTE_KEY,
   MODO_KEY,
   ORIGEM_KEY,
   bytes,
@@ -414,6 +415,25 @@ export function ToolCard({ vista, falha = false }: Props) {
         </div>
       );
 
+    case "tela": {
+      const fatos = [
+        t("cartao.telaDimensoes", { largura: vista.largura, altura: vista.altura }),
+        t("cartao.telaLinhas", { n: inteiro(vista.linhasOcr, id) }),
+      ];
+      return (
+        <div className={classe}>
+          <Cabecalho icone="camera" tipo={t("cartao.tela")} fatos={fatos} />
+          <img
+            className="card-image"
+            src={`data:image/png;base64,${vista.imagem}`}
+            alt={t("cartao.tela")}
+          />
+          <p className="card-section">{t("cartao.telaTexto")}</p>
+          <pre className="card-out">{vista.textoOcr}</pre>
+        </div>
+      );
+    }
+
     case "notificacao":
       return (
         <div className={classe}>
@@ -464,6 +484,40 @@ export function ToolCard({ vista, falha = false }: Props) {
             <p className="card-note">
               {t("agenda.ilegiveis", { n: vista.ilegiveis })}
             </p>
+          )}
+        </div>
+      );
+
+    case "agentes":
+      return (
+        <div className={classe}>
+          <Cabecalho
+            icone="nodes"
+            tipo={t("cartao.agentes")}
+            fatos={[inteiro(vista.itens.length, id)]}
+          />
+          {vista.itens.length === 0 ? (
+            <p className="card-note">{t("agentes.vazio")}</p>
+          ) : (
+            <ul className="card-rows">
+              {vista.itens.map((item) => (
+                <li key={item.id} className="card-row">
+                  <Icon name="nodes" />
+                  <span className="row-label" title={item.objetivo}>
+                    {item.nome}
+                  </span>
+                  <span className="row-value">{t(ESTADO_AGENTE_KEY[item.estado])}</span>
+                  <span className="row-size">
+                    {item.voltas === 1
+                      ? t("agentes.umaVolta")
+                      : t("agentes.voltasN", { n: item.voltas })}
+                    {item.ordens > 0
+                      ? ` · ${t("agentes.ordensN", { n: item.ordens })}`
+                      : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       );

@@ -15,12 +15,13 @@ import { Icon } from "./components/Icon";
 import { IntentBar } from "./components/IntentBar";
 import { ResultCard } from "./components/ResultCard";
 import { TrustDial } from "./components/TrustDial";
-import { api, message, onAgendaEvent, onBancadaEvent, onChatEvent, onMcpEvent, onMcpLagged, onVozEvent } from "./lib/api";
+import { api, message, onAgendaEvent, onAgenteEvent, onBancadaEvent, onChatEvent, onMcpEvent, onMcpLagged, onTarefaEvent, onVozEvent } from "./lib/api";
 import { listaDeAtalhos, resolverAtalho, type Mencao } from "./lib/atalhos";
 import { toolTitle } from "./lib/display";
 import { useIdioma } from "./lib/i18n";
 import type {
   AgendaEvento,
+  AgenteEvento,
   AgentMode,
   AjustesGeracao,
   BancadaEvento,
@@ -37,6 +38,9 @@ import type {
   MedidorVoz,
   PendingApproval,
   RuntimePacote,
+  PainelAgentes,
+  PainelTarefas,
+  TarefaEvento,
   ToolInfo,
   VozEvento,
 } from "./lib/types";
@@ -53,6 +57,9 @@ const AdaptadoresDialog = lazy(() =>
 );
 const AgendaDialog = lazy(() =>
   import("./components/AgendaDialog").then((m) => ({ default: m.AgendaDialog })),
+);
+const AgentesDialog = lazy(() =>
+  import("./components/AgentesDialog").then((m) => ({ default: m.AgentesDialog })),
 );
 const BancadaDialog = lazy(() =>
   import("./components/BancadaDialog").then((m) => ({ default: m.BancadaDialog })),
@@ -193,6 +200,7 @@ export default function App() {
   const [showBancada, setShowBancada] = useState(false);
   const [showRede, setShowRede] = useState(false);
   const [showAgenda, setShowAgenda] = useState(false);
+  const [showAgentes, setShowAgentes] = useState(false);
   /// A linha da rodada na conversa. Ocultar não apaga a medição: a folha continua
   /// com os mesmos números, e a próxima rodada faz a linha voltar sozinha.
   const [rodadaOculta, setRodadaOculta] = useState(false);
@@ -220,6 +228,13 @@ export default function App() {
   const [rede, setRede] = useState<EstadoRede | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [talking, setTalking] = useState(false);
+  /// A fila de tarefas: o que a pessoa mandou correr depois. A faixa lê o
+  /// painel do núcleo, que os eventos dizem quando mudou.
+  const [tarefas, setTarefas] = useState<PainelTarefas>({ pendentes: [], correndo: null });
+  /// O bando de fundo, lido do registro do aplicativo e reescrito a cada evento do
+  /// canal. Aqui e não dentro da folha: o ponto do menu precisa acender com a
+  /// folha fechada, e o efeito de uma volta na conversa se vê na conversa.
+  const [agentes, setAgentes] = useState<PainelAgentes>({ itens: [] });
   const [loaded, setLoaded] = useState<string | null>(null);
   /// As conversas salvas e qual delas está no buffer vivo. A lista vem do índice
   /// no disco: um turno grava a conversa e a lista relê título, data e contagem.
@@ -1091,6 +1106,82 @@ export default function App() {
     };
   }, [abrirConversa, refresh]);
 
+  /// A fila de tarefas é ouvida, não consultada: cada evento diz que a lista
+  /// mudou, e a leitura vem do núcleo — o mesmo acordo do refresh. O fim de
+  /// uma tarefa põe o par novo na conversa pelo mesmo caminho da agenda: os
+  /// `chat-event` do turno que esta janela não lançou são descartados, e é a
+  /// leitura do arquivo que pinta a resposta. A falha de uma tarefa que correu
+  /// noutra conversa não some: o motivo é o mesmo que o turno teria dito.
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const handle = (event: TarefaEvento) => {
+      if (cancelled) return;
+      void api.tarefasListar().then((painel) => {
+        if (!cancelled) setTarefas(painel);
+      });
+      if (event.type !== "concluida") return;
+      if (event.conversa === conversaVisivel.current) {
+        void abrirConversa(event.conversa);
+      }
+      if (!event.ok) setError(event.erro);
+    };
+    void api.tarefasListar().then((painel) => {
+      if (!cancelled) setTarefas(painel);
+    });
+    void onTarefaEvent(handle).then((un) => {
+      if (cancelled) un();
+      else unlisten = un;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [abrirConversa]);
+
+  /// O bando de fundo é ouvido pelo mesmo acordo da fila de tarefas: a ficha muda
+  /// de estado no núcleo e cada volta escreve num arquivo de conversa que esta
+  /// janela não lançou — o `chat-event` dele é descartado, e só a leitura do
+  /// disco põe o par novo na tela. `aviso` é a conversa do pai: o turno que
+  /// conta o resultado do agente também nasce fora da barra.
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const recarregar = (conversa: string) => {
+      if (conversa === conversaVisivel.current) void abrirConversa(conversa);
+      else void refresh();
+    };
+    const handle = (event: AgenteEvento) => {
+      if (cancelled) return;
+      void api.agentesListar().then((painel) => {
+        if (!cancelled) setAgentes(painel);
+      });
+      if (event.type === "criada") {
+        // A conversa do agente acabou de nascer: ela entra na lista, e o arquivo
+        // ainda vazio não tem nada para reler na tela.
+        void refresh();
+        return;
+      }
+      if (event.type === "volta") {
+        if (!event.ok) setError(event.erro);
+        else recarregar(event.conversa);
+        return;
+      }
+      if (event.type === "aviso") recarregar(event.conversa);
+    };
+    void api.agentesListar().then((painel) => {
+      if (!cancelled) setAgentes(painel);
+    });
+    void onAgenteEvent(handle).then((un) => {
+      if (cancelled) un();
+      else unlisten = un;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [abrirConversa, refresh]);
+
   /// Abre o microfone; a transcrição vem depois, no segundo clique.
   const startMic = useCallback(async () => {
     setError(null);
@@ -1261,8 +1352,13 @@ export default function App() {
       Object.values(bancada.resultados).some((r) => r.estado === "reprovado")
     )
       marcas.bancada = "aviso";
+    // O bando também se vê daqui: uma volta em curso é a placa ocupada com um
+    // trabalho que entrou por conversa, não pela barra, e fechar a folha não
+    // apaga o que continua rodando.
+    if (agentes.itens.some((a) => a.estado === "correndo")) marcas.agentes = "pulso";
+    else if (agentes.itens.some((a) => a.estado === "fila")) marcas.agentes = "ligada";
     return marcas;
-  }, [runtimeFalta, rede?.ativa, medidor.falando, ajustado, ajustes, bancada]);
+  }, [runtimeFalta, rede?.ativa, medidor.falando, ajustado, ajustes, bancada, agentes]);
 
   /// Uma linha por tela: o Record completo é o que impede o menu de anunciar
   /// uma porta que o app não abre. É a mesma mão que o atalho da barra aperta.
@@ -1281,6 +1377,7 @@ export default function App() {
       voz: () => setShowVoz(true),
       idioma: () => setShowIdioma(true),
       agenda: () => setShowAgenda(true),
+      agentes: () => setShowAgentes(true),
       bancada: () => setShowBancada(true),
     };
     aberturas[tela]();
@@ -1299,6 +1396,40 @@ export default function App() {
       }),
     [abrirAjuste, rodarBancada, pararBancada, compactarAgora],
   );
+
+  /// A tarefa não reserva slot nem prende a barra: entra na fila e volta por
+  /// evento, com o par gravado na conversa pelo mesmo turno do chat. A barra
+  /// continua livre para quem quer seguir usando o aplicativo.
+  const enviarTarefa = useCallback(async () => {
+    const trimmed = query.trim();
+    if (trimmed === "") return;
+    setError(null);
+    setQuery("");
+    try {
+      await api.chatTarefa(trimmed);
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }, [query]);
+
+  /// Parar a corrente é o mesmo `chat_cancel` da barra: um turno por vez
+  /// significa que o turno ativo é o da tarefa, e um segundo cancelador seria
+  /// um segundo acordo sobre quem solta o slot.
+  const pararTarefa = useCallback(async () => {
+    try {
+      await api.chatCancel();
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }, []);
+
+  const removerTarefa = useCallback(async (id: string) => {
+    try {
+      setTarefas(await api.tarefaRemover(id));
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }, []);
 
   /// O envio mora depois de `atalhos` porque é ali que ele resolve o atalho
   /// escrito por inteiro — `atalhos` é um `const`, então a ordem é a que o
@@ -1772,11 +1903,51 @@ export default function App() {
           )}
         </div>
 
+        {(tarefas.correndo !== null || tarefas.pendentes.length > 0) && (
+          <div className="tarefas-fila" aria-label={t("tarefas.titulo")}>
+            {tarefas.correndo !== null && (
+              <span className="tarefa correndo">
+                <Icon name="clock" className="tarefa-icon" />
+                <span className="tarefa-texto" title={tarefas.correndo.texto}>
+                  {tarefas.correndo.texto}
+                </span>
+                <span className="tarefa-estado">{t("tarefas.correndo")}</span>
+                <button
+                  type="button"
+                  className="tarefa-acao"
+                  onClick={() => void pararTarefa()}
+                  aria-label={t("app.parar")}
+                >
+                  <Icon name="stop" />
+                </button>
+              </span>
+            )}
+            {tarefas.pendentes.map((tarefa) => (
+              <span className="tarefa" key={tarefa.id}>
+                <Icon name="clock" className="tarefa-icon" />
+                <span className="tarefa-texto" title={tarefa.texto}>
+                  {tarefa.texto}
+                </span>
+                <span className="tarefa-estado">{t("tarefas.naFila")}</span>
+                <button
+                  type="button"
+                  className="tarefa-acao"
+                  onClick={() => void removerTarefa(tarefa.id)}
+                  aria-label={t("tarefas.remover")}
+                >
+                  <Icon name="cross" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <IntentBar
           value={query}
           busy={calling || talking}
           onChange={setQuery}
           onSubmit={() => void submitQuery()}
+          onTarefa={() => void enviarTarefa()}
           onCancel={talking ? () => void cancelTalk() : undefined}
           microfone={escuta}
           ouvindo={medidor.ouvindo}
@@ -1911,6 +2082,16 @@ export default function App() {
             )}
 
             {showAgenda && <AgendaDialog onClose={() => setShowAgenda(false)} />}
+
+            {showAgentes && (
+              <AgentesDialog
+                onClose={() => setShowAgentes(false)}
+                onAbrirConversa={(id) => {
+                  setShowAgentes(false);
+                  void abrirConversa(id);
+                }}
+              />
+            )}
 
             {showRuntime && (
               <RuntimeDialog onClose={() => setShowRuntime(false)} onChange={refresh} />

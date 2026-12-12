@@ -65,6 +65,7 @@ mod tests {
             fields: vec![],
             env: vec![],
             tool_allowlist: allowlist,
+            tools_off: vec![],
         }])
         .expect("fixture must be valid")
     }

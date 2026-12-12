@@ -847,6 +847,7 @@ fn caso_dobrar(
         max_rounds: 2,
         resumo: None,
         memoria: None,
+        objetivo: None,
         pastas: None,
         derrame: None,
     };

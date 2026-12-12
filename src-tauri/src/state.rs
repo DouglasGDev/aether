@@ -87,6 +87,10 @@ pub struct AppState {
     /// entrega o caminho às ferramentas de banco, que o leem na hora da chamada:
     /// a política que a tela salvou vale na chamada seguinte, sem cache.
     pub bancos_path: PathBuf,
+    /// A fila de tarefas: o pedido que a pessoa manda agora e corre quando o
+    /// slot do motor libera. Arc porque o fio que a drena e os comandos que a
+    /// alimentam a leem ao mesmo tempo.
+    pub tarefas: Arc<crate::tarefas::Fila>,
     /// A pasta do depósito de resultados longos. O laço de conversa guarda aqui o
     /// corpo que não coube no histórico, e `ler_resultado` lê daqui: a ferramenta
     /// e o turno veem a mesma pasta, então o id que o modelo recebeu é um número
@@ -236,6 +240,13 @@ pub struct AiRuntime {
     proximo_turno: AtomicU64,
     busy: AtomicBool,
     parado: tokio::sync::Notify,
+    /// Qual conversa o buffer vivo carrega agora. O acordo antigo — "o histórico
+    /// no buffer é o da conversa ativa" — era mantido por construção, porque todo
+    /// turno corria na conversa aberta. O agente de fundo quebra isso: o turno
+    /// dele corre na conversa DELE, e enquanto isso o buffer é dela, não da
+    /// ativa. Quem corre na conversa ativa confere aqui primeiro e restaura do
+    /// arquivo quando o marcador aponta para outra.
+    deslocado: Mutex<Option<String>>,
     /// Um cancelador e a pasta por download em curso. A UI precisa poder
     /// interromper sem esperar o turno de conversa, então isto não passa pelo
     /// Mutex do motor. A pasta entra porque as quants a dividem: ver
@@ -383,6 +394,7 @@ impl AiRuntime {
             proximo_turno: AtomicU64::new(1),
             busy: AtomicBool::new(false),
             parado: tokio::sync::Notify::new(),
+            deslocado: Mutex::new(None),
             downloads: Mutex::new(HashMap::new()),
         }
     }
@@ -673,6 +685,24 @@ impl AiRuntime {
         }
     }
 
+    /// Espera o slot ficar livre. O fio da fila de tarefas espera aqui, e não
+    /// girando em consultas: quem acorda é o `end` do turno que terminou, o
+    /// mesmo aviso que `wait_stopped` consome — e a leitura do flag depois de
+    /// habilitar o aviso fecha o mesmo vão de desperte-perdido que lá está
+    /// fechado. Livre devolve na hora; a corrida com um turno que começa neste
+    /// meio-tempo é do chamador resolver (a reserva recusa e ele volta aqui).
+    pub async fn wait_free(&self) {
+        loop {
+            let aviso = self.parado.notified();
+            tokio::pin!(aviso);
+            aviso.as_mut().enable();
+            if !self.is_busy() {
+                return;
+            }
+            aviso.await;
+        }
+    }
+
     /// Executa uma troca de conversa com o lugar do turno reservado. O `begin`
     /// é o mesmo CAS que `chat_send` usa para começar um turno: ou a troca
     /// acontece inteira antes de qualquer turno poder começar, ou o turno já
@@ -690,6 +720,52 @@ impl AiRuntime {
             anyhow::anyhow!(crate::idiomas::tr("erros.turnoEmAndamento", &[]))
         })?;
         troca()
+    }
+
+    /// Qual conversa o buffer vivo carrega agora. `None` é buffer vazio —
+    /// nenhuma conversa foi carregada desde a abertura ou o buffer foi limpo.
+    pub fn conversa_no_buffer(&self) -> Option<String> {
+        trava_estado(&self.deslocado).clone()
+    }
+
+    /// Põe o histórico da conversa pedida no buffer vivo, SEM torná-la ativa: é
+    /// a porta do turno de fundo, que corre na conversa dele enquanto a conversa
+    /// que a pessoa abriu continua sendo a que ela abriu. Já sendo a conversa do
+    /// buffer, não faz nada — e é aí que o turno seguinte do mesmo agente
+    /// aproveita o KV prefixo que a placa já tem, em vez de pré-prefilar de novo.
+    ///
+    /// Chamar de posse da reserva do turno: entre o `reservar_dono` e o corpo, o
+    /// motor está livre e ninguém lê o histórico — a mesma janela segura em que
+    /// `conversa_abrir` troca o buffer pelo `troca_exclusiva`.
+    pub fn assumir_conversa(
+        &self,
+        conversas: &crate::conversas::Conversas,
+        id: &str,
+    ) -> anyhow::Result<()> {
+        if self.conversa_no_buffer().as_deref() == Some(id) {
+            return Ok(());
+        }
+        let aberta = conversas.ler(id)?;
+        self.esquecer()?;
+        *crate::ai::session::trava_historico(&self.history) = aberta.mensagens;
+        *crate::ai::session::trava_resumo(&self.resumo) = aberta.resumo.clone();
+        *trava_estado(&self.deslocado) = Some(id.to_string());
+        Ok(())
+    }
+
+    /// A conversa que um turno na conversa ATIVA precisa encontrar no buffer. O
+    /// turno de fundo desloca o buffer para a conversa dele e deixa assim ao
+    /// terminar; quem entra na conversa ativa restaura primeiro, do arquivo —
+    /// sem isto, o pedido da pessoa seria gravado dentro da conversa do agente.
+    pub fn assumir_conversa_ativa(
+        &self,
+        conversas: &crate::conversas::Conversas,
+    ) -> anyhow::Result<()> {
+        let ativa = conversas
+            .estado()
+            .ativa
+            .ok_or_else(|| anyhow::anyhow!(crate::idiomas::tr("erros.semConversaAtiva", &[])))?;
+        self.assumir_conversa(conversas, &ativa)
     }
 
     /// O que fazer com a trava do motor quando ela volta envenenada: o
@@ -765,6 +841,10 @@ impl AiRuntime {
         if let Some(carregado) = guard.as_mut() {
             carregado.engine.reset();
         }
+        // O KV não é mais prefixo de conversa nenhuma, e dizer o contrário faria o
+        // próximo `assumir_conversa` pular a leitura do arquivo confiando num
+        // cache que acabou de ser apagado.
+        *trava_estado(&self.deslocado) = None;
         Ok(())
     }
 
@@ -1687,6 +1767,26 @@ mod tests {
         assert_eq!(terceira.camadas, 6);
         assert_eq!(terceira.arquitetura, "gemma", "voltou a ficha do arquivo antigo");
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn a_espera_do_slot_livre_acorda_com_o_fim_do_turno() {
+        let ai = runtime_de_teste("espera-livre");
+        tokio::time::timeout(Duration::from_millis(100), ai.wait_free())
+            .await
+            .expect("o slot livre não deixou a fila esperando");
+
+        let ativo = ai.reservar_dono().expect("o turno ativo não começou");
+        let mut espera = Box::pin(ai.wait_free());
+        assert!(
+            futures_util::poll!(espera.as_mut()).is_pending(),
+            "a espera acordou com o turno alheio em curso"
+        );
+        drop(ativo);
+        assert!(
+            futures_util::poll!(espera.as_mut()).is_ready(),
+            "o fim do turno não acordou a espera já habilitada"
+        );
     }
 
     /// O carro-chefe: tocada depois, sobrevive. Medida pelo caminho de verdade —

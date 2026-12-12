@@ -693,6 +693,104 @@ textarea {
   color: #1a0508;
 }
 
+/* O botão da fila de tarefas: mesmo corpo do enviar, cores do sistema — a
+   diferença entre os dois tem de se ler num olhar, não numa legenda. */
+.intent-tarefa {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.intent-tarefa:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+.intent-tarefa .icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* A faixa da fila: entre a folha da conversa e a barra, ela diz o que vai
+   correr e o que já está correndo — linha por linha, com a ação própria. */
+.tarefas-fila {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tarefa {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(4, 8, 14, 0.72);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tarefa.correndo {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.tarefa-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.tarefa-texto {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #c7d2e8;
+}
+
+.tarefa-estado {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tarefa.correndo .tarefa-estado {
+  color: var(--accent);
+}
+
+.tarefa-acao {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.tarefa-acao:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffd7dd;
+}
+
+.tarefa-acao .icon {
+  width: 12px;
+  height: 12px;
+}
+
 /* A folha de atalho e de menção é a mesma moldura do menu de ajustes, aberta
    para cima: a barra vive no pé do palco e não há tela abaixo dela. */
 .intent-folha {
@@ -1635,6 +1733,13 @@ button.small {
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 11.5px;
   overflow-wrap: anywhere;
+}
+
+/* Um valor em prosa, não um caminho: o rótulo em cima e o texto logo abaixo, na
+   medida da linha, em vez da linha colada de `.server-valor`. */
+.server-valor-bloco {
+  display: grid;
+  gap: 3px;
 }
 
 .server-descricao {
@@ -2916,6 +3021,19 @@ details[open] > .talk-tool-head .talk-tool-seta {
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* A captura da tela: caber no cartão sem estourar a conversa, e rolar quando a
+   tela for maior que o teto. */
+.card-image {
+  display: block;
+  max-width: 100%;
+  max-height: 300px;
+  margin: 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(4, 8, 14, 0.72);
+  object-fit: contain;
 }
 
 .card-note {

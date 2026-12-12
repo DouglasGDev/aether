@@ -110,7 +110,8 @@
     "saiDaMaquina": "Sai da máquina"
   },
   "conversa": {
-    "promptSistema": "Você é Aether, um assistente local que roda no computador do usuário. Responda em {idioma}, de forma breve e direta. Aja com as ferramentas em vez de descrever a ação: quem aprova cada ação é a tela de aprovação, então não peça confirmação na resposta. As conversas passadas ficam no índice de memória local: antes de dizer que não lembra de um assunto, procure em buscar_memoria.",
+    "promptSistema": "Você é Aether, um assistente local que roda no computador do usuário. Responda em {idioma}, de forma breve e direta. Aja com as ferramentas em vez de descrever a ação: quem aprova cada ação é a tela de aprovação, então não peça confirmação na resposta. As conversas passadas ficam no índice de memória local: antes de dizer que não lembra de um assunto, procure em buscar_memoria. Ao aprender algo reutilizável — um comando que funcionou, um caminho, uma regra desta máquina —, salve na base com escrever_na_base. Dois trabalhos que não dependem um do outro podem andar ao mesmo tempo: abra um agente de fundo com agente_criar para cada um e leia o resultado quando ele voltar.",
+    "objetivoAgente": "Você é um agente de fundo e o seu objetivo é: {objetivo}. Trabalhe uma volta de cada vez, com as ferramentas, sem perguntar licença. Quando o objetivo estiver cumprido, chame agente_concluir com a resposta: é ela que volta para quem pediu. Se estiver travado, diga o que falta em vez de girar em círculos.",
     "pastasConcedidas": "Pastas concedidas — os únicos caminhos que existem para você: {lista}. Cada uma é `nome (caminho)`: quando o pedido chama uma pasta pelo nome, é ela que a pessoa quer, e o caminho entre parênteses é onde ela está. Use caminho absoluto dentro delas; fora delas você não tem acesso a nada.",
     "raciocinio": "Raciocínio",
     "ferramentas": "Ferramentas",
@@ -487,6 +488,7 @@
     "sistema": "Sistema",
     "aviso": "Aviso",
     "agenda": "Agenda",
+    "agentes": "Agentes",
     "cortadoN": "{n} de fora",
     "criado": "Criado",
     "atualizado": "Atualizado",
@@ -530,12 +532,24 @@
     "bancoLer": "ler",
     "bancoInserir": "inserir",
     "bancoAtualizar": "atualizar",
-    "bancoApagar": "apagar"
+    "bancoApagar": "apagar",
+    "tela": "Tela",
+    "telaDimensoes": "{largura} × {altura} px",
+    "telaLinhas": "{n} linha(s) lida(s)",
+    "telaTexto": "Texto lido na tela"
   },
   "ferramentas": {
     "buscarNaWeb": {
       "titulo": "Pesquisar na internet",
       "descricao": "Procura em html.duckduckgo.com e pt.wikipedia.org e devolve título, endereço e resumo. Só existe com a rede ligada em rede.json, e cada saída pede aprovação da pessoa. O texto da consulta é o único dado que sai da máquina."
+    },
+    "lerPagina": {
+      "titulo": "Ler página da internet",
+      "descricao": "Lê uma página pública da internet em https, tira o título, o texto visível e os links, e devolve o texto no lugar do HTML. Cada endereço é conferido antes de sair da máquina: só https, porta 443, sem credencial na URL, e nada de endereço de retorno, privado ou link-local. Só existe com a rede ligada em rede.json, e cada saída pede aprovação da pessoa. Use depois de pesquisar na internet, para ler a página que a pesquisa trouxe."
+    },
+    "capturarTela": {
+      "titulo": "Capturar a tela",
+      "descricao": "Captura a tela do monitor principal e lê o texto que está escrito nela com o reconhecedor óptico do próprio sistema, sem modelo baixado e sem rede. Devolve a imagem da captura para você conferir e o texto lido, na ordem das linhas da tela. O que estiver aberto — outra conversa, uma senha digitada em outro aplicativo — entra na captura, e por isso cada captura pede aprovação."
     },
     "escreverNaBase": {
       "titulo": "Escrever na base",
@@ -601,6 +615,30 @@
       "titulo": "Cancelar tarefa da agenda",
       "descricao": "Tira uma tarefa da agenda pelo id que a listagem devolveu."
     },
+    "agenteCriar": {
+      "titulo": "Criar agente de fundo",
+      "descricao": "Abre um agente com conversa e objetivo próprios: ele entra na fila do motor e trabalha volta a volta até concluir ou gastar as voltas que tem. Use quando duas pontas de um pedido podem andar separadas, ou quando a pessoa pede que aquilo rode em segundo plano. Devolve o id que as outras ferramentas de agente usam."
+    },
+    "agenteListar": {
+      "titulo": "Listar os agentes",
+      "descricao": "Mostra cada agente vivo ou terminado com o estado, as voltas que já rodou e quantas ordens esperam por ele. Apenas leitura."
+    },
+    "agenteResultado": {
+      "titulo": "Ver o resultado de um agente",
+      "descricao": "Devolve o que um agente escreveu ao concluir, ou o motivo pelo qual ele parou. Apenas leitura."
+    },
+    "agenteMandar": {
+      "titulo": "Mandar ordem a um agente",
+      "descricao": "Acrescenta uma instrução à fila de um agente. É o que reabre um agente em erro e o que corrige o rumo de um que ainda trabalha."
+    },
+    "agenteParar": {
+      "titulo": "Parar um agente",
+      "descricao": "Tira o agente da fila e, se ele está rodando agora, corta o turno no meio. Parado é definitivo: a conversa dele continua guardada, mas ordem nenhuma reabre um agente parado."
+    },
+    "agenteConcluir": {
+      "titulo": "Concluir o próprio trabalho",
+      "descricao": "Fecha o agente da volta atual com o resultado escrito aqui. É esta resposta que volta para a conversa que criou o agente."
+    },
     "notificar": {
       "titulo": "Notificar no sistema",
       "descricao": "Escreve um aviso na central de notificações do sistema operacional, que aparece fora da janela do aplicativo e mesmo com ela escondida ou sem foco. Pede título e mensagem. A mensagem tem teto de 500 caracteres: o que passa disso é cortado, e o cartão diz quantos ficaram de fora. Use no fim de um trabalho longo, num aviso que a pessoa precisa ver sem abrir o aplicativo."
@@ -663,6 +701,12 @@
     "consultaRedeDescricao": "O texto a procurar. Ele entra como valor de um parâmetro de uma URL fixa: endereço, host e caminho não são escolha do modelo.",
     "maximoResultados": "Máximo de resultados",
     "maximoResultadosDescricao": "Entre 1 e 5; mais que isto o código corta.",
+    "endereco": "Endereço da página",
+    "enderecoDescricao": "O endereço https completo da página a ler. Endereço de retorno, privado, com credencial na URL ou porta diferente de 443 é recusado antes de qualquer conexão.",
+    "maximoCaracteres": "Máximo de caracteres",
+    "maximoCaracteresDescricao": "Teto do texto devolvido, entre 500 e 12.000. Uma página mais longa é truncada com aviso, e o total real vem junto.",
+    "regiao": "Região da tela",
+    "regiaoDescricao": "Ausente, tela ou inteira captura a tela inteira do monitor principal; x,y,largura,altura captura um retângulo, em pixels, a partir do canto superior esquerdo.",
     "caminho": "Caminho",
     "caminhoDescricao": "Caminho do arquivo ou pasta, dentro de uma pasta concedida.",
     "conteudo": "Conteúdo",
@@ -730,7 +774,17 @@
     "texto": "Texto",
     "textoDescricao": "A mensagem do aviso, ou o pedido a executar. Sem texto não há tarefa.",
     "idTarefa": "Id da tarefa",
-    "idTarefaDescricao": "O id que a listagem devolveu, exatamente como veio. Um título não serve: duas tarefas podem ter o mesmo nome."
+    "idTarefaDescricao": "O id que a listagem devolveu, exatamente como veio. Um título não serve: duas tarefas podem ter o mesmo nome.",
+    "nomeAgente": "Nome do agente",
+    "nomeAgenteDescricao": "Como a tela e a pessoa vão chamar este agente. Curto e um nome de trabalho: \"varrer os logs\", e não \"tarefa 1\".",
+    "objetivoAgente": "Objetivo",
+    "objetivoAgenteDescricao": "O que tem de ficar pronto para o agente poder concluir. Entra como bloco de sistema em toda volta dele, então precisa ser completo: quem escreve \"ver isso depois\" não recebe resposta nenhuma.",
+    "idAgente": "Id do agente",
+    "idAgenteDescricao": "O id que a criação ou a listagem devolveu, exatamente como veio.",
+    "mensagemAgente": "Ordem",
+    "mensagemAgenteDescricao": "A instrução para a próxima volta do agente: o que fazer, o que mudar, o que parar de fazer.",
+    "resultadoAgente": "Resultado",
+    "resultadoAgenteDescricao": "O que o agente conseguiu, dito para quem pediu: a resposta, e não o caminho percorrido para achá-la."
   },
   "agenda": {
     "titulo": "Agenda",
@@ -766,6 +820,46 @@
       "idAusente": "Não há tarefa com o id {id}; as marcadas são {lista}",
       "numeroIlegivel": "{nome} precisa ser um número de minutos"
     }
+  },
+  "agentes": {
+    "titulo": "Agentes",
+    "vazio": "Nenhum agente de fundo",
+    "continuar": "Continue o trabalho do seu objetivo. Se ele já estiver cumprido, chame agente_concluir com a resposta.",
+    "linha": "{id} · {nome} · {estado} · {voltas} voltas",
+    "textoCriado": "Agente {id} ({nome}) criado e na fila.",
+    "textoVazio": "Nenhum agente de fundo agora.",
+    "textoResultado": "{nome} concluiu: {resultado}",
+    "textoErro": "{nome} parou com erro: {motivo}",
+    "textoParado": "{nome} está parado: {motivo}",
+    "textoRodando": "{nome} ainda trabalha: {voltas} voltas rodadas até agora.",
+    "textoMandado": "Ordem na fila de {nome}.",
+    "textoParei": "{nome} parado.",
+    "textoConcluido": "{nome} encerrou o próprio trabalho.",
+    "avisoConclusao": "O agente {nome} terminou o trabalho dele: {resultado} — diga à pessoa o que ele trouxe.",
+    "avisoParada": "O agente {nome} não vai trazer resultado: {motivo} — diga à pessoa o que aconteceu e se vale reabrir o trabalho.",
+    "motivoCancelado": "parado no meio da volta",
+    "motivoPedida": "parado antes de começar",
+    "motivoTeto": "gastou todas as voltas sem concluir",
+    "motivoSemConclusao": "rodou {voltas} voltas pedindo ferramenta sem concluir",
+    "fila": "Na fila",
+    "correndo": "Rodando",
+    "concluido": "Concluído",
+    "parado": "Parado",
+    "erro": "Erro",
+    "voltasN": "{n} voltas",
+    "umaVolta": "1 volta",
+    "ordensN": "{n} ordens esperando",
+    "resultado": "Resultado",
+    "abrirConversa": "Abrir a conversa",
+    "parar": "Parar",
+    "remover": "Tirar da lista"
+  },
+  "tarefas": {
+    "titulo": "Fila de tarefas",
+    "enviar": "Enviar como tarefa",
+    "naFila": "na fila",
+    "correndo": "rodando",
+    "remover": "Remover da fila"
   },
   "sistema": {
     "sistemaOperacional": "Sistema operacional",
@@ -1000,10 +1094,49 @@
       "semEndereco": "O nome não resolveu em endereço público"
     }
   },
+  "navegador": {
+    "aviso": "Conteúdo lido fora desta máquina, em servidor de terceiros. Nada aqui foi verificado localmente.",
+    "origem": "Origem dos bytes",
+    "endereco": "Endereço",
+    "titulo": "Título",
+    "caracteres": "Caracteres",
+    "truncado": "Texto truncado",
+    "links": "Links da página",
+    "naoTexto": "O endereço não devolveu texto: {tipo}",
+    "motivo": {
+      "esquema": "Esquema recusado: só https sai desta máquina",
+      "porta": "Porta diferente de 443",
+      "usuario": "Credencial na URL",
+      "endereco": "Endereço de retorno, privado ou link-local",
+      "pulo": "Redirecionamento fora da política, ou pulos demais",
+      "corpo": "Corpo acima de 1 MiB",
+      "prazo": "Prazo esgotado",
+      "semEndereco": "O nome não resolveu em endereço público",
+      "invalido": "O endereço não é uma URL válida"
+    }
+  },
+  "tela": {
+    "aviso": "O texto abaixo foi lido pelo reconhecedor óptico do sistema a partir de uma captura da tela. É o que está escrito nela; você não enxergou a imagem, então não descreva gráficos, cores ou posições que o texto não diga.",
+    "dimensoes": "Dimensões",
+    "linhas": "Linhas lidas",
+    "duracao": "Duração",
+    "truncado": "Texto truncado"
+  },
   "erros": {
     "notificacaoSemIdentidade": "O aplicativo ainda não registrou a identidade que a central de notificações do Windows usa para dizer quem avisou",
     "agendaSemArquivo": "A agenda ainda não sabe em que pasta escreve as tarefas",
     "agendaSlotOcupado": "Já existe um turno em curso, e a tarefa ficou marcada para o próximo toque",
+    "agenteLotado": "já há {maximo} agentes de fundo vivos; pare ou conclua um antes de abrir outro",
+    "agenteIdDesconhecido": "não conheço o agente {id}: liste os agentes e use o id que veio",
+    "agenteParadoNaoRecebe": "{nome} está parado, e ordem nenhuma reabre um agente parado",
+    "agenteJaConcluido": "{nome} já concluiu: não há o que parar",
+    "agenteEmErro": "{nome} parou com erro; mande uma ordem para ele recomeçar",
+    "agenteJaParado": "{nome} já está parado",
+    "agenteCorrendoNaoRemove": "o agente está rodando agora: pare-o antes de tirá-lo da lista",
+    "agenteNenhumCorrendo": "nenhum agente está rodando agora: a conclusão é sempre do agente da volta",
+    "agenteNaoCriaAgentes": "quem está na volta de um agente não abre outro agente: faça o trabalho e conclua",
+    "agentesSemCadastro": "os agentes ainda não sabem onde ficam as conversas",
+    "semConversaAtiva": "não há conversa ativa para este turno assumir",
     "provedoresSemArquivo": "Os provedores ainda não sabem em que pasta leem o cadastro",
     "provedorSemNome": "O provedor precisa de um nome para a lista",
     "provedorSemModelo": "Diga a {nome} qual modelo o servidor deve ler",
@@ -1031,6 +1164,13 @@
     "redeFalhou": "O pedido falhou: {detalhe}",
     "redeArquivoQuebrado": "rede.json ilegível; a rede ficou desligada",
     "redeGravar": "Não foi possível gravar rede.json: {detalhe}",
+    "telaRegiaoInvalida": "Região de tela inválida: {valor}. Use tela inteira, ou x,y,largura,altura em pixels",
+    "telaSemDimensao": "Não foi possível medir a tela do monitor principal",
+    "telaSemContexto": "Não foi possível obter o contexto de desenho da tela",
+    "telaFalhou": "A captura da tela falhou",
+    "telaSemOcr": "O reconhecedor óptico do sistema não pôde ler a captura",
+    "telaPrazo": "O reconhecedor óptico não respondeu a tempo; a captura foi interrompida",
+    "telaSemPlataforma": "A captura de tela com reconhecimento óptico só existe no Windows",
     "pedidoVazio": "pedido vazio",
     "turnoEmAndamento": "já há um turno em andamento",
     "turnoNaoTerminou": "o turno não terminou: {detalhe}",
@@ -1044,7 +1184,8 @@
     "nadaParaCompactar": "não há o que compactar: a conversa ainda não tem um turno inteiro depois do último resumo",
     "nenhumModeloEmMemoria": "nenhum modelo está em memória; carregue um antes de compactar",
     "resumoVazio": "o modelo devolveu um resumo vazio; aumente a janela ou envie de novo",
-    "lacoDeFerramentas": "o modelo pediu ferramentas {n} vezes sem concluir; parei para não entrar em laço",
+    "lacoRepetido": "o modelo pediu {nome} com os mesmos argumentos {n} vezes, sem escrever nada no meio; parei porque a volta seguinte devolveria exatamente o mesmo resultado",
+    "tetoDeRodadas": "o modelo emendou {n} voltas de ferramenta sem chegar a uma resposta; o teto ajustado é {maximo} e foi aí que parei — nada se repetiu",
     "pensamentoTruncado": "o modelo parou no meio do raciocínio, sem chegar a uma resposta; aumente o limite de tokens ou reduza o pedido",
     "renderizarConversa": "falha ao renderizar a conversa",
     "tokenizar": "falha ao tokenizar o prompt: {detalhe}",

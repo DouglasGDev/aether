@@ -46,7 +46,7 @@ const ANTES_DA_JANELA: Escala[] = [
 ];
 
 const DEPOIS_DA_JANELA: Escala[] = [
-  { chave: "rodadas", minimo: 1, maximo: 8, passo: 1, casas: 0 },
+  { chave: "rodadas", minimo: 1, maximo: 24, passo: 1, casas: 0 },
 ];
 
 /// O piso e o teto que `geracao.rs` aceita reservar. O teto é a maior janela

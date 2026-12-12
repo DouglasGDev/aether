@@ -105,6 +105,30 @@ pub struct TarefaCartao {
     pub acao: String,
 }
 
+/// Um agente de fundo como a tela o vê. `estado` é palavra de máquina — "fila",
+/// "correndo", "concluido", "parado", "erro" — pela mesma razão do `acao` da
+/// agenda: o rótulo legível sai do idioma, e um cartão que embute texto
+/// traduzido congelaria a língua do arquivo para todas as telas.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgenteCartao {
+    pub id: String,
+    pub nome: String,
+    pub objetivo: String,
+    /// A conversa que criou o agente, e a quem o resultado volta. `None` é agente
+    /// sem pai: nascido de um turno agendado ou da fila de tarefas.
+    pub pai: Option<String>,
+    /// A conversa própria do agente: é o arquivo dela que a tela abre para ver o
+    /// trabalho turno a turno.
+    pub conversa: String,
+    pub estado: String,
+    pub resultado: Option<String>,
+    pub erro: Option<String>,
+    pub voltas: u32,
+    /// Ordens pendentes para as próximas voltas; zero é agente sem nada novo.
+    pub ordens: usize,
+}
+
 /// Uma fonte exposta e a política de cada ato nela. Os quatro flags são o que a
 /// tela de configuração mostra e o que a chamada conferiu de fato.
 #[derive(Debug, Clone, Serialize)]
@@ -272,6 +296,12 @@ pub enum Vista {
         /// corpo está torto em vez de fingir uma agenda vazia.
         ilegiveis: usize,
     },
+    /// Os agentes de fundo. Variante própria porque o que a tela desenha é o
+    /// ciclo de vida — estado, voltas, o resultado quando houver — e nenhum
+    /// cartão de lista de arquivos conta essa história.
+    Agentes {
+        itens: Vec<AgenteCartao>,
+    },
     /// As conexões de banco cadastradas. Nada de segredo aqui: o cartão mostra o
     /// que o dono já sabe que cadastrou.
     BancoConexoes {
@@ -309,6 +339,19 @@ pub enum Vista {
         fonte: Option<String>,
         operacao: String,
         linhas: u64,
+        duracao_ms: u64,
+    },
+    /// A tela capturada e o que o reconhecedor óptico leu nela. Variante própria,
+    /// e não um `sistema` com a imagem pendurada: o que a pessoa confere aqui é o
+    /// par — a imagem que saiu da tela e o texto que saiu da imagem. O cartão
+    /// mostra as duas, e `textoOcr` é o que o modelo recebeu, já truncado.
+    Tela {
+        largura: u32,
+        altura: u32,
+        /// O PNG da captura em base64, para a interface desenhar.
+        imagem: String,
+        texto_ocr: String,
+        linhas_ocr: usize,
         duracao_ms: u64,
     },
 }

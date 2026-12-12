@@ -1030,6 +1030,11 @@ pub async fn chat_send(
     // A conversa tem de existir antes do turno: é nela que este histórico fica,
     // e um pedido sem conversa seria um pedido perdido ao fechar a janela.
     let id = state.conversas.garantir().map_err(report)?;
+    // O buffer volta a ser da conversa que a pessoa está usando. Um turno de
+    // agente ou de tarefa trocou o histórico para a conversa dele no meio-tempo,
+    // e escrever o pedido da pessoa ali dentro gravaria a frase dela no arquivo
+    // errado. Sendo a mesma conversa, não custa nada: o prefixo fica na placa.
+    ai.assumir_conversa(&state.conversas, &id).map_err(report)?;
     let voz = Arc::clone(&state.voz);
     let app_fala = app.clone();
     let joined = lancar_turno(
@@ -1066,11 +1071,109 @@ pub async fn chat_send(
     resultado
 }
 
+/// O painel da fila de tarefas, para a faixa da interface. Pendentes na ordem
+/// de chegada e a corrente, se houver — os mesmos números que os eventos dizem
+/// ter mudado.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PainelTarefas {
+    pub pendentes: Vec<crate::tarefas::Tarefa>,
+    pub correndo: Option<crate::tarefas::Tarefa>,
+}
+
+/// O pedido que entra na fila agora e corre quando o slot do motor libera. A
+/// barra da interface não prende: a resposta é um evento, e o par
+/// pedido/resposta é gravado na conversa pelo mesmo `lancar_turno` do chat.
+/// Um modelo ausente não é recusa aqui — a fila é o lugar honesto para o
+/// trabalho esperar, e a falha do turno é o que o evento `concluida` conta.
+#[tauri::command]
+pub fn chat_tarefa(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<crate::tarefas::Tarefa, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err(tr("erros.pedidoVazio", &[]));
+    }
+    let tarefa = state.tarefas.enviar(text, crate::agenda::agora_ms());
+    let _ = app.emit(
+        "tarefa-evento",
+        &crate::tarefas::Evento::Enfileirada {
+            id: tarefa.id.clone(),
+            texto: tarefa.texto.clone(),
+            criada_ms: tarefa.criada_ms,
+            total: state.tarefas.pendentes().len(),
+        },
+    );
+    Ok(tarefa)
+}
+
+#[tauri::command]
+pub fn tarefas_listar(state: State<'_, AppState>) -> PainelTarefas {
+    PainelTarefas {
+        pendentes: state.tarefas.pendentes(),
+        correndo: state.tarefas.correndo(),
+    }
+}
+
+/// A remoção só alcança a fila: a corrente é um turno rodando, e quem para um
+/// turno é o `chat_cancel` que a tela já conhece — um segundo cancelador seria
+/// um segundo acordo sobre quem solta o slot.
+#[tauri::command]
+pub fn tarefa_remover(app: AppHandle, state: State<'_, AppState>, id: String) -> PainelTarefas {
+    if state.tarefas.remover(&id) {
+        let _ = app.emit(
+            "tarefa-evento",
+            &crate::tarefas::Evento::Removida {
+                id,
+                total: state.tarefas.pendentes().len(),
+            },
+        );
+    }
+    PainelTarefas {
+        pendentes: state.tarefas.pendentes(),
+        correndo: state.tarefas.correndo(),
+    }
+}
+
+/// O painel dos agentes de fundo: cada ficha como o registro do aplicativo a
+/// devolve. O estado chega em palavra de máquina e a tela traduz, pela mesma
+/// razão do cartão da agenda.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PainelAgentes {
+    pub itens: Vec<crate::local::vista::AgenteCartao>,
+}
+
+#[tauri::command]
+pub fn agentes_listar() -> PainelAgentes {
+    PainelAgentes { itens: crate::agentes::listagem() }
+}
+
+/// Parar um agente pela tela. É a mesma função que a ferramenta chama — uma
+/// segunda porta de parada seria um segundo acordo sobre quem solta o turno em
+/// curso, e o turno tem um dono só.
+#[tauri::command]
+pub fn agente_parar(id: String) -> Result<PainelAgentes, String> {
+    crate::agentes::parar_pelo_id(&id).map_err(report)?;
+    Ok(agentes_listar())
+}
+
+/// Tirar um agente da lista. A conversa dele fica: apagá-la é decisão que se toma
+/// na lista de conversas.
+#[tauri::command]
+pub fn agente_remover(id: String) -> Result<PainelAgentes, String> {
+    crate::agentes::remover_pelo_id(&id).map_err(report)?;
+    Ok(agentes_listar())
+}
+
 /// O corpo de um turno: a identidade publicada antes de qualquer trabalho e o
 /// trabalho movido para um `spawn_blocking` que é dono da reserva. Chamado pelo
-/// pedido digitado e pelo que a agenda dispara — os dois são o mesmo turno, e uma
-/// segunda cópia do corpo seria um segundo acordo sobre quando a conversa é gravada.
-fn lancar_turno(
+/// pedido digitado, pelo que a agenda dispara e pelo que a fila de tarefas
+/// drena — os três são o mesmo turno, e uma segunda cópia do corpo seria um
+/// segundo acordo sobre quando a conversa é gravada.
+pub(crate) fn lancar_turno(
     app: AppHandle,
     ai: Arc<AiRuntime>,
     manager: Arc<McpManager>,
@@ -1140,6 +1243,9 @@ pub fn turno_agendado(app: &AppHandle, tarefa: &str, pedido: &str) -> Result<(),
         return Err(tr("erros.agendaSlotOcupado", &[]));
     };
     let id = state.conversas.garantir().map_err(report)?;
+    // Pela mesma razão do `chat_send`: o turno da agenda fala na conversa ativa, e
+    // o buffer pode estar deslocado para a conversa de um agente.
+    ai.assumir_conversa(&state.conversas, &id).map_err(report)?;
     let handle = lancar_turno(
         app.clone(),
         ai,
@@ -1234,10 +1340,19 @@ fn run_chat_turn(
 
     // Só as ferramentas realmente conectadas entram no prompt. Um bloco de
     // ferramentas vazio custa tokens e não oferece nada ao modelo.
+    //
+    // O turno de um agente não orquestra: as cinco ferramentas de orquestração
+    // saem da lista dele, e sobra `agente_concluir`. Um agente que abre agente é
+    // uma fila paralela que ninguém vê na tela, e o teto de vivos perderia o
+    // sentido.
+    let de_agente = crate::agentes::e_da_conversa(conversa);
     let tools: Vec<ToolInfo> = manager
         .connected_ids()
         .iter()
         .flat_map(|id| manager.tools(id))
+        .filter(|t| {
+            !de_agente || !crate::agentes::ferramenta_de_orquestrador(&t.qualified_name)
+        })
         .collect();
     let specs: Vec<ToolSpec> = tools
         .iter()
@@ -1433,6 +1548,9 @@ fn run_chat_turn(
         enable_thinking: ajustes.pensamento,
         max_rounds: ajustes.rodadas as usize,
         memoria: bloco,
+        // O objetivo do agente dono desta conversa, em bloco de sistema. Numa
+        // conversa da janela ele é `None` e o prompt é o de sempre.
+        objetivo: crate::agentes::bloco_da_conversa(conversa),
         pastas: bloco_pastas,
         derrame: Some(derrame.to_path_buf()),
         resumo,
@@ -1722,8 +1840,8 @@ pub fn ligacoes_obter(state: State<'_, AppState>) -> EstadoLigacoes {
     estado_ligacoes(&state)
 }
 
-/// Compila o grafo na política que o núcleo já cobra. As allowlists vão para
-/// `mcp.json` e as pastas para `pastas.json`; o que o grafo guarda é só o
+/// Compila o grafo na política que o núcleo cobra. A política de cada conector vai
+/// para `mcp.json` e as pastas para `pastas.json`; o que o grafo guarda é só o
 /// desenho das posições.
 #[tauri::command]
 pub async fn ligacoes_aplicar(
@@ -1744,18 +1862,36 @@ pub async fn ligacoes_aplicar(
         ligacoes::recortar(&plano, &registry, &anunciadas)?
     };
 
+    // O plano é a lista completa do que fica concedido. A lista nova é montada e
+    // conferida antes de qualquer arquivo: um caminho que não existe derruba o
+    // pedido inteiro em vez de deixar a política de ferramentas gravada com as
+    // pastas pela metade — meio grafo aplicado é pior que o grafo não aplicado.
+    let mut novas = Pastas::default();
+    for caminho in &plano.pastas {
+        novas.conceder(caminho).map_err(report)?;
+    }
+
     if !compilado.is_empty() {
         let mut config = crate::state::trava_estado(&state.config);
-        for (id, ferramentas) in &compilado {
-            // O conector embutido é o próprio aplicativo e costuma não estar no
-            // arquivo: para guardar a allowlist dele, ele entra primeiro.
+        for politica in &compilado {
+            // `recortar` já decidiu a forma: recusa por recusa para as ferramentas
+            // do aplicativo, lista fechada para um servidor de terceiros. Guardar
+            // a foto do que estava ligado no lugar da recusa é o que fazia uma
+            // versão mais nova do Aether esconder suas ferramentas próprias.
+            let id = politica.id.as_str();
             match config.servers.iter_mut().find(|c| c.id == *id) {
-                Some(servidor) => servidor.tool_allowlist = Some(ferramentas.clone()),
+                Some(servidor) => {
+                    servidor.tool_allowlist = politica.allowlist.clone();
+                    servidor.tools_off = politica.off.clone();
+                }
                 None => {
+                    // O conector embutido é o próprio aplicativo e costuma não
+                    // estar no arquivo: para guardar a política dele, ele entra.
                     let mut novo = registry.get(id).cloned().ok_or_else(|| {
                         tr("erros.servidorNaoRegistrado", &[("id", id)])
                     })?;
-                    novo.tool_allowlist = Some(ferramentas.clone());
+                    novo.tool_allowlist = politica.allowlist.clone();
+                    novo.tools_off = politica.off.clone();
                     config.upsert(novo);
                 }
             }
@@ -1765,14 +1901,7 @@ pub async fn ligacoes_aplicar(
         state.manager.replace_registry(novo);
     }
 
-    // O plano é a lista completa do que fica concedido. Montar a lista nova à
-    // parte deixa o estado intacto se um caminho não existir: meio grafo
-    // aplicado é pior que o grafo não aplicado.
     let mudancas = {
-        let mut novas = Pastas::default();
-        for caminho in &plano.pastas {
-            novas.conceder(caminho).map_err(report)?;
-        }
         let mut pastas = crate::state::trava_escrita(&state.pastas);
         let mudou = novas.raizes != pastas.raizes;
         if mudou {

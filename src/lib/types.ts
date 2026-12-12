@@ -43,6 +43,7 @@ export interface Connector {
   fields: ConnectorField[];
   env: string[];
   toolAllowlist?: string[] | null;
+  toolsOff?: string[];
 }
 
 export type ToolEffect = "read-only" | "mutating" | "destructive" | "rede";
@@ -716,7 +717,20 @@ export type Vista =
       linhas: number;
       duracaoMs: number;
     }
-  | { type: "agenda"; itens: TarefaCartao[]; ilegiveis: number };
+  | {
+      /** A tela capturada e o que o reconhecedor óptico leu nela. `textoOcr` é
+       * o que o modelo recebeu, já truncado; a imagem é o PNG em base64, para a
+       * pessoa conferir com os próprios olhos o que foi lido. */
+      type: "tela";
+      largura: number;
+      altura: number;
+      imagem: string;
+      textoOcr: string;
+      linhasOcr: number;
+      duracaoMs: number;
+    }
+  | { type: "agenda"; itens: TarefaCartao[]; ilegiveis: number }
+  | { type: "agentes"; itens: AgenteCartao[] };
 
 /** Uma tarefa da agenda como o núcleo a devolve. O prazo vai cru, em
  * milissegundos: é a tela que formata na data do idioma, e `acao` é palavra de
@@ -750,6 +764,83 @@ export type AgendaEvento =
       ilegiveis: number;
     }
   | { type: "turno"; tarefa: string; conversa: string; ok: boolean; erro: string };
+
+/** Uma tarefa da fila, como o núcleo devolve. O id é de processo e o prazo
+ * vai cru em milissegundos, pela mesma razão do cartão da agenda: a tela
+ * formata, o núcleo não traduz. */
+export interface TarefaFila {
+  id: string;
+  texto: string;
+  criadaMs: number;
+}
+
+/** O painel que `tarefas_listar` devolve: as pendentes na ordem de chegada e a
+ * que está correndo, se houver. */
+export interface PainelTarefas {
+  pendentes: TarefaFila[];
+  correndo: TarefaFila | null;
+}
+
+/** O que a fila publica pelo canal `tarefa-evento`. A conversa de
+ * `iniciada`/`concluida` é onde o turno correu — pode não ser a que estava
+ * aberta quando a tarefa entrou, e é do arquivo dela que a tela lê a resposta. */
+export type TarefaEvento =
+  | { type: "enfileirada"; id: string; texto: string; criadaMs: number; total: number }
+  | { type: "iniciada"; id: string; conversa: string; turnoId: number }
+  | { type: "concluida"; id: string; conversa: string; ok: boolean; erro: string }
+  | { type: "removida"; id: string; total: number };
+
+/** Um agente de fundo como o registro do aplicativo o devolve. O estado é palavra
+ * de máquina — "fila", "correndo", "concluido", "parado", "erro" — e a tela
+ * traduz, pela mesma razão do `acao` da agenda. */
+export interface AgenteCartao {
+  id: string;
+  nome: string;
+  objetivo: string;
+  /** A conversa que criou o agente, e a quem o resultado volta. `null` é agente
+   * nascido de um turno agendado ou da fila de tarefas: trabalha e ninguém é
+   * avisado, o resultado continua no arquivo dele. */
+  pai: string | null;
+  /** A conversa própria do agente — é o arquivo dela que a tela abre para ver o
+   * trabalho turno a turno. */
+  conversa: string;
+  estado: "fila" | "correndo" | "concluido" | "parado" | "erro";
+  resultado: string | null;
+  erro: string | null;
+  voltas: number;
+  /** Ordens na fila para as próximas voltas; zero é agente sem nada novo. */
+  ordens: number;
+}
+
+/** O painel que `agentes_listar` devolve. */
+export interface PainelAgentes {
+  itens: AgenteCartao[];
+}
+
+/** O que o bando publica pelo canal `agente-evento`. A conversa de `volta` é a do
+ * agente e a de `aviso` é a do pai: nenhuma das duas é um turno que esta janela
+ * lançou, então é por aqui que ela sabe que precisa reler o arquivo. */
+export type AgenteEvento =
+  | {
+      type: "criada";
+      id: string;
+      nome: string;
+      objetivo: string;
+      pai: string | null;
+      conversa: string;
+    }
+  | { type: "ordem"; id: string }
+  | {
+      type: "volta";
+      id: string;
+      conversa: string;
+      turnoId: number;
+      ok: boolean;
+      erro: string;
+    }
+  | { type: "concluida"; id: string; pai: string | null; resultado: string }
+  | { type: "parada"; id: string; motivo: string }
+  | { type: "aviso"; conversa: string };
 
 /** Um conector de banco cadastrado, como o núcleo devolve: a cifra nunca
  * atravessa a fronteira de volta, só o aviso de que existe. */

@@ -9,9 +9,11 @@
 pub mod arquivos;
 pub mod base;
 pub mod memoria;
+pub mod navegador;
 pub mod notificar;
 pub mod pastas;
 pub mod sistema;
+pub mod tela;
 pub mod terminal;
 pub mod vista;
 pub mod web;
@@ -119,6 +121,7 @@ pub fn catalogo_com_rede(rede: &web::Rede) -> Vec<Ferramenta> {
     let mut ferramentas = catalogo_base();
     if rede.ativa {
         ferramentas.push(web::ferramenta());
+        ferramentas.push(navegador::ferramenta());
     }
     ferramentas
 }
@@ -285,13 +288,32 @@ fn catalogo_base() -> Vec<Ferramenta> {
         // dizer nada numa janela que está atrás de outra é um turno que não
         // terminou para a pessoa.
         notificar::ferramenta(),
+        // A visão: captura a tela e devolve o texto que o reconhecedor óptico do
+        // sistema leu nela. Fica na base, e não atrás da rede, porque não há
+        // soquete nenhum no caminho — o que ela toca é a tela de quem já está
+        // usando o aplicativo. `ReadOnly` pelo mesmo motivo: ler a tela não muda
+        // nada na máquina.
+        tela::ferramenta(),
         // A agenda é a outra ponta do aviso: o que hoje só acontece quando a pessoa
         // escreve passa a ter hora. As três entram pelo catálogo base, então passam
         // pelo mesmo cadastro, allowlist e gate que as outras.
     ]
     .into_iter()
     .chain(crate::agenda::ferramentas())
+    // Os agentes entram encadeados pela mesma razão da agenda: declarar fora do
+    // catálogo base é criar uma segunda lista que o cadastro, a allowlist e o
+    // gate não conhecem.
+    .chain(crate::agentes::ferramentas())
     .collect()
+}
+
+/// Os dois conectores que servem as ferramentas do próprio aplicativo: o
+/// embutido da conversa e o publicado para um cliente MCP externo. O catálogo de
+/// ambos é código desta versão, então a política gravada sobre eles só pode ser
+/// uma lista de recusas — uma allowlist fechada é foto do catálogo de quem
+/// escreveu o arquivo e esconderia cada ferramenta lançada depois.
+pub fn e_do_aplicativo(id: &str) -> bool {
+    id == CONECTOR || id == crate::mcp::servidor::CONECTOR
 }
 
 /// O conector embutido entra no mesmo cadastro que os servidores MCP, então a
@@ -319,6 +341,7 @@ pub fn conector() -> Connector {
         fields: vec![],
         env: vec![],
         tool_allowlist: None,
+        tools_off: vec![],
     }
 }
 
@@ -389,12 +412,30 @@ pub fn executar(
         "criar_tarefa" => crate::agenda::criar_tarefa(&args),
         "listar_tarefas" => crate::agenda::listar_tarefas(),
         "cancelar_tarefa" => crate::agenda::cancelar_tarefa(&args),
+        // Os agentes de fundo entram pela mesma porta das outras ferramentas: é
+        // assim que o efeito declarado, a allowlist e o gate valem para eles sem
+        // caminho paralelo. A execução não toca o motor — quem roda é o fio do
+        // agendador (`agentes.rs`), e o que estas cinco fazem é registrar trabalho.
+        "agente_criar" => crate::agentes::ferramenta_criar(&args),
+        "agente_listar" => crate::agentes::ferramenta_listar(&args),
+        "agente_resultado" => crate::agentes::ferramenta_resultado(&args),
+        "agente_mandar" => crate::agentes::ferramenta_mandar(&args),
+        "agente_parar" => crate::agentes::ferramenta_parar(&args),
+        "agente_concluir" => crate::agentes::ferramenta_concluir(&args),
         // A única que fala com o mundo. Sem `rede.json` ligado ela não está no
         // catálogo e, mesmo chamada à mão pelo nome, recusa antes de abrir
         // soquete — o portão não é o catálogo, é a execução. A parada entra pela
         // mesma porta do `cmd`: sem ela o `Parar` devolvia a conversa e os dois
         // soquetes ficavam abertos até `PRAZO_GERAL` (`local/web.rs:831`).
         "buscar_na_web" => web::buscar(&args, parada),
+        // A segunda porta de saída, e ela é mais larga que a primeira de
+        // propósito: o endereço vem do modelo, e o que decide é a faixa do IP, não
+        // uma lista de hosts. Por isso ela é a única do catálogo que precisa das
+        // duas travas — o `rede.json` ligado e o card do gate — e por isso a
+        // escolha do disco é conferida dentro da própria ferramenta, antes de
+        // abrir soquete: um nome decorado não passa pelo catálogo.
+        "ler_pagina" => navegador::ler(&args, parada),
+        "capturar_tela" => tela::capturar(&args, parada),
         outra => {
             // O nome errado e o nome bloqueado são fatos diferentes, e o modelo
             // só corrige o primeiro se a resposta disser quais são as ferramentas.
@@ -480,34 +521,46 @@ mod tests {
             "executar_comando",
             "info_sistema",
             "notificar",
+            "capturar_tela",
             "criar_tarefa",
             "listar_tarefas",
             "cancelar_tarefa",
+            "agente_criar",
+            "agente_listar",
+            "agente_resultado",
+            "agente_mandar",
+            "agente_parar",
+            "agente_concluir",
         ] {
             assert!(nomes.contains(&esperado), "falta {esperado}");
         }
-        // Dezessete, e não dezoito: `buscar_na_web` não está aqui porque a rede está
-        // desligada neste processo. O número é a prova de que desligado significa
-        // ausente, e não presente-e-recusando.
-        assert_eq!(nomes.len(), 17);
+        // Vinte e quatro, e não vinte e seis: `buscar_na_web` e `ler_pagina` não
+        // estão aqui porque a rede está desligada neste processo. O número é a
+        // prova de que desligado significa ausente, e não presente-e-recusando.
+        assert_eq!(nomes.len(), 24);
         assert!(!nomes.contains(&"buscar_na_web"), "a rede ligou sozinha no catálogo");
+        assert!(!nomes.contains(&"ler_pagina"), "a rede ligou sozinha no catálogo");
     }
 
-    /// A porta de saída só existe se o arquivo dizer que existe. Este é o único
+    /// A porta de saída só existe se o arquivo disser que existe. Este é o único
     /// lugar do aplicativo onde uma ferramenta entra no catálogo por uma escolha
     /// do usuário — e é por isso que ele é testado pelas duas pontas.
     #[test]
-    fn a_rede_ligada_e_a_unica_ferramenta_que_entre_e_saia_do_catalogo() {
+    fn a_rede_ligada_e_a_unica_escolha_que_tira_ferramenta_do_catalogo() {
         let desligada = catalogo_com_rede(&web::Rede { ativa: false });
         let ligada = catalogo_com_rede(&web::Rede { ativa: true });
-        assert_eq!(desligada.len(), 17, "catálogo com a rede desligada");
-        assert_eq!(ligada.len(), 18, "a rede ligada não acrescentou uma ferramenta");
+        assert_eq!(desligada.len(), 24, "catálogo com a rede desligada");
+        assert_eq!(ligada.len(), 26, "a rede ligada não trouxe as duas ferramentas");
         let novas: Vec<&str> = ligada
             .iter()
             .map(|f| f.nome)
             .filter(|n| !desligada.iter().any(|d| &d.nome == n))
             .collect();
-        assert_eq!(novas, vec!["buscar_na_web"], "a rede trouxe mais alguma coisa");
+        assert_eq!(
+            novas,
+            vec!["buscar_na_web", "ler_pagina"],
+            "a rede trouxe mais alguma coisa"
+        );
         // O resto do catálogo não muda de efeito quando a rede liga: uma escolha
         // de rede não reclassifica o que a máquina faz com os arquivos dela.
         for ferramenta in &desligada {
@@ -516,27 +569,28 @@ mod tests {
         }
     }
 
-    /// O efeito da única ferramenta de rede é o efeito que nenhum modo aprova
+    /// O efeito das ferramentas de rede é o efeito que nenhum modo aprova
     /// sozinho, e ele é conferido nos dois sentidos: o catálogo declara `Rede`, e
     /// o gate recusa `Rede` em todos os modos. Um `ToolEffect::Rede` que caísse
     /// num `ReadOnly` por engano transformaria o cartão em rodapé.
     #[test]
     fn a_ferramenta_de_rede_tem_o_efeito_que_o_gate_nao_deixa_passar() {
         use crate::permissions::{AgentMode, Decision, evaluate};
-        let ferramenta = web::ferramenta();
-        assert_eq!(ferramenta.efeito, ToolEffect::Rede);
-        for modo in [
-            AgentMode::Plan,
-            AgentMode::Default,
-            AgentMode::AutoAccept,
-            AgentMode::Auto,
-            AgentMode::FullAccess,
-        ] {
-            assert_eq!(
-                evaluate(modo, ToolEffect::Rede, false, true),
-                if modo == AgentMode::Plan { Decision::Deny } else { Decision::Ask },
-                "{modo:?} deixou a rede passar sem card"
-            );
+        for ferramenta in [web::ferramenta(), navegador::ferramenta()] {
+            assert_eq!(ferramenta.efeito, ToolEffect::Rede, "{}", ferramenta.nome);
+            for modo in [
+                AgentMode::Plan,
+                AgentMode::Default,
+                AgentMode::AutoAccept,
+                AgentMode::Auto,
+                AgentMode::FullAccess,
+            ] {
+                assert_eq!(
+                    evaluate(modo, ToolEffect::Rede, false, true),
+                    if modo == AgentMode::Plan { Decision::Deny } else { Decision::Ask },
+                    "{modo:?} deixou a rede passar sem card"
+                );
+            }
         }
     }
 
@@ -595,7 +649,10 @@ mod tests {
             let esperado = match ferramenta.nome {
                 "apagar" => ToolEffect::Destructive,
                 "ler_arquivo" | "listar_pasta" | "buscar_texto" | "buscar_memoria"
-                | "ler_resultado" | "info_sistema" | "listar_tarefas" => ToolEffect::ReadOnly,
+                | "ler_resultado" | "info_sistema" | "listar_tarefas" | "capturar_tela"
+                | "agente_listar" | "agente_resultado" | "agente_concluir" => {
+                    ToolEffect::ReadOnly
+                }
                 _ => ToolEffect::Mutating,
             };
             assert_eq!(ferramenta.efeito, esperado, "{}", ferramenta.nome);

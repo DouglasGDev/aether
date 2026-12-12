@@ -18,6 +18,9 @@ interface Props {
   busy: boolean;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  /// A tarefa entra na fila e corre quando o slot libera: não prende a barra
+  /// nem espera o turno atual — o que a barra de envio direto não faz.
+  onTarefa: () => void;
   onCancel?: () => void;
   /// O microfone só aparece quando a voz existe e um modelo de escuta está
   /// baixado: sem ele, a barra é só texto, como sempre foi.
@@ -47,6 +50,7 @@ export function IntentBar({
   busy,
   onChange,
   onSubmit,
+  onTarefa,
   onCancel,
   microfone,
   ouvindo,
@@ -344,6 +348,16 @@ export function IntentBar({
           <Icon name="send" />
         </button>
       )}
+      <button
+        type="button"
+        className="intent-tarefa"
+        disabled={value.trim() === ""}
+        onClick={onTarefa}
+        aria-label={t("tarefas.enviar")}
+        title={t("tarefas.enviar")}
+      >
+        <Icon name="clock" />
+      </button>
     </form>
   );
 }

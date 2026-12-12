@@ -8,6 +8,7 @@ import type {
   AjustesMemoria,
   AjustesVoz,
   AgendaEvento,
+  AgenteEvento,
   BancadaEvento,
   CallToolResult,
   ChatEvent,
@@ -37,6 +38,8 @@ import type {
   PendingApproval,
   ProcessoInfo,
   PainelAgenda,
+  PainelAgentes,
+  PainelTarefas,
   Plano,
   Posicao,
   RespostaMemoria,
@@ -47,6 +50,8 @@ import type {
   ServidorCatalogo,
   ServidorMcpEstado,
   Sincronizada,
+  TarefaEvento,
+  TarefaFila,
   ToolInfo,
   TurnOutcome,
   VozEvento,
@@ -88,6 +93,11 @@ export const api = {
   chatReset: () => invoke<void>("chat_reset"),
   chatCancel: () => invoke<void>("chat_cancel"),
   chatSend: (text: string) => invoke<TurnOutcome>("chat_send", { text }),
+  /// A fila de tarefas: enfileira e volta na hora — a resposta vem pelo
+  /// `tarefa-evento`, com o par gravado na conversa pelo mesmo turno do chat.
+  chatTarefa: (text: string) => invoke<TarefaFila>("chat_tarefa", { text }),
+  tarefasListar: () => invoke<PainelTarefas>("tarefas_listar"),
+  tarefaRemover: (id: string) => invoke<PainelTarefas>("tarefa_remover", { id }),
   chatCompactar: () => invoke<Compactacao>("chat_compactar"),
   conversasListar: () => invoke<EstadoConversas>("conversas_listar"),
   conversaNova: () => invoke<EstadoConversas>("conversa_nova"),
@@ -192,6 +202,11 @@ export const api = {
       texto,
     }),
   agendaCancelar: (id: string) => invoke<PainelAgenda>("agenda_cancelar", { id }),
+  /// Os agentes de fundo que o bando do aplicativo tem. Criar é decisão do
+  /// modelo — a tela gerencia o que já nasceu: para e tira da lista.
+  agentesListar: () => invoke<PainelAgentes>("agentes_listar"),
+  agenteParar: (id: string) => invoke<PainelAgentes>("agente_parar", { id }),
+  agenteRemover: (id: string) => invoke<PainelAgentes>("agente_remover", { id }),
 
   // Clipboard
   clipboardHistorico: () => invoke<ClipboardItem[]>("clipboard_historico"),
@@ -270,6 +285,22 @@ export function onAgendaEvent(
   handler: (event: AgendaEvento) => void,
 ): Promise<UnlistenFn> {
   return listen<AgendaEvento>("agenda-evento", (event) =>
+    handler(event.payload),
+  );
+}
+
+export function onAgenteEvent(
+  handler: (event: AgenteEvento) => void,
+): Promise<UnlistenFn> {
+  return listen<AgenteEvento>("agente-evento", (event) =>
+    handler(event.payload),
+  );
+}
+
+export function onTarefaEvent(
+  handler: (event: TarefaEvento) => void,
+): Promise<UnlistenFn> {
+  return listen<TarefaEvento>("tarefa-evento", (event) =>
     handler(event.payload),
   );
 }

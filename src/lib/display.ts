@@ -1,6 +1,7 @@
 import type { Traduzir } from "./i18n";
 import type {
   Alojamento,
+  AgenteCartao,
   FonteMemoria,
   GeneroVoz,
   ModoMemoria,
@@ -85,6 +86,17 @@ export const STOP_KEY: Record<StopReason, string> = {
   maxTokens: "conversa.paradaLimite",
   cancelled: "conversa.paradaCancelada",
   contextFull: "conversa.paradaJanela",
+};
+
+/// O estado de um agente de fundo. O núcleo manda a palavra de máquina — "fila",
+/// "correndo", "concluido", "parado", "erro" — e a tela traduz, para que o painel
+/// e o cartão da conversa digam a mesma coisa no idioma de agora.
+export const ESTADO_AGENTE_KEY: Record<AgenteCartao["estado"], string> = {
+  fila: "agentes.fila",
+  correndo: "agentes.correndo",
+  concluido: "agentes.concluido",
+  parado: "agentes.parado",
+  erro: "agentes.erro",
 };
 
 /// Unidades binárias com o separador decimal do idioma escolhido.

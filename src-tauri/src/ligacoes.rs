@@ -1,9 +1,10 @@
 //! O que o grafo desenha é o que o núcleo executa.
 //!
-//! Não há política paralela aqui: um plano de ligações é compilado na
-//! `tool_allowlist` de cada conector (que `ToolMeta::resolve` já cobra em toda
-//! chamada) e nas pastas concedidas (que a contenção de caminho já cobra). O
-//! arquivo do grafo guarda apenas onde cada nó foi colocado.
+//! Não há política paralela aqui: um plano de ligações é compilado na política de
+//! cada conector — a allowlist, ou as recusas, no caso das ferramentas do próprio
+//! aplicativo — que `ToolMeta::resolve` já cobra em toda chamada, e nas pastas
+//! concedidas, que a contenção de caminho já cobra. O arquivo do grafo guarda
+//! apenas onde cada nó foi colocado.
 
 use crate::connectors::Registry;
 use crate::idiomas::tr;
@@ -110,7 +111,23 @@ impl Layout {
     }
 }
 
-/// Compila o plano nas allowlists a escrever.
+/// A política de um conector, do jeito que o arquivo dele a guarda.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Politica {
+    pub id: String,
+    /// O fechado do que ficou ligado. Só um servidor de terceiros é escrito assim:
+    /// o que ele anuncia não é código do aplicativo, então desligar é tirar da
+    /// lista e uma ferramenta nova do processo dele não entra sozinha.
+    pub allowlist: Option<Vec<String>>,
+    /// As ferramentas desligadas uma por uma. É como o grafo fica gravado sobre as
+    /// ferramentas do próprio aplicativo, porque o catálogo delas é código desta
+    /// versão: uma allowlist é foto de quem escreveu o arquivo, e tudo que nascesse
+    /// depois estaria fora da foto e sumia da conversa — foi assim que
+    /// `agente_criar` deixou de existir numa máquina com o grafo aplicado.
+    pub off: Vec<String>,
+}
+
+/// Compila o plano nas políticas a escrever.
 ///
 /// `anunciadas` devolve o que o núcleo sabe que aquele conector oferece: uma
 /// ferramenta fora dessa lista é recusada, porque o grafo não pode inventar uma
@@ -120,7 +137,7 @@ pub fn recortar(
     plano: &Plano,
     registry: &Registry,
     anunciadas: &dyn Fn(&str) -> Vec<String>,
-) -> Result<Vec<(String, Vec<String>)>, String> {
+) -> Result<Vec<Politica>, String> {
     let mut saida = Vec::new();
     for ligacao in &plano.conectores {
         if registry.get(&ligacao.id).is_none() {
@@ -143,7 +160,24 @@ pub fn recortar(
                 ]));
             }
         }
-        saida.push((ligacao.id.clone(), ligacao.ferramentas.clone()));
+        let do_aplicativo = crate::local::e_do_aplicativo(&ligacao.id);
+        saida.push(Politica {
+            off: if do_aplicativo {
+                portas
+                    .iter()
+                    .filter(|nome| !ligacao.ferramentas.contains(nome))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            allowlist: if do_aplicativo {
+                None
+            } else {
+                Some(ligacao.ferramentas.clone())
+            },
+            id: ligacao.id.clone(),
+        });
     }
     Ok(saida)
 }
@@ -173,6 +207,7 @@ mod testes {
             fields: vec![],
             env: vec![],
             tool_allowlist: None,
+            tools_off: vec![],
         }
     }
 
@@ -210,7 +245,14 @@ mod testes {
         let portas = anunciadas(&[("memory", &["read_graph", "write_graph"])]);
         let compilado =
             recortar(&plano("memory", &["read_graph"]), &registry, &portas).unwrap();
-        assert_eq!(compilado, vec![("memory".to_string(), vec!["read_graph".to_string()])]);
+        assert_eq!(
+            compilado,
+            vec![Politica {
+                id: "memory".to_string(),
+                allowlist: Some(vec!["read_graph".to_string()]),
+                off: vec![],
+            }]
+        );
     }
 
     #[test]
@@ -220,7 +262,80 @@ mod testes {
         let registry = registro(&["memory"]);
         let portas = anunciadas(&[("memory", &["read_graph"])]);
         let compilado = recortar(&plano("memory", &[]), &registry, &portas).unwrap();
-        assert_eq!(compilado, vec![("memory".to_string(), vec![])]);
+        assert_eq!(
+            compilado,
+            vec![Politica {
+                id: "memory".to_string(),
+                allowlist: Some(vec![]),
+                off: vec![],
+            }]
+        );
+    }
+
+    /// As ferramentas do aplicativo não têm lista fechada: o que a pessoa corta é
+    /// o que ela viu, e o que nasceu depois do arquivo jamais poderia ter sido
+    /// recusado. Escrito como allowlist, o mesmo plano enterraria a ferramenta da
+    /// versão seguinte — a queixa real que chegou até aqui.
+    #[test]
+    fn o_grafo_do_aplicativo_e_gravado_como_recusa() {
+        let registry = registro(&[crate::local::CONECTOR]);
+        let portas = anunciadas(&[(
+            crate::local::CONECTOR,
+            &["ler_arquivo", "apagar", "agente_criar"],
+        )]);
+        let compilado = recortar(
+            &plano(crate::local::CONECTOR, &["ler_arquivo", "apagar"]),
+            &registry,
+            &portas,
+        )
+        .unwrap();
+        assert_eq!(
+            compilado,
+            vec![Politica {
+                id: crate::local::CONECTOR.to_string(),
+                allowlist: None,
+                off: vec!["agente_criar".to_string()],
+            }],
+            "o que ficou de fora do desenho é recusa, não ausência de catálogo"
+        );
+    }
+
+    /// Sem recusa nenhuma o arquivo não guarda lista: uma allowlist vazia ali
+    /// significaria "nenhuma ferramenta", e o catálogo inteiro estaria cortado.
+    #[test]
+    fn grafo_inteiro_do_aplicativo_nao_escreve_lista() {
+        let registry = registro(&[crate::local::CONECTOR]);
+        let portas = anunciadas(&[(crate::local::CONECTOR, &["ler_arquivo", "apagar"])]);
+        let compilado = recortar(
+            &plano(crate::local::CONECTOR, &["ler_arquivo", "apagar"]),
+            &registry,
+            &portas,
+        )
+        .unwrap();
+        assert_eq!(
+            compilado,
+            vec![Politica {
+                id: crate::local::CONECTOR.to_string(),
+                allowlist: None,
+                off: vec![],
+            }]
+        );
+    }
+
+    /// A recusa do aplicativo atravessa o arquivo e chega onde o núcleo decide, e a
+    /// lista fechada de um servidor de terceiros continua fechada: o desenho não é
+    /// reinterpretado quando relido.
+    #[test]
+    fn a_politica_compilada_e_a_politica_que_o_nucleo_le() {
+        let mut embutido = crate::local::conector();
+        embutido.tools_off = vec!["apagar".to_string()];
+        let mut terceiros = servidor("memory");
+        terceiros.tool_allowlist = Some(vec!["read_graph".to_string()]);
+        let registro = Registry::new(vec![embutido, terceiros]).unwrap();
+        assert!(registro.get(crate::local::CONECTOR).unwrap().allows_tool("agente_criar"));
+        assert!(!registro.get(crate::local::CONECTOR).unwrap().allows_tool("apagar"));
+        assert!(registro.get("memory").unwrap().allows_tool("read_graph"));
+        assert!(!registro.get("memory").unwrap().allows_tool("write_graph"));
     }
 
     #[test]

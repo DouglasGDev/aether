@@ -14,6 +14,7 @@ export type TelaAjuste =
   | "voz"
   | "idioma"
   | "agenda"
+  | "agentes"
   | "bancada";
 
 /// Uma linha do menu: a tela, o rótulo dela e o desenho. Um Record fechado sobre
@@ -58,6 +59,7 @@ export const SECOES: { chave: string; itens: Tela[] }[] = [
     itens: [
       { tela: "idioma", chave: "idioma.titulo", icon: "globe" },
       { tela: "agenda", chave: "agenda.titulo", icon: "clock" },
+      { tela: "agentes", chave: "agentes.titulo", icon: "nodes" },
       { tela: "bancada", chave: "bancada.titulo", icon: "bancada" },
     ],
   },
