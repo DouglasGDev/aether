@@ -1,5 +1,5 @@
 import { Component, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { AppMenu, type Marca } from "./components/AppMenu";
 import { type TelaAjuste } from "./lib/telas";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
@@ -12,7 +12,7 @@ import { Conversation, emptyTurn, turnsDe, type Turn } from "./components/Conver
 import { Core, type CorePhase } from "./components/Core";
 import type { Disparo } from "./components/GrafoNeural";
 import { Icon } from "./components/Icon";
-import { IntentBar } from "./components/IntentBar";
+import { IntentBar, type AnexoChat } from "./components/IntentBar";
 import { ResultCard } from "./components/ResultCard";
 import { TrustDial } from "./components/TrustDial";
 import { api, message, onAgendaEvent, onAgenteEvent, onBancadaEvent, onChatEvent, onMcpEvent, onMcpLagged, onTarefaEvent, onVozEvent } from "./lib/api";
@@ -118,6 +118,9 @@ const SnippetsDialog = lazy(() =>
 const TimerDialog = lazy(() =>
   import("./components/TimerDialog").then((m) => ({ default: m.TimerDialog })),
 );
+const VisionDialog = lazy(() =>
+  import("./components/VisionDialog").then((m) => ({ default: m.VisionDialog })),
+);
 
 /// `Chats` é a folha que o item de performance pede memoizada, mas o arquivo é
 /// de outro front e editá-lo abriria conflito. O `memo` entra aqui, no import,
@@ -180,6 +183,8 @@ export default function App() {
   const [bancos, setBancos] = useState<ConexaoBanco[]>([]);
 
   const [query, setQuery] = useState("");
+  const [anexos, setAnexos] = useState<AnexoChat[]>([]);
+  const [processandoAnexos, setProcessandoAnexos] = useState(false);
   const [chosen, setChosen] = useState<ToolInfo | null>(null);
   const [result, setResult] = useState<CallToolResult | null>(null);
   const [resultTitle, setResultTitle] = useState("");
@@ -212,6 +217,7 @@ export default function App() {
   const [showDevTools, setShowDevTools] = useState(false);
   const [showSnippets, setShowSnippets] = useState(false);
   const [showTimer, setShowTimer] = useState(false);
+  const [showVision, setShowVision] = useState(false);
   const [flutuante, setFlutuante] = useState(false);
   /// A rodada da bancada mora aqui, não no dialog. A folha é desmontada quando
   /// fecha, e com ela sumia o que cada caso mediu — reabrir era obrigatório
@@ -226,7 +232,6 @@ export default function App() {
   /// Se a porta de saída está ligada. `null` é "ainda não se sabe", nunca
   /// "desligada": o ponto do menu não acende sobre uma suposição.
   const [rede, setRede] = useState<EstadoRede | null>(null);
-  const [turns, setTurns] = useState<Turn[]>([]);
   const [talking, setTalking] = useState(false);
   /// A fila de tarefas: o que a pessoa mandou correr depois. A faixa lê o
   /// painel do núcleo, que os eventos dizem quando mudou.
@@ -256,6 +261,27 @@ export default function App() {
   const [voz, setVoz] = useState<EstadoVoz | null>(null);
   const [medidor, setMedidor] = useState<MedidorVoz>(SEM_MEDIDOR);
   const [transcrevendo, setTranscrevendo] = useState(false);
+  const [execucoesChat, setExecucoesChat] = useState<
+    Record<string, "processando" | "concluido" | "erro" | "interrompido">
+  >({});
+  const [chatVista, setChatVista] = useState<string | null>(null);
+  const conversaVista = useRef<string | null>(null);
+  const turnosPorConversa = useRef(new Map<string, Turn[]>());
+  const [turns, setTurnsAtual] = useState<Turn[]>([]);
+  const turnosVisiveis = useRef<Turn[]>([]);
+  const setTurns = useCallback<Dispatch<SetStateAction<Turn[]>>>(
+    (update) => {
+      setTurnsAtual((current) => {
+        const next = typeof update === "function" ? update(current) : update;
+        turnosVisiveis.current = next;
+        if (conversaVista.current !== null) {
+          turnosPorConversa.current.set(conversaVista.current, next);
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   // O ouvinte da conversa é montado uma vez e vive mais que qualquer troca de
   // catálogo: ele resolve a ferramenta por aqui, não por um valor capturado.
@@ -264,6 +290,7 @@ export default function App() {
   const turnoEmCurso = useRef<TurnoEmCurso | null>(null);
   const ultimoTurno = useRef(0);
   const submissao = useRef(0);
+  const aberturaPedido = useRef(0);
   /// Parar solta a pintura na hora, mas outro envio só começa quando o
   /// `chatSend` anterior assenta. Sem isto, um `started` atrasado do turno
   /// cancelado ainda poderia vincular o próximo turno.
@@ -273,9 +300,27 @@ export default function App() {
   /// `finally` de um pedido antigo não pode liberar o de um pedido novo.
   const operacaoConversa = useRef<object | null>({});
 
+  const atualizarTurnosConversa = useCallback(
+    (id: string, update: (current: Turn[]) => Turn[]) => {
+      const current = turnosPorConversa.current.get(id);
+      if (current !== undefined) {
+        const next = update(current);
+        turnosPorConversa.current.set(id, next);
+        if (conversaVista.current === id) setTurns(next);
+      } else if (conversaVista.current === id) {
+        setTurns((visiveis) => {
+          const next = update(visiveis);
+          turnosPorConversa.current.set(id, next);
+          return next;
+        });
+      }
+    },
+    [setTurns],
+  );
+
   const atualizarAssistente = useCallback(
-    (chave: string, update: (turn: Turn) => Turn) => {
-      setTurns((current) => {
+    (id: string, chave: string, update: (turn: Turn) => Turn) => {
+      atualizarTurnosConversa(id, (current) => {
         const indice = current.findIndex(
           (turn) => turn.role === "assistant" && turn.chave === chave,
         );
@@ -287,7 +332,7 @@ export default function App() {
         ];
       });
     },
-    [],
+    [atualizarTurnosConversa],
   );
 
   /// Cada evento MCP e cada fim de turno dispara um refresh concorrente: sem
@@ -549,6 +594,8 @@ export default function App() {
         // conversas" quando a verdade é "não consegui abrir esta".
         setChats(estado);
         conversaVisivel.current = estado.ativa;
+        conversaVista.current = estado.ativa;
+        setChatVista(estado.ativa);
         const historico =
           estado.ativa !== null ? await api.conversaAbrir(estado.ativa) : [];
         if (cancelled || operacaoConversa.current !== operacao) return;
@@ -595,6 +642,22 @@ export default function App() {
         ativo.conversationId = event.conversationId;
         ultimoTurno.current = Math.max(ultimoTurno.current, event.turnId);
         conversaVisivel.current = event.conversationId;
+        const rascunho = turnosPorConversa.current.get(`turno:${ativo.chave}`);
+        if (rascunho !== undefined) {
+          turnosPorConversa.current.set(event.conversationId, rascunho);
+          turnosPorConversa.current.delete(`turno:${ativo.chave}`);
+        } else if (conversaVista.current === null) {
+          turnosPorConversa.current.set(event.conversationId, turnosVisiveis.current);
+        }
+        if (conversaVista.current === null) {
+          conversaVista.current = event.conversationId;
+          setChatVista(event.conversationId);
+          setTurns(turnosPorConversa.current.get(event.conversationId) ?? []);
+        }
+        setExecucoesChat((current) => ({
+          ...current,
+          [event.conversationId]: "processando",
+        }));
         setChats((current) =>
           current.ativa === event.conversationId
             ? current
@@ -638,7 +701,7 @@ export default function App() {
           },
         }));
       }
-      setTurns((current) => {
+      atualizarTurnosConversa(event.conversationId, (current) => {
         const indice = current.findIndex(
           (turn) => turn.role === "assistant" && turn.chave === ativo.chave,
         );
@@ -731,7 +794,7 @@ export default function App() {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [atualizarTurnosConversa, setTurns]);
 
   useEffect(() => {
     void api
@@ -857,6 +920,7 @@ export default function App() {
     setError(null);
     setQuery("");
     const assistente = { ...emptyTurn("assistant"), streaming: true };
+    const conversaDoTurno = conversaVisivel.current;
     const sequencia = ++submissao.current;
     submissaoPendente.current = sequencia;
     turnoEmCurso.current = {
@@ -866,6 +930,12 @@ export default function App() {
       conversationId: conversaVisivel.current,
     };
     setTurns((current) => [...current, assistente]);
+    if (conversaDoTurno !== null) {
+      setExecucoesChat((current) => ({
+        ...current,
+        [conversaDoTurno]: "processando",
+      }));
+    }
     setTalking(true);
     try {
       const dobra = await api.chatCompactar();
@@ -873,9 +943,13 @@ export default function App() {
         return;
       }
       ultimoTurno.current = Math.max(ultimoTurno.current, dobra.turnId);
+      setExecucoesChat((current) => ({
+        ...current,
+        [dobra.conversa]: "concluido",
+      }));
       /// O evento já pintou a folha; isto assenta a mesma bolha quando o `started`
       /// atrasado não chegou (conversa aberta por outro caminho, evento perdido).
-      atualizarAssistente(assistente.chave, (turn) => ({
+      atualizarAssistente(dobra.conversa, assistente.chave, (turn) => ({
         ...turn,
         resumo: { texto: dobra.texto, mensagens: dobra.lidas, descartadas: dobra.descartadas },
         loading: null,
@@ -886,14 +960,18 @@ export default function App() {
         return;
       }
       setError(message(cause));
-      setTurns((current) => {
-        const indice = current.findIndex((turn) => turn.chave === assistente.chave);
-        if (indice < 0) return current;
-        const settled = { ...current[indice], loading: null, streaming: false };
-        return settled.resumo === null
-          ? [...current.slice(0, indice), ...current.slice(indice + 1)]
-          : [...current.slice(0, indice), settled, ...current.slice(indice + 1)];
-      });
+      const id = turnoEmCurso.current.conversationId ?? conversaDoTurno;
+      if (id !== null) {
+        setExecucoesChat((current) => ({ ...current, [id]: "erro" }));
+        atualizarTurnosConversa(id, (current) => {
+          const indice = current.findIndex((turn) => turn.chave === assistente.chave);
+          if (indice < 0) return current;
+          const settled = { ...current[indice], loading: null, streaming: false };
+          return settled.resumo === null
+            ? [...current.slice(0, indice), ...current.slice(indice + 1)]
+            : [...current.slice(0, indice), settled, ...current.slice(indice + 1)];
+        });
+      }
     } finally {
       if (sequencia === submissao.current && turnoEmCurso.current?.sequencia === sequencia) {
         turnoEmCurso.current = null;
@@ -904,7 +982,7 @@ export default function App() {
       }
       await refresh();
     }
-  }, [atualizarAssistente, refresh, talking]);
+  }, [atualizarAssistente, atualizarTurnosConversa, refresh, talking]);
 
   const cancelTalk = useCallback(async () => {
     if (parando.current || operacaoConversa.current !== null) return;
@@ -916,7 +994,11 @@ export default function App() {
     turnoEmCurso.current = null;
     setTalking(false);
     if (ativo !== null) {
-      atualizarAssistente(ativo.chave, (turn) => ({
+      const id = ativo.conversationId ?? conversaVisivel.current;
+      if (id !== null) {
+        setExecucoesChat((current) => ({ ...current, [id]: "interrompido" }));
+      }
+      if (id !== null) atualizarAssistente(id, ativo.chave, (turn) => ({
         ...turn,
         loading: null,
         streaming: false,
@@ -965,9 +1047,25 @@ export default function App() {
     turnoEmCurso.current = null;
     setTalking(false);
     try {
+      const id = conversaVista.current;
+      if (id !== null && id !== conversaVisivel.current) {
+        const historico = await api.conversaAbrir(id);
+        if (operacaoConversa.current !== operacao) return;
+        conversaVisivel.current = id;
+        setChats((current) => ({ ...current, ativa: id }));
+        setTurns(turnsDe(historico));
+      }
       await api.chatReset();
       if (operacaoConversa.current !== operacao) return;
       setTurns([]);
+      if (id !== null) {
+        turnosPorConversa.current.set(id, []);
+        setExecucoesChat((current) => {
+          const next = { ...current };
+          delete next[id];
+          return next;
+        });
+      }
       await refresh();
     } catch (cause) {
       if (operacaoConversa.current === operacao) setError(message(cause));
@@ -977,13 +1075,33 @@ export default function App() {
   }, [refresh]);
 
   const novaConversa = useCallback(async () => {
-    if (
-      talking ||
-      parando.current ||
+    if (parando.current || operacaoConversa.current !== null) return;
+    const emCurso =
       submissaoPendente.current !== null ||
-      turnoEmCurso.current !== null ||
-      operacaoConversa.current !== null
-    ) {
+      turnoEmCurso.current !== null;
+    if (emCurso) {
+      const operacao = {};
+      operacaoConversa.current = operacao;
+      try {
+        const ficha = await api.conversaCriarEmFundo();
+        if (operacaoConversa.current !== operacao) return;
+        setChats((current) => ({
+          ...current,
+          conversas: [
+            ficha,
+            ...current.conversas.filter((conversa) => conversa.id !== ficha.id),
+          ],
+        }));
+        conversaVista.current = ficha.id;
+        setChatVista(ficha.id);
+        setTurns([]);
+        setResult(null);
+        setChosen(null);
+      } catch (cause) {
+        if (operacaoConversa.current === operacao) setError(message(cause));
+      } finally {
+        if (operacaoConversa.current === operacao) operacaoConversa.current = null;
+      }
       return;
     }
     const operacao = {};
@@ -995,6 +1113,8 @@ export default function App() {
       const estado = await api.conversaNova();
       if (operacaoConversa.current !== operacao) return;
       conversaVisivel.current = estado.ativa;
+      conversaVista.current = estado.ativa;
+      setChatVista(estado.ativa);
       setChats(estado);
       setTurns([]);
       setResult(null);
@@ -1007,19 +1127,46 @@ export default function App() {
   }, []);
 
   const abrirConversa = useCallback(async (id: string) => {
-    // Um turno em curso anexa cada delta ao último turno assistant do buffer
-    // vivo: trocar a conversa agora faria o handler escrever na história de
-    // outra. O núcleo recusa a troca e a tela já esconde o botão (Chats
-    // desabilita com `ocupado`); esta guarda cobre quem chamar direto.
-    if (
+    if (id === conversaVista.current) return;
+    const anterior = conversaVista.current;
+    if (anterior !== null) {
+      turnosPorConversa.current.set(anterior, turnosVisiveis.current);
+    } else if (turnoEmCurso.current !== null) {
+      turnosPorConversa.current.set(
+        `turno:${turnoEmCurso.current.chave}`,
+        turnosVisiveis.current,
+      );
+    }
+    const emCurso =
       talking ||
       parando.current ||
       submissaoPendente.current !== null ||
-      turnoEmCurso.current !== null ||
-      operacaoConversa.current !== null
-    ) {
+      turnoEmCurso.current !== null;
+    if (emCurso) {
+      const pedido = ++aberturaPedido.current;
+      try {
+        const historico =
+          execucoesChat[id] === "processando"
+            ? null
+            : await api.conversaLer(id);
+        if (pedido !== aberturaPedido.current) return;
+        conversaVista.current = id;
+        setChatVista(id);
+        const salvo = turnosPorConversa.current.get(id);
+        setTurns(
+          execucoesChat[id] === "processando" && salvo !== undefined
+            ? salvo
+            : turnsDe(historico ?? []),
+        );
+        setResult(null);
+        setChosen(null);
+      } catch (cause) {
+        if (pedido === aberturaPedido.current) setError(message(cause));
+      }
       return;
     }
+    if (operacaoConversa.current !== null) return;
+    aberturaPedido.current += 1;
     const operacao = {};
     operacaoConversa.current = operacao;
     setError(null);
@@ -1031,6 +1178,8 @@ export default function App() {
       const estado = await api.conversasListar();
       if (operacaoConversa.current !== operacao) return;
       conversaVisivel.current = estado.ativa ?? id;
+      conversaVista.current = id;
+      setChatVista(id);
       setTurns(turnsDe(historico));
       setResult(null);
       setChosen(null);
@@ -1040,7 +1189,7 @@ export default function App() {
     } finally {
       if (operacaoConversa.current === operacao) operacaoConversa.current = null;
     }
-  }, []);
+  }, [execucoesChat, setTurns, talking]);
 
   const renomearConversa = useCallback(async (id: string, titulo: string) => {
     setError(null);
@@ -1065,7 +1214,7 @@ export default function App() {
     const operacao = {};
     operacaoConversa.current = operacao;
     setError(null);
-    const eraAtiva = conversaVisivel.current === id;
+    const eraVista = conversaVista.current === id;
     submissao.current += 1;
     turnoEmCurso.current = null;
     try {
@@ -1073,7 +1222,20 @@ export default function App() {
       if (operacaoConversa.current !== operacao) return;
       conversaVisivel.current = estado.ativa;
       setChats(estado);
-      if (eraAtiva) setTurns([]);
+      turnosPorConversa.current.delete(id);
+      setExecucoesChat((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      if (eraVista) {
+        conversaVista.current = estado.ativa;
+        setChatVista(estado.ativa);
+        const historico =
+          estado.ativa !== null ? await api.conversaLer(estado.ativa) : [];
+        if (operacaoConversa.current !== operacao) return;
+        setTurns(turnsDe(historico));
+      }
     } catch (cause) {
       if (operacaoConversa.current === operacao) setError(message(cause));
     } finally {
@@ -1431,14 +1593,118 @@ export default function App() {
     }
   }, []);
 
+  async function anexarArquivos(files: FileList | null) {
+    if (!files || processandoAnexos) return;
+    setProcessandoAnexos(true);
+    setError(null);
+    try {
+      for (const file of Array.from(files)) {
+        if (file.size > 10 * 1024 * 1024) {
+          setError(t("anexos.arquivoGrande", { nome: file.name }));
+          continue;
+        }
+        const extensao = file.name.split(".").pop()?.toLowerCase() ?? "";
+        const imagem = file.type.startsWith("image/") ||
+          ["png", "jpg", "jpeg", "webp"].includes(extensao);
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        if (imagem) {
+          try {
+            const bitmap = await createImageBitmap(file);
+            const escala = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(bitmap.width * escala));
+            canvas.height = Math.max(1, Math.round(bitmap.height * escala));
+            const context = canvas.getContext("2d");
+            if (!context) throw new Error(t("anexos.imagemInvalida"));
+            context.fillStyle = "#fff";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            bitmap.close();
+            const dataUrl = canvas.toDataURL("image/png");
+            const dados = dataUrl.slice(dataUrl.indexOf(",") + 1);
+            const onlineDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+            const onlineDados = onlineDataUrl.slice(onlineDataUrl.indexOf(",") + 1);
+            let texto = "";
+            try {
+              texto = await api.imagemOcr(dados);
+            } catch (cause) {
+              setError(message(cause));
+            }
+            setAnexos((current) => [...current, {
+              id,
+              nome: file.name,
+              tipo: "imagem",
+              mime: "image/jpeg",
+              conteudo: texto,
+              truncado: texto.length >= 100_000,
+              imagemLocal: dados,
+              imagem: onlineDados,
+            }]);
+          } catch (cause) {
+            setError(message(cause));
+          }
+          continue;
+        }
+        if (!["txt", "md", "csv", "json", "html", "xml", "yaml", "yml", "toml", "log", "js", "jsx", "ts", "tsx", "rs", "py", "css", "sql"].includes(extensao)) {
+          setError(t("anexos.formatoNaoSuportado", { nome: file.name }));
+          continue;
+        }
+        try {
+          const conteudo = await file.text();
+          const truncado = conteudo.length > 100_000;
+          setAnexos((current) => [...current, {
+            id,
+            nome: file.name,
+            tipo: "texto",
+            mime: file.type || "text/plain",
+            conteudo: conteudo.slice(0, 100_000),
+            truncado,
+          }]);
+        } catch (cause) {
+          setError(message(cause));
+        }
+      }
+    } finally {
+      setProcessandoAnexos(false);
+    }
+  }
+
+  async function descreverAnexoOnline(id: string) {
+    const anexo = anexos.find((item) => item.id === id);
+    if (!anexo?.imagem || anexo.processandoOnline) return;
+    setError(null);
+    setAnexos((current) => current.map((item) =>
+      item.id === id ? { ...item, processandoOnline: true } : item,
+    ));
+    try {
+      const descricaoOnline = await api.visaoDescrever(
+        anexo.imagem,
+        anexo.mime,
+        query.trim(),
+      );
+      setAnexos((current) => current.map((item) =>
+        item.id === id ? { ...item, descricaoOnline } : item,
+      ));
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setAnexos((current) => current.map((item) =>
+        item.id === id ? { ...item, processandoOnline: false } : item,
+      ));
+    }
+  }
+
   /// O envio mora depois de `atalhos` porque é ali que ele resolve o atalho
   /// escrito por inteiro — `atalhos` é um `const`, então a ordem é a que o
   /// closures respeitam. A barra pertence ao `App` por fora: o texto sobe a cada
   /// tecla e é daqui que ele volta quando um atalho é aceito ou enviado.
   async function submitQuery() {
     const trimmed = query.trim();
+    const prompt = trimmed || (anexos.length > 0 ? t("anexos.pedidoPadrao") : "");
     if (
-      trimmed === "" ||
+      prompt === "" ||
+      processandoAnexos ||
+      anexos.some((anexo) => anexo.processandoOnline) ||
       talking ||
       parando.current ||
       submissaoPendente.current !== null ||
@@ -1449,17 +1715,107 @@ export default function App() {
     }
     /// Um atalho escrito por inteiro é uma ação, não um pedido: Enter sem
     /// escolher na folha dispara o mesmo que a folha dispararia.
-    const atalho = resolverAtalho(atalhos, trimmed);
+    const atalho =
+      trimmed === "" || anexos.length > 0
+        ? null
+        : resolverAtalho(atalhos, trimmed);
     if (atalho !== null) {
       setQuery("");
       atalho.onDisparar();
       return;
     }
+    let conversaAlvo = conversaVista.current;
+    if (conversaAlvo !== null && conversaAlvo !== conversaVisivel.current) {
+      const operacao = {};
+      operacaoConversa.current = operacao;
+      setTalking(true);
+      try {
+        while (
+          conversaAlvo !== null &&
+          conversaAlvo !== conversaVisivel.current
+        ) {
+          const id: string = conversaAlvo;
+          const historico = await api.conversaAbrir(id);
+          if (operacaoConversa.current !== operacao) return;
+          conversaVisivel.current = id;
+          setChats((current) => ({ ...current, ativa: id }));
+          if (conversaVista.current === id) {
+            const salvo = turnosPorConversa.current.get(id);
+            setTurns(salvo ?? turnsDe(historico));
+          }
+          conversaAlvo = conversaVista.current;
+        }
+      } catch (cause) {
+        if (operacaoConversa.current === operacao) setError(message(cause));
+        return;
+      } finally {
+        if (operacaoConversa.current === operacao) {
+          operacaoConversa.current = null;
+          setTalking(false);
+        }
+      }
+    }
+    const conversaDoPedido = conversaVisivel.current;
     setError(null);
+    let descricaoVisualLocal = "";
+    const anexosParaVisaoLocal = anexos.filter(
+      (anexo) =>
+        anexo.tipo === "imagem" &&
+        anexo.imagemLocal !== undefined &&
+        !anexo.descricaoOnline,
+    );
+    const imagensLocais = anexosParaVisaoLocal.flatMap((anexo) =>
+      anexo.imagemLocal ? [anexo.imagemLocal] : [],
+    );
+    if (imagensLocais.length > 0) {
+      try {
+        setProcessandoAnexos(true);
+        const modeloVisual = await api.visionModelStatus();
+        if (modeloVisual.complete) {
+          descricaoVisualLocal = await api.visionLocalDescrever(
+            imagensLocais,
+            `${prompt}\nAnexos na ordem enviada: ${anexosParaVisaoLocal
+              .map((anexo, indice) => `${indice + 1}. ${anexo.nome}`)
+              .join("; ")}`,
+          );
+        }
+      } catch (cause) {
+        setError(message(cause));
+        return;
+      } finally {
+        setProcessandoAnexos(false);
+      }
+    }
+    if (
+      conversaVista.current !== conversaDoPedido ||
+      conversaVisivel.current !== conversaDoPedido
+    ) {
+      setError(t("anexos.conversaMudou"));
+      return;
+    }
     setResult(null);
     setChosen(null);
+    const contextoAnexos = anexos.map((anexo) => {
+      const texto = [
+        anexo.conteudo && `${t("anexos.textoExtraido")}:\n${anexo.conteudo}`,
+        anexo.descricaoOnline && `${t("anexos.descricaoOnline")}:\n${anexo.descricaoOnline}`,
+        anexo.truncado && t("anexos.textoTruncado"),
+        anexo.tipo === "imagem" &&
+          !anexo.conteudo &&
+          !anexo.descricaoOnline &&
+          !descricaoVisualLocal &&
+          t("anexos.semTexto"),
+      ].filter(Boolean).join("\n\n");
+      return `\n\n[${t("anexos.anexo")}: ${anexo.nome}]${texto ? `\n${texto}` : ""}`;
+    }).join("");
+    const mensagemComAnexos = `${prompt}${contextoAnexos}${
+      descricaoVisualLocal
+        ? `\n\n[${t("anexos.descricaoLocal")}]\n${descricaoVisualLocal}`
+        : ""
+    }`;
     setQuery("");
-    const usuario = { ...emptyTurn("user"), text: trimmed };
+    setAnexos([]);
+    const usuario = { ...emptyTurn("user"), text: mensagemComAnexos };
     const assistente = { ...emptyTurn("assistant"), streaming: true };
     const sequencia = ++submissao.current;
     submissaoPendente.current = sequencia;
@@ -1470,14 +1826,25 @@ export default function App() {
       conversationId: conversaVisivel.current,
     };
     setTurns((current) => [...current, usuario, assistente]);
+    if (conversaVisivel.current !== null) {
+      const id = conversaVisivel.current;
+      setExecucoesChat((current) => ({
+        ...current,
+        [id]: "processando",
+      }));
+    }
     setTalking(true);
     try {
-      const outcome = await api.chatSend(trimmed);
+      const outcome = await api.chatSend(mensagemComAnexos);
       if (sequencia !== submissao.current || turnoEmCurso.current?.sequencia !== sequencia) {
         return;
       }
       ultimoTurno.current = Math.max(ultimoTurno.current, outcome.turnId);
-      atualizarAssistente(assistente.chave, (turn) => ({
+      const id = turnoEmCurso.current.conversationId ?? conversaVisivel.current;
+      if (id !== null) {
+        setExecucoesChat((current) => ({ ...current, [id]: "concluido" }));
+      }
+      if (id !== null) atualizarAssistente(id, assistente.chave, (turn) => ({
         ...turn,
         text: outcome.text,
         thinking: outcome.thinking,
@@ -1490,22 +1857,26 @@ export default function App() {
         return;
       }
       setError(message(cause));
-      setTurns((current) => {
-        const indice = current.findIndex((turn) => turn.chave === assistente.chave);
-        if (indice < 0) return current;
-        const settled = { ...current[indice], loading: null, streaming: false };
-        const empty =
-          settled.text === "" &&
-          settled.thinking === "" &&
-          settled.tools.length === 0;
-        return empty
-          ? [...current.slice(0, indice), ...current.slice(indice + 1)]
-          : [
-              ...current.slice(0, indice),
-              settled,
-              ...current.slice(indice + 1),
-            ];
-      });
+      const id = turnoEmCurso.current.conversationId ?? conversaVisivel.current;
+      if (id !== null) {
+        setExecucoesChat((current) => ({ ...current, [id]: "erro" }));
+        atualizarTurnosConversa(id, (current) => {
+          const indice = current.findIndex((turn) => turn.chave === assistente.chave);
+          if (indice < 0) return current;
+          const settled = { ...current[indice], loading: null, streaming: false };
+          const empty =
+            settled.text === "" &&
+            settled.thinking === "" &&
+            settled.tools.length === 0;
+          return empty
+            ? [...current.slice(0, indice), ...current.slice(indice + 1)]
+            : [
+                ...current.slice(0, indice),
+                settled,
+                ...current.slice(indice + 1),
+              ];
+        });
+      }
     } finally {
       if (sequencia === submissao.current && turnoEmCurso.current?.sequencia === sequencia) {
         turnoEmCurso.current = null;
@@ -1776,7 +2147,8 @@ export default function App() {
       <>
       {showChats && (
         <ChatsMemo
-          estado={chats}
+          estado={{ ...chats, ativa: chatVista }}
+          execucoes={execucoesChat}
           ocupado={talking || calling}
           onNova={aoNova}
           onAbrir={aoAbrir}
@@ -1944,7 +2316,7 @@ export default function App() {
 
         <IntentBar
           value={query}
-          busy={calling || talking}
+          busy={calling || talking || processandoAnexos || anexos.some((anexo) => anexo.processandoOnline)}
           onChange={setQuery}
           onSubmit={() => void submitQuery()}
           onTarefa={() => void enviarTarefa()}
@@ -1956,6 +2328,12 @@ export default function App() {
           onOuvir={() => void startMic()}
           onTranscrever={() => void stopMic()}
           onDescartar={() => void discardMic()}
+          anexos={anexos}
+          anexosCarregando={processandoAnexos}
+          onAnexar={(files) => void anexarArquivos(files)}
+          onRemoverAnexo={(id) => setAnexos((current) => current.filter((item) => item.id !== id))}
+          onDescreverOnline={(id) => void descreverAnexoOnline(id)}
+          onAjustarVisao={() => setShowVision(true)}
           atalhos={atalhos}
           mencoes={mencoes}
         />
@@ -2080,6 +2458,8 @@ export default function App() {
                 }}
               />
             )}
+
+            {showVision && <VisionDialog onClose={() => setShowVision(false)} />}
 
             {showAgenda && <AgendaDialog onClose={() => setShowAgenda(false)} />}
 

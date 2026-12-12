@@ -13,6 +13,20 @@ import { useT } from "../lib/i18n";
 import { useFecharComEscape } from "../lib/teclado";
 import { Icon } from "./Icon";
 
+export interface AnexoChat {
+  id: string;
+  nome: string;
+  tipo: "imagem" | "texto";
+  mime: string;
+  conteudo: string;
+  descricaoLocal?: string;
+  imagemLocal?: string;
+  imagem?: string;
+  descricaoOnline?: string;
+  truncado?: boolean;
+  processandoOnline?: boolean;
+}
+
 interface Props {
   value: string;
   busy: boolean;
@@ -31,6 +45,12 @@ interface Props {
   onOuvir: () => void;
   onTranscrever: () => void;
   onDescartar: () => void;
+  anexos: AnexoChat[];
+  anexosCarregando: boolean;
+  onAnexar: (files: FileList | null) => void;
+  onRemoverAnexo: (id: string) => void;
+  onDescreverOnline: (id: string) => void;
+  onAjustarVisao: () => void;
   atalhos: Atalho[];
   mencoes: Mencao[];
 }
@@ -59,6 +79,12 @@ export function IntentBar({
   onOuvir,
   onTranscrever,
   onDescartar,
+  anexos,
+  anexosCarregando,
+  onAnexar,
+  onRemoverAnexo,
+  onDescreverOnline,
+  onAjustarVisao,
   atalhos,
   mencoes,
 }: Props) {
@@ -213,6 +239,42 @@ export function IntentBar({
         onSubmit();
       }}
     >
+      {(anexos.length > 0 || anexosCarregando) && (
+        <div className="intent-attachments">
+          {anexosCarregando && (
+            <span className="intent-attachment" role="status">
+              <Icon name="clock" />
+              {t("anexos.processando")}
+            </span>
+          )}
+          {anexos.map((anexo) => (
+            <span className="intent-attachment" key={anexo.id}>
+              <Icon name={anexo.tipo === "imagem" ? "camera" : "file"} />
+              <span className="intent-attachment-name" title={anexo.nome}>{anexo.nome}</span>
+              {anexo.tipo === "imagem" && (
+                <button
+                  type="button"
+                  className="intent-attachment-action"
+                  disabled={anexo.processandoOnline}
+                  onClick={() => onDescreverOnline(anexo.id)}
+                  aria-label={t("anexos.visaoOnline")}
+                  title={t("anexos.visaoOnline")}
+                >
+                  <Icon name={anexo.processandoOnline ? "clock" : "globe"} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="intent-attachment-action"
+                onClick={() => onRemoverAnexo(anexo.id)}
+                aria-label={t("anexos.remover")}
+              >
+                <Icon name="cross" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <Icon name={ouvindo ? "wave" : "spark"} className="intent-icon" />
       <input
         ref={campo}
@@ -329,6 +391,28 @@ export function IntentBar({
             <Icon name="mic" />
           </button>
         ))}
+      <label className="intent-attach" title={t("anexos.adicionar")}>
+        <Icon name="file" />
+        <input
+          type="file"
+          multiple
+          accept="image/png,image/jpeg,image/webp,.txt,.md,.csv,.json,.html,.xml,.yaml,.yml,.toml,.log,.js,.jsx,.ts,.tsx,.rs,.py,.css,.sql"
+          onChange={(event) => {
+            onAnexar(event.currentTarget.files);
+            event.currentTarget.value = "";
+          }}
+          aria-label={t("anexos.adicionar")}
+        />
+      </label>
+      <button
+        type="button"
+        className="intent-attach"
+        onClick={onAjustarVisao}
+        aria-label={t("anexos.configurarVisao")}
+        title={t("anexos.configurarVisao")}
+      >
+        <Icon name="globe" />
+      </button>
       {busy && onCancel !== undefined ? (
         <button
           type="button"
@@ -342,7 +426,7 @@ export function IntentBar({
         <button
           type="submit"
           className="intent-send"
-          disabled={busy || value.trim() === ""}
+          disabled={busy || (value.trim() === "" && anexos.length === 0)}
           aria-label={t("app.enviar")}
         >
           <Icon name="send" />
@@ -351,7 +435,7 @@ export function IntentBar({
       <button
         type="button"
         className="intent-tarefa"
-        disabled={value.trim() === ""}
+        disabled={value.trim() === "" || anexos.length > 0}
         onClick={onTarefa}
         aria-label={t("tarefas.enviar")}
         title={t("tarefas.enviar")}

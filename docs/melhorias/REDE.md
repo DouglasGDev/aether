@@ -150,7 +150,7 @@ juntas fecham o vão do rebinding.
   impede um host que silencia em cada pulo de somar oito segundos três vezes.
 - `MAX_RESULTADOS = 5`, `MAX_PULOS = 2`.
 
-## 6. `rede.json`: desligado é o estado de fábrica
+## 6. `rede.json`: ativa por padrão, falha fechada ao quebrar
 
 O struct é uma chave só (`Rede { ativa }`, `web.rs:192-197`) e o arquivo vive no
 mesmo diretório de `pastas.json` (`lib.rs:38`), `geracao.json` e
@@ -159,10 +159,11 @@ mesma folha. `de()` (`web.rs:204`) lê;
 `gravar()` (`web.rs:217`) escreve em `.json.tmp` e troca no fim, a política de
 todos os outros arquivos do aplicativo.
 
-- Arquivo ausente → `ativa: false`, sem aviso. Arquivo ilegível → `false` **com
-  aviso no stderr**, porque engolir um `rede.json` quebrado como "desligado"
-  seria a tela prometer o que o disco não diz. Provas:
-  `sem_arquivo_a_rede_esta_desligada` (`web.rs:1957`),
+- Arquivo ausente ou sem a chave `ativa` → `ativa: true`. É a capacidade web
+  inicial, sem exigir que a pessoa abra as configurações. `{"ativa": false}`
+  continua sendo a escolha explícita para desligá-la. Arquivo ilegível → `false`
+  **com aviso no stderr**, sem converter corrupção em permissão. Provas:
+  `sem_arquivo_a_rede_fica_ativa_por_padrao` (`web.rs:1957`),
   `um_rede_json_quebrado_devolve_desligado_e_o_motivo` (`:1969`),
   `a_escolha_do_arquivo_e_a_escolha_da_ferramenta` (`:1999`),
   `ligar_e_desligar_fica_no_disco` (`:1982`, que também confere que o `.tmp` não
@@ -175,11 +176,12 @@ todos os outros arquivos do aplicativo.
 - Três travas independentes: o arquivo, o catálogo (`catalogo()` →
   `catalogo_com_rede`, `local/mod.rs:117`) e a execução (`buscar_com` cai em
   `buscar_na`, que recusa antes de ler argumento — `web.rs:923`, `:955-957`).
-  `a_rede_desligada_recusa_a_ferramenta` (`web.rs:2042`) e
+  `a_rede_explicitamente_desligada_recusa_a_ferramenta` (`web.rs:2042`) e
   `chamar_a_rede_pelo_nome_com_a_porta_desligada_devolve_a_recusa`
   (`local/mod.rs:529`) conferem as duas últimas;
   `a_rede_ligada_e_a_unica_ferramenta_que_entre_e_saia_do_catalogo`
-  (`local/mod.rs:481`) confere 13 → 14 e que a diferença é uma ferramenta só.
+  (`local/mod.rs:481`) confere 24 → 26 e que a diferença são as duas ferramentas
+  web.
 
 ## 7. O cartão diz de onde os bytes vieram
 
@@ -296,11 +298,11 @@ todas as mutações ativas de uma vez, e cada mutação tem o seu nome:
 | `texto_limpo` começando dentro de etiqueta | `as_etiquetas_do_servidor_nao_chegam_ao_modelo` |
 | snippet sempareado | `o_html_do_duckduckgo_vira_titulo_endereco_e_resumo` |
 | filtro de endereço resolvido removido | `um_nome_que_s6_resolve_em_endereco_proibido_e_recusado` |
-| arquivo ausente liga a rede | `sem_arquivo_a_rede_esta_desligada` |
+| arquivo ausente ativa a rede | `sem_arquivo_a_rede_fica_ativa_por_padrao` |
 | `rede.json` quebrado sem aviso | `um_rede_json_quebrado_devolve_desligado_e_o_motivo` |
 | gravar sem o `rename` | `ligar_e_desligar_fica_no_disco` |
 | chave serde trocada | `a_escolha_do_arquivo_e_a_escolha_da_ferramenta` |
-| porta de execução desligada | `a_rede_desligada_recusa_a_ferramenta` |
+| porta de execução explicitamente desligada | `a_rede_explicitamente_desligada_recusa_a_ferramenta` |
 | efeito `ReadOnly` na ferramenta | `a_ferramenta_declara_o_efeito_de_rede_e_nao_aceita_endereco`, `a_ferramenta_de_rede_tem_o_efeito_que_o_gate_nao_deixa_passar` |
 | `hosts_permitidos` pela metade | `a_lista_de_hosts_e_a_que_o_codigo_usa` |
 | `PRAZO_GERAL = 30 s` | `os_prazos_declarados_sao_menores_que_a_soma_dos_pulos` |

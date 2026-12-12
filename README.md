@@ -1,9 +1,11 @@
 # Aether
 
-Assistente de IA que roda inteiro no computador de quem usa. O modelo, o
-tokenizador, a memória vetorial e a voz estão na máquina local; não há chamada a
-serviço de terceiros em nenhum caminho de execução. O que ele faz no sistema de
-arquivos e no terminal passa por um gate de permissão que a pessoa controla.
+Assistente de IA local: o modelo, o tokenizador, a memória vetorial e a voz ficam
+na máquina. A busca na web e a leitura de páginas públicas ficam disponíveis por
+padrão; a consulta de busca ou o endereço público solicitado vai ao servidor
+externo correspondente, e cada uso pede aprovação. A conversa e os arquivos
+locais não são enviados. Ações no sistema de arquivos e no terminal passam por
+um gate de permissão que a pessoa controla.
 
 **Ele não é** um front-end para LM Studio, Ollama ou uma API de nuvem: o motor de
 inferência é parte deste repositório, e o aplicativo é o dono da placa.
@@ -197,6 +199,11 @@ movido se um hash divergir. Veja
   descarta eventos de turno que não lançou; o que chega é o aviso de que terminou, e
   a tela relê o arquivo. As duas pontas ainda não foram vistas no aplicativo
   instalado (tarefa #6).
+- **Agentes de fundo recuperáveis** — cada agente tem conversa própria e fila de
+  ordens local em `agentes.json`. Agentes que aguardam continuam na fila após
+  reabrir o Aether; uma volta interrompida pelo fechamento exige retomada manual
+  para evitar repetir uma ação externa que talvez já tenha ocorrido. O painel
+  permite pausar, retomar e cancelar.
 - **Conexão MCP local** — o agente publica as próprias ferramentas num servidor
   MCP real (Streamable HTTP) e conecta nele pelo mesmo cliente rmcp que usa para
   um servidor de terceiros. Abrir a conexão é uma decisão, não uma configuração:
@@ -239,10 +246,10 @@ movido se um hash divergir. Veja
   pede aprovação mesmo depois de um "confiar neste servidor": `apagar` e
   `bancos_apagar` não entram pela porta do grant de sessão, que era o caminho que
   deixava o modo cauteloso menos seguro que o modo aberto.
-- **Buscar na internet** — existe uma ferramenta a mais, e ela não está lá por
-  padrão: `buscar_na_web` entra no catálogo quando `rede.json` diz
-  `{"ativa": true}` (as 13 viram 14); arquivo ausente, ilegível ou
-  vazio é desligado, com aviso na leitura quebrada. Ela trouxe um quarto efeito
+- **Buscar na internet** — `buscar_na_web` e `ler_pagina` entram no catálogo por
+  padrão quando `rede.json` não existe ou não define `ativa` (24 → 26
+  ferramentas); `{"ativa": false}` desliga as duas. Arquivo ilegível falha
+  fechado, com aviso. Elas trazem um efeito separado
   para o gate — `Sai da máquina` —, que não é um degrau acima de destrutivo: é
   outro eixo, porque o texto enviado já está do outro lado antes de o cartão
   aparecer. Nenhum modo autoriza este efeito em silêncio: *Plan* nega, e *Auto*,
@@ -321,7 +328,7 @@ movido se um hash divergir. Veja
   duas abertas caem no assert (`docs/melhorias/KB.md`).
   A nota também é ferramenta: `escrever_na_base` entra no catálogo com efeito
   `Altera`, no mesmo gate, e o cartão mostra antes de rodar o que ela vai
-  escrever. São 17 ferramentas locais com a rede desligada, 18 com ela ligada.
+  escrever. São 24 ferramentas locais com a rede desligada e 26 com ela ligada.
   A tela (`/base`, item no menu) mostra as três contas separadas — o que está na
   pasta, o que o índice lembra, o que está preso — e diz por que a segunda pode
   ser menor que a primeira, em vez de fingir que são a mesma.

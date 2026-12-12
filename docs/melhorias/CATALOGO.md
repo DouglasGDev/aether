@@ -35,6 +35,25 @@ repositórios; `SHA256_APOIO` de 2 para **5**. As somas são o `lfs.oid` do
 arquivo, lido um por um — sem elas o M8 voltaria a conferir download por
 tamanho.
 
+## Visão local e biblioteca configurável
+
+O catálogo também oferece o **SmolVLM2 2.2B Q4_K_M** para análise local de
+imagens, junto com seu projetor `mmproj` Q8_0. Os dois arquivos têm tamanho e
+SHA-256 lidos do repositório Hugging Face; o runtime b12387 instala `mtmd.dll` e
+`llama-mtmd-cli.exe` após conferir as somas do pacote oficial. A imagem é
+processada em um arquivo temporário local, removido ao final; só a descrição é
+acrescentada à mensagem do modelo de conversa. A navegação web continua sendo
+uma ferramenta separada, não uma capacidade embutida nesses modelos.
+
+A pasta padrão continua sendo `%LOCALAPPDATA%/models`. Uma pasta alternativa é
+gravada em `model-library.json` e passa a valer ao reiniciar; arquivos existentes
+nunca são movidos ou apagados pela troca. O diretório escolhido também abriga as
+subpastas de memória e voz.
+
+O executável multimodal desta revisão é marcado pelo projeto llama.cpp como
+experimental; os testes aqui conferem o pacote e os arquivos do catálogo, mas
+não executam inferência sem que o modelo de visão seja baixado.
+
 ## Como cada fato foi lido
 
 Dois endpoints, e nada de cartão de repositório:

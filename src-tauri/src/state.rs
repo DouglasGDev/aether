@@ -56,6 +56,9 @@ pub struct AppState {
     /// publicado entra aqui e nunca no `mcp.json`, que guarda `${AETHER_MCP_TOKEN}`.
     pub segredos: Arc<Segredos>,
     pub ai: Arc<AiRuntime>,
+    /// Onde a escolha da pasta da biblioteca fica gravada para a próxima
+    /// inicialização. A troca não move modelos nem altera o runtime atual.
+    pub models_root_config_path: PathBuf,
     /// As pastas que o usuário concedeu. Compartilhadas com o gerente: é ele
     /// quem entrega uma cópia a cada ferramenta local no momento da chamada.
     pub pastas: Arc<RwLock<Pastas>>,

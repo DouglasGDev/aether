@@ -1,6 +1,7 @@
 pub mod adaptadores;
 pub mod alojamento;
 pub mod base;
+pub mod biblioteca;
 pub mod cabecalho;
 pub mod catalog;
 pub mod chat;
@@ -15,6 +16,7 @@ pub mod memoria;
 pub mod provedores;
 pub mod router;
 pub mod session;
+pub mod visao_local;
 
 pub use chat::{Alvo, ChatMessage, ChatTemplate, ToolCall, ToolSpec};
 pub use engine::{Acelerador, Alojado, Emission, Engine, Generation, SamplingParams, StopReason};

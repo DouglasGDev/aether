@@ -26,10 +26,14 @@ use std::time::{Duration, Instant};
 /// O nome do arquivo na pasta de configuração. Um arquivo, uma lista: dois
 /// arquivos seriam duas verdades sobre quem responde ao pedido.
 pub const ARQUIVO: &str = "provedores.json";
+/// Cadastro separado da visão: não participa da seleção do modelo de conversa.
+pub const ARQUIVO_VISAO: &str = "visao.json";
 
 /// A escolha de sempre. Não é um provedor da lista: é a placa, e ela não se
 /// apaga — por isto `ativo` começa aqui e o painel mostra a linha antes das outras.
 pub const LOCAL: &str = "local";
+/// Cadastro dedicado da visão opcional; não altera o provedor de conversa.
+pub const VISION_ID: &str = "aether-vision";
 
 /// O menor contexto que vale a pena declarar. Abaixo disto o prompt fixo
 /// (identidade + catálogo de ferramentas) já não cabe, e o turno morreria no
@@ -552,6 +556,125 @@ pub fn escolher(caminho: &Path, id: &str) -> Result<Ajustes> {
     ajustes.ativo = id.to_string();
     salvar(caminho, &ajustes)?;
     Ok(ajustes)
+}
+
+/// Descreve uma imagem pelo provedor de visão configurado, sem enviar histórico
+/// de conversa. A chamada só acontece quando a pessoa escolhe visão online.
+pub fn descrever_imagem(imagem: &str, mime: &str, pergunta: &str) -> Result<String> {
+    use base64::Engine as _;
+
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_RESPOSTA: usize = 64 * 1024;
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+        bail!(tr("erros.visaoFormato", &[]));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(imagem)
+        .map_err(|_| anyhow::anyhow!(tr("erros.visaoImagemInvalida", &[])))?;
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        bail!(tr("erros.visaoImagemTamanho", &[]));
+    }
+
+    let caminho = arquivo()?;
+    let (ajustes, _) = carregar(&caminho);
+    let provedor = ajustes
+        .provedores
+        .iter()
+        .find(|provedor| provedor.id == VISION_ID)
+        .ok_or_else(|| anyhow::anyhow!(tr("erros.visaoSemProvedor", &[])))?;
+    let chave = provedor.chave()?;
+    let endpoint = provedor.rota("chat/completions");
+    let url = reqwest::Url::parse(&endpoint)
+        .context(tr("erros.visaoCliente", &[]))?;
+    let host = url.host_str().unwrap_or("");
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(|caractere| caractere == '[' || caractere == ']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if url.scheme() != "https" && !loopback {
+        bail!(tr("erros.visaoHttps", &[]));
+    }
+    let modelo = provedor.modelo.clone();
+    let texto = if pergunta.trim().is_empty() {
+        tr("visao.perguntaPadrao", &[])
+    } else {
+        pergunta.trim().to_string()
+    };
+    let corpo = serde_json::json!({
+        "model": modelo,
+        "max_tokens": 400,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": texto },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{mime};base64,{imagem}")
+                    }
+                }
+            ]
+        }]
+    });
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context(tr("erros.visaoCliente", &[]))?;
+    runtime.block_on(async move {
+        let cliente = reqwest::Client::builder()
+            .user_agent(concat!("Aether/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context(tr("erros.visaoCliente", &[]))?;
+        let mut pedido = cliente.post(endpoint).json(&corpo);
+        if let Some(chave) = chave {
+            pedido = pedido.bearer_auth(chave);
+        }
+        let resposta = pedido
+            .send()
+            .await
+            .context(tr("erros.visaoConexao", &[]))?;
+        let status = resposta.status();
+        let mut fluxo = resposta.bytes_stream();
+        let mut corpo_resposta = Vec::new();
+        while let Some(pedaco) = fluxo.next().await {
+            let pedaco = pedaco.context(tr("erros.visaoConexao", &[]))?;
+            if corpo_resposta.len().saturating_add(pedaco.len()) > MAX_RESPOSTA {
+                bail!(tr("erros.visaoRespostaGrande", &[]));
+            }
+            corpo_resposta.extend_from_slice(&pedaco);
+        }
+        if !status.is_success() {
+            let detalhe = String::from_utf8_lossy(&corpo_resposta);
+            bail!(tr(
+                "erros.visaoResposta",
+                &[("codigo", &status.as_u16().to_string()), ("detalhe", &detalhe)]
+            ));
+        }
+        let valor: Value = serde_json::from_slice(&corpo_resposta)
+            .context(tr("erros.visaoRespostaIlegivel", &[]))?;
+        let conteudo = valor
+            .pointer("/choices/0/message/content")
+            .ok_or_else(|| anyhow::anyhow!(tr("erros.visaoRespostaIlegivel", &[])))?;
+        let texto = match conteudo {
+            Value::String(texto) => texto.clone(),
+            Value::Array(partes) => partes
+                .iter()
+                .filter_map(|parte| parte.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        let texto = texto.trim();
+        if texto.is_empty() {
+            bail!(tr("erros.visaoRespostaIlegivel", &[]));
+        }
+        Ok(texto.chars().take(12_000).collect())
+    })
 }
 
 /// A trava do cadastro para o turno. O `Arc` existe porque a chave é lida dentro
@@ -1401,6 +1524,17 @@ mod testes {
         "erros.provedorSilencio",
         "erros.provedorRespostaVazia",
         "erros.provedorRespostaIlegivel",
+        "erros.visaoSemProvedor",
+        "erros.visaoFormato",
+        "erros.visaoHttps",
+        "erros.visaoImagemInvalida",
+        "erros.visaoImagemTamanho",
+        "erros.visaoCliente",
+        "erros.visaoConexao",
+        "erros.visaoRespostaGrande",
+        "erros.visaoResposta",
+        "erros.visaoRespostaIlegivel",
+        "visao.perguntaPadrao",
     ];
 
     /// Um servidor HTTP de verdade em 127.0.0.1: uma resposta por conexão, na
@@ -2087,6 +2221,11 @@ mod testes {
         for chave in CHAVES {
             assert!(crate::idiomas::tem_texto(chave), "{chave} apareceria na tela como chave");
         }
+    }
+
+    #[test]
+    fn visao_recusa_mime_nao_suportado() {
+        assert!(descrever_imagem("aGVsbG8=", "text/plain", "").is_err());
     }
 
     #[test]

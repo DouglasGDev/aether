@@ -65,8 +65,9 @@ pub struct Pacote {
 /// Os dois pacotes de que o aplicativo depende. Tamanhos medidos na API de
 /// releases em 16/11/2026: `llama-b12387-bin-win-vulkan-x64.zip` com 38.119.681
 /// bytes e `sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2` com
-/// 8.032.957. Os hashes de todos os arquivos extraídos batem com os DLLs
-/// vendorizados desta máquina — 20 de 20 no llama.cpp, 3 de 3 no sherpa-onnx.
+/// 8.032.957. Os 20 arquivos já usados pelo runtime batem com os DLLs
+/// vendorizados; `mtmd.dll` e `llama-mtmd-cli.exe` foram conferidos diretamente
+/// no mesmo pacote oficial b12387.
 pub const PACOTES: &[Pacote] = &[
     Pacote {
         id: "llama-cpp",
@@ -139,10 +140,9 @@ pub fn arquivos(pacote: &Pacote) -> Vec<(String, String)> {
     saida
 }
 
-/// As bibliotecas que o carregador precisa achar. É o subconjunto de
-/// [`arquivos`] que faz o runtime *funcionar*: o pacote do llama.cpp também
-/// traz `LICENSE-LLVM-OpenMP`, que é texto de licença e nunca é aberto por
-/// ninguém.
+/// Os arquivos executáveis que o Aether precisa achar. É o subconjunto de
+/// [`arquivos`] necessário para inferência e visão local: o pacote também traz
+/// `LICENSE-LLVM-OpenMP`, que é texto de licença e nunca é aberto por ninguém.
 ///
 /// Medido nesta máquina: a pasta do executável tinha os 19 DLLs e a faixa dizia
 /// "Runtime nativo incompleto", porque a contagem de presença pedia também a
@@ -151,7 +151,10 @@ pub fn arquivos(pacote: &Pacote) -> Vec<(String, String)> {
 pub fn bibliotecas(pacote: &Pacote) -> Vec<(String, String)> {
     arquivos(pacote)
         .into_iter()
-        .filter(|(nome, _)| base(nome).ends_with(".dll"))
+        .filter(|(nome, _)| {
+            let nome = base(nome);
+            nome.ends_with(".dll") || nome == "llama-mtmd-cli.exe"
+        })
         .collect()
 }
 
@@ -196,8 +199,8 @@ pub struct EstadoPacote {
     /// A pasta que atendeu ao conjunto inteiro, se alguma atendeu.
     pub pasta: Option<String>,
     pub faltando: Vec<String>,
-    /// As bibliotecas procuradas — não o conteúdo inteiro do pacote, que tem
-    /// licença. Ver [`bibliotecas`].
+    /// Os arquivos de runtime procurados — não o conteúdo inteiro do pacote,
+    /// que tem licença. Ver [`bibliotecas`].
     pub arquivos: Vec<String>,
     pub bytes_pacote: u64,
 }
@@ -505,7 +508,15 @@ mod testes {
     fn as_somas_cobrem_o_que_o_carregador_abre() {
         let llama = PACOTES.iter().find(|p| p.id == "llama-cpp").unwrap();
         let nomes: Vec<String> = arquivos(llama).iter().map(|(n, _)| base(n).to_string()).collect();
-        for obrigatorio in ["llama.dll", "ggml.dll", "ggml-base.dll", "ggml-vulkan.dll", "libomp.dll"] {
+        for obrigatorio in [
+            "llama.dll",
+            "ggml.dll",
+            "ggml-base.dll",
+            "ggml-vulkan.dll",
+            "libomp.dll",
+            "mtmd.dll",
+            "llama-mtmd-cli.exe",
+        ] {
             assert!(nomes.iter().any(|n| n == obrigatorio), "falta {obrigatorio}");
         }
         assert!(nomes.iter().any(|n| n.starts_with("ggml-cpu-")), "sem dispatch de CPU");
@@ -602,8 +613,8 @@ mod testes {
         assert!(estado.completo, "faltando: {:?}", estado.faltando);
         assert!(estado.faltando.is_empty());
         assert!(
-            estado.arquivos.iter().all(|n| n.ends_with(".dll")),
-            "a tela de estado lista o que não é biblioteca: {:?}",
+            estado.arquivos.iter().all(|n| n.ends_with(".dll") || n == "llama-mtmd-cli.exe"),
+            "a tela de estado lista o que não é runtime: {:?}",
             estado.arquivos
         );
         // A conferência de hashes faz a mesma pergunta. Ela não pode devolver
@@ -614,7 +625,9 @@ mod testes {
             .unwrap();
         assert_eq!(auditoria.arquivos.len(), bibliotecas.len());
         assert!(
-            auditoria.arquivos.iter().all(|a| a.nome.ends_with(".dll") && a.presente),
+            auditoria.arquivos.iter().all(|a| {
+                (a.nome.ends_with(".dll") || a.nome == "llama-mtmd-cli.exe") && a.presente
+            }),
             "{:?}",
             auditoria.arquivos.iter().map(|a| &a.nome).collect::<Vec<_>>()
         );

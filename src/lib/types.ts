@@ -183,6 +183,7 @@ export type McpEvent =
   | { type: "disconnected"; connectorId: string };
 
 export type Tier = "leve" | "pesado";
+export type GeneroModelo = "conversa" | "embeddings" | "visao";
 
 export type Complexity = "trivial" | "media" | "alta" | "critica";
 
@@ -204,11 +205,13 @@ export interface ModelStatus {
   routable: boolean;
   contextLimit: number;
   weightsBytes: number;
+  totalBytes: number;
   downloadedBytes: number;
   partialBytes: number;
   complete: boolean;
   missingSupport: string[];
   dir: string;
+  genero: GeneroModelo;
 }
 
 /// Onde os bytes do modelo ficam, calculado com o cabeçalho do GGUF e a VRAM
@@ -372,6 +375,7 @@ export interface BancadaRodada {
 
 export interface AiStatus {
   models: ModelStatus[];
+  visionModel: ModelStatus;
   loaded: string | null;
   acelerador: Acelerador | null;
   ajustes: AjustesGeracao;
@@ -381,6 +385,12 @@ export interface AiStatus {
   turns: number;
   downloading: string[];
   runtime: RuntimePacote[];
+}
+
+export interface ModelLibrarySettings {
+  activeRoot: string;
+  nextRoot: string;
+  restartRequired: boolean;
 }
 
 export type ModelEvent =
@@ -791,8 +801,8 @@ export type TarefaEvento =
   | { type: "removida"; id: string; total: number };
 
 /** Um agente de fundo como o registro do aplicativo o devolve. O estado é palavra
- * de máquina — "fila", "correndo", "concluido", "parado", "erro" — e a tela
- * traduz, pela mesma razão do `acao` da agenda. */
+ * de máquina — "fila", "correndo", "pausado", "interrompido", "concluido",
+ * "parado", "erro" — e a tela traduz, pela mesma razão do `acao` da agenda. */
 export interface AgenteCartao {
   id: string;
   nome: string;
@@ -804,7 +814,14 @@ export interface AgenteCartao {
   /** A conversa própria do agente — é o arquivo dela que a tela abre para ver o
    * trabalho turno a turno. */
   conversa: string;
-  estado: "fila" | "correndo" | "concluido" | "parado" | "erro";
+  estado:
+    | "fila"
+    | "correndo"
+    | "pausado"
+    | "interrompido"
+    | "concluido"
+    | "parado"
+    | "erro";
   resultado: string | null;
   erro: string | null;
   voltas: number;
@@ -840,6 +857,9 @@ export type AgenteEvento =
     }
   | { type: "concluida"; id: string; pai: string | null; resultado: string }
   | { type: "parada"; id: string; motivo: string }
+  | { type: "pausada"; id: string }
+  | { type: "retomada"; id: string }
+  | { type: "falhaPersistencia"; erro: string }
   | { type: "aviso"; conversa: string };
 
 /** Um conector de banco cadastrado, como o núcleo devolve: a cifra nunca
@@ -1241,6 +1261,12 @@ export interface EstadoRede {
   ativa: boolean;
   hosts: string[];
   consultas: number;
+}
+
+export interface VisionSettings {
+  base: string;
+  modelo: string;
+  temChave: boolean;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

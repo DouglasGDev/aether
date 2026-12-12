@@ -6,8 +6,8 @@ import { Icon } from "./Icon";
 
 interface Props {
   estado: EstadoConversas;
-  /// Um turno em curso segura o motor: o núcleo recusa a troca, e a tela não
-  /// oferece um botão que ele não vai honrar.
+  execucoes: Record<string, "processando" | "concluido" | "erro" | "interrompido">;
+  /// Alterações destrutivas e criação aguardam o fim do turno; a navegação não.
   ocupado: boolean;
   onNova: () => void;
   onAbrir: (id: string) => void;
@@ -21,6 +21,7 @@ interface Props {
 /// vem dela, a data é a da última gravação e a contagem é a do histórico.
 export function Chats({
   estado,
+  execucoes,
   ocupado,
   onNova,
   onAbrir,
@@ -79,7 +80,6 @@ export function Chats({
         type="button"
         className="primary chats-nova"
         onClick={onNova}
-        disabled={ocupado}
       >
         <Icon name="plus" />
         {t("conversas.nova")}
@@ -91,9 +91,10 @@ export function Chats({
         <ul className="chats-lista">
           {estado.conversas.map((ficha) => {
             const atual = ficha.id === estado.ativa;
+            const execucao = execucoes[ficha.id];
             return (
               <li
-                className={atual ? "chats-item ativa" : "chats-item"}
+                className={`chats-item${atual ? " ativa" : ""}${execucao ? ` chats-item--${execucao}` : ""}`}
                 key={ficha.id}
               >
                 {editando === ficha.id ? (
@@ -135,11 +136,26 @@ export function Chats({
                       onClick={() => {
                         if (!atual) onAbrir(ficha.id);
                       }}
-                      disabled={ocupado}
                       aria-current={atual ? "true" : undefined}
                       title={t("conversas.abrir", { nome: nome(ficha) })}
                     >
                       <span className="chats-nome">{nome(ficha)}</span>
+                      {execucao && (
+                        <span className={`chats-status chats-status--${execucao}`}>
+                          <Icon
+                            name={
+                              execucao === "processando"
+                                ? "clock"
+                                : execucao === "concluido"
+                                  ? "check"
+                                  : execucao === "erro"
+                                    ? "warning"
+                                    : "stop"
+                            }
+                          />
+                          {t(`conversas.${execucao}`)}
+                        </span>
+                      )}
                       <span className="chats-meta">
                         <span title={data(ficha.atualizada, idioma)}>
                           {dataCurta(ficha.atualizada, idioma)}

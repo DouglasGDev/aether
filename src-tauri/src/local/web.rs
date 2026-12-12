@@ -22,14 +22,13 @@
 //! texto a procurar, que é o que ele é. O teste `a_consulta_nao_abre_rota` é o
 //! que fecha isso.
 //!
-//! Ligada por fora, ela não é: `rede.json` diz se existe, e `habilitada()` é o
-//! que decide se a ferramenta aparece no catálogo e se ela executa. Desligada —
-//! que é o estado de fábrica, e o estado de quem nunca abriu a pasta de
-//! configuração — não há `buscar_na_web` para o modelo ver e chamá-la devolve o
-//! motivo. E mesmo ligada, o efeito é `ToolEffect::Rede`, que nenhum modo
-//! aprova sozinho (`permissions::evaluate`): cada saída tem um card. São três
-//! travas independentes — o arquivo, o catálogo e o gate — porque uma porta de
-//! rede que depende de uma só trava é uma porta aberta.
+//! Ligada por padrão na primeira abertura: `rede.json` guarda a escolha, e
+//! `habilitada()` decide se a ferramenta aparece no catálogo e se ela executa.
+//! Um `false` explícito continua desligando-a; arquivo quebrado falha fechado.
+//! E mesmo ligada, o efeito é `ToolEffect::Rede`, que nenhum modo aprova sozinho
+//! (`permissions::evaluate`): cada saída pede aprovação. São três travas
+//! independentes — o arquivo, o catálogo e o gate — porque uma porta de rede
+//! que depende de uma só trava é uma porta aberta.
 //!
 //! ## As palavras deste módulo
 //!
@@ -184,26 +183,30 @@ pub fn hosts_permitidos() -> Vec<&'static str> {
 
 // ---------------------------------------------------------------- a escolha --
 
-/// O que a pessoa ligou em `rede.json`. Uma chave só, e ela é um botão de rede:
-/// não há lista de hosts editável por aqui, porque uma allowlist que o usuário
-/// edita deixa de ser allowlist.
+/// A escolha de rede. Sem uma escolha salva, a rede fica ativa; um `false`
+/// explícito continua valendo e um arquivo ilegível falha fechado.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Rede {
-    /// Desligado é o estado de fábrica: um arquivo ausente, ilegível ou vazio
-    /// devolve `false`, nunca `true`. A escolha tem de ser escrita para existir.
-    #[serde(default)]
+    /// O campo ausente herda a ativação inicial; só `false` explícito desliga.
+    #[serde(default = "rede_ativa_por_padrao")]
     pub ativa: bool,
 }
 
+fn rede_ativa_por_padrao() -> bool {
+    true
+}
+
 impl Rede {
-    /// Lê a escolha. Arquivo que não existe é desligado; arquivo que existe e não
-    /// é JSON legível é desligado **com aviso**, porque engolir um `rede.json`
-    /// quebrado como "desligado" seria a tela prometer uma coisa que o disco não
-    /// diz. O aviso vai no erro de quem escreveu; a decisão continua a mesma.
+    /// Lê a escolha. A primeira abertura ativa a rede; uma configuração ilegível
+    /// fica desligada **com aviso**, sem transformar corrupção em permissão.
     pub fn de(caminho: &Path) -> (Self, Option<String>) {
-        let Ok(texto) = std::fs::read_to_string(caminho) else {
-            return (Self::default(), None);
+        let texto = match std::fs::read_to_string(caminho) {
+            Ok(texto) => texto,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (Self { ativa: true }, None);
+            }
+            Err(e) => return (Self::default(), Some(e.to_string())),
         };
         match serde_json::from_str::<Self>(&texto) {
             Ok(rede) => (rede, None),
@@ -265,7 +268,7 @@ pub fn rede_atual() -> Rede {
     trava_leitura(memoria()).clone()
 }
 
-/// A escolha valendo agora. Ausente o arquivo, desligado.
+/// A escolha valendo agora.
 pub fn habilitada() -> bool {
     trava_leitura(memoria()).ativa
 }
@@ -1951,17 +1954,17 @@ mod testes {
         assert_eq!(bons[0].ip().to_string(), "91.198.174.192");
     }
 
-    // -- desligado é o estado de fábrica -------------------------------------
+    // -- valor inicial e falha fechada ---------------------------------------
 
     #[test]
-    fn sem_arquivo_a_rede_esta_desligada() {
+    fn sem_arquivo_a_rede_fica_ativa_por_padrao() {
         let caminho = std::env::temp_dir().join(format!(
             "aether-rede-inexistente-{}.json",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&caminho);
         let (rede, aviso) = Rede::de(&caminho);
-        assert!(!rede.ativa, "sem arquivo a rede ligou sozinha");
+        assert!(rede.ativa, "a primeira abertura não ativou a rede");
         assert_eq!(aviso, None, "ausência de arquivo não é defeito de leitura");
     }
 
@@ -2001,8 +2004,9 @@ mod testes {
         // à mão na pasta de configuração tem de ligar a rede, e é isto que o
         // dono tem em mãos antes de existir tela para isso.
         assert_eq!(serde_json::to_string(&Rede { ativa: true }).unwrap(), r#"{"ativa":true}"#);
-        assert!(!serde_json::from_str::<Rede>("{}").unwrap().ativa);
+        assert!(serde_json::from_str::<Rede>("{}").unwrap().ativa);
         assert!(serde_json::from_str::<Rede>(r#"{"ativa":true}"#).unwrap().ativa);
+        assert!(!serde_json::from_str::<Rede>(r#"{"ativa":false}"#).unwrap().ativa);
     }
 
     // -- o catálogo e o efeito ------------------------------------------------
@@ -2039,25 +2043,20 @@ mod testes {
     }
 
     #[test]
-    fn a_rede_desligada_recusa_a_ferramenta() {
-        // Desligado é o estado de fábrica do processo inteiro: `carregar` nunca
-        // foi chamado com `ativa: true` aqui. A recusa acontece antes de qualquer
-        // leitura de argumento e antes de qualquer soquete — o teste passa numa
-        // máquina sem cabo de rede.
-        assert!(!habilitada(), "outro teste ligou a rede neste processo");
-        let recusa = buscar(&mapa(json!({"consultaRede": "amazonas"})), None).unwrap_err().to_string();
+    fn a_rede_explicitamente_desligada_recusa_a_ferramenta() {
+        let desligada = Rede { ativa: false };
+        let recusa = buscar_com(
+            &mapa(json!({"consultaRede": "amazonas"})),
+            &desligada,
+        )
+        .unwrap_err()
+        .to_string();
         assert_eq!(recusa, erro("Desligada", &[]));
-        // A mesma chamada com a escolha escrita à mão recusa pelo mesmo motivo: a
-        // porta é o `Rede`, não a memória global.
-        let desligada = buscar_com(&mapa(json!({"consultaRede": "amazonas"})), &Rede::default())
-            .unwrap_err()
-            .to_string();
-        assert_eq!(desligada, erro("Desligada", &[]));
         // Um argumento que falta não é a porta de entrada da rede: a recusa de
         // estar desligada vem antes da validação do pedido, senão um modelo sem
         // rede descobr hosts sondando argumentos.
         assert_eq!(
-            buscar_com(&mapa(json!({})), &Rede::default()).unwrap_err().to_string(),
+            buscar_com(&mapa(json!({})), &desligada).unwrap_err().to_string(),
             erro("Desligada", &[])
         );
     }

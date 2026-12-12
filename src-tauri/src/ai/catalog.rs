@@ -28,6 +28,7 @@ pub enum Tier {
 pub enum Genero {
     Conversa,
     Embeddings,
+    Visao,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +50,9 @@ pub struct ModelSpec {
     pub weights_repo: &'static str,
     pub weights_file: &'static str,
     pub weights_bytes: u64,
+    /// Tamanho total dos arquivos de apoio, usado para não iniciar um download
+    /// que não cabe no disco (em especial o projetor multimodal).
+    pub support_bytes: u64,
     pub support_repo: &'static str,
     /// O que o motor exige além dos pesos. Um modelo de conversa precisa do
     /// template e do `generation_config`; um codificador não tem nenhum dos
@@ -105,6 +109,7 @@ macro_rules! granite {
             weights_repo: concat!("ibm-granite/granite-4.2-", $size, "b-GGUF"),
             weights_file: concat!("granite-4.2-", $size, "b-", $quant, ".gguf"),
             weights_bytes: $bytes,
+            support_bytes: 0,
             support_repo: concat!("ibm-granite/granite-4.2-", $size, "b"),
             support_files: &SUPPORT_FILES,
             query_prefix: None,
@@ -136,6 +141,7 @@ macro_rules! ornith {
             weights_repo: "ornith-ai/Ornith-1.5-9B-GGUF",
             weights_file: concat!("Ornith-1.5-9B-", $quant, ".gguf"),
             weights_bytes: $bytes,
+            support_bytes: 0,
             support_repo: "ornith-ai/Ornith-1.5-9B",
             support_files: &SUPPORT_TOKENIZADOR,
             query_prefix: None,
@@ -170,6 +176,7 @@ macro_rules! qwen35 {
             weights_repo: concat!("unsloth/Qwen3.5-", $size, "B-GGUF"),
             weights_file: concat!("Qwen3.5-", $size, "B-", $quant, ".gguf"),
             weights_bytes: $bytes,
+            support_bytes: 0,
             support_repo: concat!("Qwen/Qwen3.5-", $size, "B"),
             support_files: &SUPPORT_TOKENIZADOR,
             query_prefix: None,
@@ -210,6 +217,7 @@ macro_rules! qwen35moe {
             weights_repo: "unsloth/Qwen3.5-35B-A3B-GGUF",
             weights_file: concat!("Qwen3.5-35B-A3B-", $quant, ".gguf"),
             weights_bytes: $bytes,
+            support_bytes: 0,
             support_repo: "Qwen/Qwen3.5-35B-A3B",
             support_files: &SUPPORT_TOKENIZADOR,
             query_prefix: None,
@@ -241,6 +249,7 @@ macro_rules! gemma4 {
             weights_repo: "unsloth/gemma-4-12b-it-GGUF",
             weights_file: concat!("gemma-4-12b-it-", $quant, ".gguf"),
             weights_bytes: $bytes,
+            support_bytes: 0,
             support_repo: "google/gemma-4-12B-it",
             support_files: &SUPPORT_TOKENIZADOR,
             query_prefix: None,
@@ -371,18 +380,19 @@ const SHA256_QWEN_EMBEDS_GGUF: [(&str, &str); 2] = [
 /// de conteúdo até a soma sair do repositório (pendência no doc). O
 /// `tokenizer_config.json` de todos eles está na mesma situação: blob git, sem
 /// sha256 publicado.
-const SHA256_APOIO: [(&str, &[(&str, &str)]); 6] = [
+const SHA256_APOIO: [(&str, &[(&str, &str)]); 7] = [
     ("ornith-ai/Ornith-1.5-9B", &[("tokenizer.json", "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42")]),
     ("Qwen/Qwen3.5-4B", &[("tokenizer.json", "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42")]),
     ("Qwen/Qwen3.5-9B", &[("tokenizer.json", "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42")]),
     ("Qwen/Qwen3.5-35B-A3B", &[("tokenizer.json", "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42")]),
     ("google/gemma-4-12B-it", &[("tokenizer.json", "9788bdb6a021b3170357cd3587b5d622b1177561ad3c5bf43d73728fd71aeacb")]),
     ("Qwen/Qwen3-Embedding-0.6B", &[("tokenizer.json", "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a")]),
+    ("ggml-org/SmolVLM2-2.2B-Instruct-GGUF", &[("mmproj-SmolVLM2-2.2B-Instruct-Q8_0.gguf", "ae07ea1facd07dd3230c4483b63e8cda96c6944ad2481f33d531f79e892dd024")]),
 ];
 
 /// Onde cada tabela de pesos mora, pelo nome do repositório — a mesma chave que
 /// a URL de `resolve/main` usa, então uma linha trocada não confere com nada.
-const SHA256_PESOS: [(&str, &[(&str, &str)]); 8] = [
+const SHA256_PESOS: [(&str, &[(&str, &str)]); 9] = [
     ("ibm-granite/granite-4.2-3b-GGUF", &SHA256_GRANITE_3B_GGUF),
     ("ibm-granite/granite-4.2-8b-GGUF", &SHA256_GRANITE_8B_GGUF),
     ("ornith-ai/Ornith-1.5-9B-GGUF", &SHA256_ORNITH_GGUF),
@@ -391,6 +401,7 @@ const SHA256_PESOS: [(&str, &[(&str, &str)]); 8] = [
     ("unsloth/Qwen3.5-35B-A3B-GGUF", &SHA256_QWEN35_35B_A3B_GGUF),
     ("unsloth/gemma-4-12b-it-GGUF", &SHA256_GEMMA4_12B_GGUF),
     ("Qwen/Qwen3-Embedding-0.6B-GGUF", &SHA256_QWEN_EMBEDS_GGUF),
+    ("ggml-org/SmolVLM2-2.2B-Instruct-GGUF", &[("SmolVLM2-2.2B-Instruct-Q4_K_M.gguf", "0cf76814555b8665149075b74ab6b5c1d428ea1d3d01c1918c12012e8d7c9f58")]),
 ];
 
 /// O sha256 que o HuggingFace publica para `(repositório, arquivo)`. `None` é a
@@ -597,6 +608,7 @@ pub const EMBEDS: [ModelSpec; 2] = [
         weights_repo: "Qwen/Qwen3-Embedding-0.6B-GGUF",
         weights_file: "Qwen3-Embedding-0.6B-Q8_0.gguf",
         weights_bytes: 639_150_592,
+        support_bytes: 0,
         support_repo: "Qwen/Qwen3-Embedding-0.6B",
         support_files: &SUPPORT_EMBEDDINGS,
         query_prefix: Some(
@@ -619,6 +631,7 @@ pub const EMBEDS: [ModelSpec; 2] = [
         weights_repo: "Qwen/Qwen3-Embedding-0.6B-GGUF",
         weights_file: "Qwen3-Embedding-0.6B-f16.gguf",
         weights_bytes: 1_197_629_632,
+        support_bytes: 0,
         support_repo: "Qwen/Qwen3-Embedding-0.6B",
         support_files: &SUPPORT_EMBEDDINGS,
         query_prefix: Some(
@@ -629,10 +642,39 @@ pub const EMBEDS: [ModelSpec; 2] = [
     },
 ];
 
+/// Modelo visual recomendado para interpretação local de imagens. Ele é
+/// separado do modelo de conversa: a saída textual entra no contexto existente.
+pub const VISION: ModelSpec = ModelSpec {
+    id: "smolvlm2-2.2b-q4_k_m",
+    display: "SmolVLM2 2.2B Q4_K_M",
+    series: "Visão local",
+    family: "smolvlm2",
+    tier: Tier::Leve,
+    genero: Genero::Visao,
+    parameters_b: 2.2,
+    license: "Apache-2.0",
+    quant: "Q4_K_M",
+    dir: "smolvlm2-2.2b",
+    weights_repo: "ggml-org/SmolVLM2-2.2B-Instruct-GGUF",
+    weights_file: "SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
+    weights_bytes: 1_112_602_656,
+    support_bytes: 592_523_200,
+    support_repo: "ggml-org/SmolVLM2-2.2B-Instruct-GGUF",
+    support_files: &["mmproj-SmolVLM2-2.2B-Instruct-Q8_0.gguf"],
+    query_prefix: None,
+    context_limit: 8192,
+    routable: false,
+};
+
+pub fn find_visao() -> &'static ModelSpec {
+    &VISION
+}
+
 pub fn find(id: &str) -> Option<&'static ModelSpec> {
     CATALOG
         .iter()
         .chain(EMBEDS.iter())
+        .chain(std::iter::once(&VISION))
         .find(|m| m.id == id)
 }
 
@@ -708,6 +750,7 @@ pub struct ModelStatus {
     pub routable: bool,
     pub context_limit: usize,
     pub weights_bytes: u64,
+    pub total_bytes: u64,
     pub downloaded_bytes: u64,
     /// Bytes de um download interrompido. O `.part` fica em disco para a próxima
     /// tentativa continuar, e a biblioteca precisa mostrá-lo.
@@ -993,6 +1036,7 @@ fn status_com(visor: &mut Visor, root: &Path, spec: &ModelSpec) -> ModelStatus {
         routable: spec.routable,
         context_limit: spec.context_limit,
         weights_bytes: spec.weights_bytes,
+        total_bytes: spec.weights_bytes.saturating_add(spec.support_bytes),
         downloaded_bytes,
         partial_bytes: parcial.bytes(),
         complete: downloaded_bytes == spec.weights_bytes && missing_support.is_empty(),
@@ -1353,7 +1397,11 @@ mod tests {
     /// qualquer download. O formato é o do `lfs.oid`: 64 hex minúsculas.
     #[test]
     fn todo_peso_do_catalogo_tem_sha256_publicado() {
-        for spec in CATALOG.iter().chain(EMBEDS.iter()) {
+        for spec in CATALOG
+            .iter()
+            .chain(EMBEDS.iter())
+            .chain(std::iter::once(&VISION))
+        {
             let soma = pesos_sha256(spec);
             let soma = soma.unwrap_or_else(|| panic!("{}: nenhum sha256 publicado", spec.id));
             assert_eq!(soma.len(), 64, "{}: {soma}", spec.id);
@@ -1375,6 +1423,7 @@ mod tests {
         let declarados: Vec<&str> = CATALOG
             .iter()
             .chain(EMBEDS.iter())
+            .chain(std::iter::once(&VISION))
             .map(|s| s.weights_file)
             .collect();
         for arquivo in &pesos {
@@ -1392,6 +1441,7 @@ mod tests {
                 let pedido = CATALOG
                     .iter()
                     .chain(EMBEDS.iter())
+                    .chain(std::iter::once(&VISION))
                     .any(|s| s.support_repo == *repo && s.support_files.contains(arquivo));
                 assert!(pedido, "{repo}/{arquivo} não é pedido por nenhum modelo");
             }
@@ -1430,6 +1480,27 @@ mod tests {
         assert_eq!(st.downloaded_bytes, 0);
         assert!(!st.complete);
         assert_eq!(st.missing_support.len(), SUPPORT_FILES.len());
+    }
+
+    #[test]
+    fn vision_model_requires_its_projector_before_it_is_complete() {
+        let dir = std::env::temp_dir().join(format!("aether-catalog-vision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model_dir = model_dir(&dir, &VISION);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        assert_eq!(
+            status(&dir, &VISION).missing_support,
+            vec![VISION.support_files[0].to_string()]
+        );
+        std::fs::write(
+            model_dir.join(VISION.support_files[0]),
+            b"not-a-git-lfs-pointer",
+        )
+        .unwrap();
+        let status = status(&dir, &VISION);
+        assert!(status.missing_support.is_empty());
+        assert!(!status.complete);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

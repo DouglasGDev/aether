@@ -81,6 +81,7 @@ export function RedeDialog({ onClose, onChange }: Props) {
           </button>
         </header>
 
+        <p className="vision-aviso">{t("rede.descricao")}</p>
         {!lido && erro === null && <Esqueleto linhas={2} />}
 
         {estado !== null && (

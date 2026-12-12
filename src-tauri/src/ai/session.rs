@@ -55,6 +55,9 @@ const THINK_CLOSE: &str = concat!("</", "think>");
 /// que sobra na janela, medido rodada a rodada, não este número: ele só impede
 /// que um modelo faça o laço girar sem fim.
 const CONTINUACOES_MAX: usize = 16;
+/// Uma resposta em prosa também pode bater no teto de geração. Retoma em
+/// blocos limitados, para uma resposta útil não parecer concluída no meio.
+const CONTINUACOES_RESPOSTA_MAX: usize = 3;
 /// Tokens que a última geração de um turno precisa ter para valer a pena. Sem
 /// esta reserva, a retoma seguinte poderia entrar na janela e ser cortada em
 /// zero tokens: o corpo não avançaria e o turno giraria até o teto de rodadas.
@@ -407,26 +410,35 @@ impl Repeticoes {
 /// "pediu ferramentas 5 vezes sem concluir; parei para não entrar em laço". Não
 /// havia laço nenhum ali, havia um teto de custo baixo demais para o trabalho que
 /// a própria máquina já tinha feito, e uma frase que acusava o modelo dele.
+#[derive(Debug, PartialEq, Eq)]
+enum VereditoRodada {
+    Repeticao(String),
+    Teto(String),
+}
+
 fn veredito_da_rodada(
     repeticoes: &mut Repeticoes,
     calls: &[ToolCall],
     somente_leitura: &HashSet<String>,
     rounds: usize,
     max_rounds: usize,
-) -> Option<String> {
+) -> Option<VereditoRodada> {
     // A repetição é conferida primeiro, e antes de qualquer linha entrar no
     // histórico: um pedido empurrado sem resposta deixaria a conversa torta.
     if let Some((nome, vezes)) = repeticoes.marcar(calls, somente_leitura) {
-        return Some(tr(
+        return Some(VereditoRodada::Repeticao(tr(
             "erros.lacoRepetido",
             &[("nome", &nome), ("n", &vezes.to_string())],
-        ));
+        )));
     }
     if rounds >= max_rounds {
-        return Some(tr(
+        return Some(VereditoRodada::Teto(tr(
             "erros.tetoDeRodadas",
-            &[("n", &(rounds + 1).to_string()), ("maximo", &max_rounds.to_string())],
-        ));
+            &[
+                ("n", &(rounds + 1).to_string()),
+                ("maximo", &max_rounds.to_string()),
+            ],
+        )));
     }
     None
 }
@@ -1046,17 +1058,60 @@ pub fn run_turn(
     // ele. É aqui dentro e não no `config` porque um turno com ferramentas pode
     // dobrar mais de uma vez antes de responder.
     let mut resumo = config.resumo.clone();
+    let mut sintese_sem_ferramentas = false;
+    let mut resposta_parcial = String::new();
+    let mut continuacoes_resposta = 0usize;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
             bail!(tr("erros.pedidoCancelado", &[]));
         }
+        let mut objetivo = if sintese_sem_ferramentas {
+            let instrucao = tr("conversa.finalizacaoSemFerramentas", &[]);
+            Some(match config.objetivo.as_deref() {
+                Some(objetivo) => format!("{objetivo}\n\n{instrucao}"),
+                None => instrucao,
+            })
+        } else {
+            config.objetivo.clone()
+        };
+        if !resposta_parcial.is_empty() {
+            let instrucao = tr(
+                "conversa.continuarResposta",
+                &[("texto", resposta_parcial.as_str())],
+            );
+            objetivo = Some(match objetivo {
+                Some(objetivo) => format!("{objetivo}\n\n{instrucao}"),
+                None => instrucao,
+            });
+        }
+        let config_rodada = TurnConfig {
+            tools: if sintese_sem_ferramentas {
+                &[]
+            } else {
+                config.tools
+            },
+            params: config.params,
+            enable_thinking: config.enable_thinking,
+            max_rounds: config.max_rounds,
+            resumo: resumo.clone(),
+            memoria: config.memoria.clone(),
+            objetivo,
+            pastas: config.pastas.clone(),
+            derrame: config.derrame.clone(),
+        };
         // A conversa viva, fora do lock: dobrar é um turno de geração, e segurar
         // o histórico enquanto o modelo escreve é prender a tela que o lê.
         let conversa = trava_historico(history).to_vec();
         let (prompt, dobradas) = loop {
-            let decidido =
-                encaixe(gerador, template, &conversa, config, cabecilha.as_deref(), resumo.as_ref())?;
+            let decidido = encaixe(
+                gerador,
+                template,
+                &conversa,
+                &config_rodada,
+                cabecilha.as_deref(),
+                resumo.as_ref(),
+            )?;
             match decidido {
                 Encaixe::Cabe { prompt, dobradas } => break (prompt, dobradas),
                 Encaixe::Dobre { desde, ate } => {
@@ -1194,7 +1249,8 @@ pub fn run_turn(
         // sobra na janela — cada retoma prefila o prompt com o corpo já escrito.
         // Cabe, continua; não cabe, roda com o que tem e a ferramenta diz o que
         // faltou, em vez de calar.
-        if generation.stop == StopReason::MaxTokens
+        if !sintese_sem_ferramentas
+            && generation.stop == StopReason::MaxTokens
             && retomada_cabe(
                 generation.prompt_tokens,
                 generation.generated_tokens,
@@ -1232,7 +1288,11 @@ pub fn run_turn(
             bail!(tr("erros.pensamentoTruncado", &[]));
         }
 
-        let calls = chamadas_unicas(parse_tool_calls(&answer, &nomes));
+        let chamadas_detectadas = chamadas_unicas(parse_tool_calls(&answer, &nomes));
+        if sintese_sem_ferramentas && !chamadas_detectadas.is_empty() {
+            bail!(tr("erros.respostaFinalVazia", &[]));
+        }
+        let calls = if sintese_sem_ferramentas { Vec::new() } else { chamadas_detectadas };
         if calls.is_empty() {
             // O modelo pôs o arquivo na tela e disse que criou. Enquanto a
             // resposta for prosa, nada aconteceu: quem lê vê "criei" e o disco
@@ -1247,8 +1307,33 @@ pub fn run_turn(
                     continue;
                 }
             }
-            let text = strip_tool_calls(&answer, &nomes).trim().to_string();
-            push(history, ChatMessage::new("assistant", raw.clone()));
+            let trecho = strip_tool_calls(&answer, &nomes);
+            if generation.stop == StopReason::MaxTokens
+                && continuacoes_resposta < CONTINUACOES_RESPOSTA_MAX
+                && retomada_cabe(
+                    generation.prompt_tokens,
+                    generation.generated_tokens,
+                    gerador.janela(),
+                    config.params.max_tokens,
+                    continuacoes_resposta,
+                )
+                && chamada_pendente(&raw, &nomes).is_none()
+                && !trecho.trim().is_empty()
+            {
+                resposta_parcial.push_str(&trecho);
+                continuacoes_resposta += 1;
+                continue;
+            }
+            let text = format!("{resposta_parcial}{trecho}").trim().to_string();
+            if text.is_empty() {
+                bail!(tr("erros.respostaFinalVazia", &[]));
+            }
+            let texto_historico = if sintese_sem_ferramentas || !resposta_parcial.is_empty() {
+                text.clone()
+            } else {
+                raw.clone()
+            };
+            push(history, ChatMessage::new("assistant", texto_historico));
             let medicao = Medicao::novo(
                 prompt_tokens,
                 reused_tokens,
@@ -1259,17 +1344,42 @@ pub fn run_turn(
                 dobradas,
                 gerador.conta_estimada(),
             );
-            emit(SessionEventKind::Done { text: text.clone(), rounds, medicao });
-            return Ok(TurnOutcome { turn_id, text, thinking, rounds, medicao, resumo });
+            emit(SessionEventKind::Done {
+                text: text.clone(),
+                rounds,
+                medicao,
+            });
+            return Ok(TurnOutcome {
+                turn_id,
+                text,
+                thinking,
+                rounds,
+                medicao,
+                resumo,
+            });
         }
 
         // O teto é custo, não diagnóstico. Cair aqui não quer dizer que o modelo
         // se repetiu — quer dizer que ele emendou voltas demais para o limite
         // ajustado, e a frase tem de dizer isso em vez de acusá-lo de laço.
-        if let Some(motivo) =
-            veredito_da_rodada(&mut repeticoes, &calls, somente_leitura, rounds, config.max_rounds)
-        {
-            bail!("{motivo}");
+        if let Some(veredito) = veredito_da_rodada(
+            &mut repeticoes,
+            &calls,
+            somente_leitura,
+            rounds,
+            config.max_rounds,
+        ) {
+            match veredito {
+                VereditoRodada::Repeticao(motivo) => bail!("{motivo}"),
+                VereditoRodada::Teto(_) if !sintese_sem_ferramentas => {
+                    sintese_sem_ferramentas = true;
+                    emit(SessionEventKind::Replace {
+                        text: String::new(),
+                    });
+                    continue;
+                }
+                VereditoRodada::Teto(motivo) => bail!("{motivo}"),
+            }
         }
         rounds += 1;
 
@@ -1354,6 +1464,7 @@ pub fn run_turn(
 
 #[cfg(test)]
 mod tests {
+    use super::super::engine::Generation;
     use super::*;
 
     #[test]
@@ -2410,10 +2521,24 @@ mod tests {
             )]
         };
         let mut guard = Repeticoes::default();
-        assert_eq!(veredito_da_rodada(&mut guard, &rodada(), &leituras, 0, 12), None);
-        assert_eq!(veredito_da_rodada(&mut guard, &rodada(), &leituras, 1, 12), None);
-        let frase = veredito_da_rodada(&mut guard, &rodada(), &leituras, 2, 12).expect("a terceira é laço");
-        assert!(frase.contains("computador__ler_arquivo"), "sem o nome: {frase}");
+        assert_eq!(
+            veredito_da_rodada(&mut guard, &rodada(), &leituras, 0, 12),
+            None
+        );
+        assert_eq!(
+            veredito_da_rodada(&mut guard, &rodada(), &leituras, 1, 12),
+            None
+        );
+        let frase = match veredito_da_rodada(&mut guard, &rodada(), &leituras, 2, 12)
+            .expect("a terceira é laço")
+        {
+            VereditoRodada::Repeticao(frase) => frase,
+            VereditoRodada::Teto(_) => panic!("a repetição foi confundida com o teto"),
+        };
+        assert!(
+            frase.contains("computador__ler_arquivo"),
+            "sem o nome: {frase}"
+        );
         assert!(frase.contains("mesmos argumentos"), "sem o motivo: {frase}");
     }
 
@@ -2435,18 +2560,218 @@ mod tests {
                 "computador__executar_comando",
                 serde_json::json!({ "comando": format!("pnpm build --pass {volta}") }),
             );
-            assert_eq!(veredito_da_rodada(&mut guard, &[chamada], &leituras, volta, 12), None);
+            assert_eq!(
+                veredito_da_rodada(&mut guard, &[chamada], &leituras, volta, 12),
+                None
+            );
         }
-        let frase = veredito_da_rodada(
-            &mut guard,
-            &[rodada()[0].clone()],
-            &leituras,
-            12,
-            12,
-        )
-        .expect("o teto tinha de cortar a décima terceira volta");
+        let frase = match veredito_da_rodada(&mut guard, &[rodada()[0].clone()], &leituras, 12, 12)
+            .expect("o teto tinha de cortar a décima terceira volta")
+        {
+            VereditoRodada::Teto(frase) => frase,
+            VereditoRodada::Repeticao(_) => panic!("o teto foi confundido com repetição"),
+        };
         assert!(frase.contains("12"), "sem o teto na frase: {frase}");
         assert!(frase.contains("13"), "sem a volta pedida na frase: {frase}");
-        assert!(!frase.to_lowercase().contains("laço"), "o custo chamou de laço: {frase}");
+        assert!(
+            !frase.to_lowercase().contains("laço"),
+            "o custo chamou de laço: {frase}"
+        );
+    }
+
+    struct GeradorDeTeste {
+        saidas: std::collections::VecDeque<String>,
+        paradas: std::collections::VecDeque<StopReason>,
+        prompts: Vec<String>,
+    }
+
+    impl Gerador for GeradorDeTeste {
+        fn janela(&self) -> usize {
+            32_768
+        }
+
+        fn paradas(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn codificar(&self, texto: &str) -> Result<Vec<u32>> {
+            Ok(texto.bytes().map(u32::from).collect())
+        }
+
+        fn conta_estimada(&self) -> bool {
+            true
+        }
+
+        fn gerar(
+            &mut self,
+            prompt: &Prompt,
+            _params: &SamplingParams,
+            _stop_sequences: &[String],
+            _cancel: &AtomicBool,
+            emit: &mut dyn FnMut(Emission),
+        ) -> Result<Generation> {
+            self.prompts.push(prompt.texto.clone());
+            let text = self
+                .saidas
+                .pop_front()
+                .expect("o teste ficou sem saída programada");
+            let stop = self.paradas.pop_front().unwrap_or(StopReason::Eos);
+            emit(Emission::Delta(text.clone()));
+            Ok(Generation {
+                text,
+                prompt_tokens: prompt.ids.len(),
+                reused_tokens: 0,
+                recorte_recusado: false,
+                generated_tokens: 1,
+                prompt_ms: 0,
+                decode_ms: 0,
+                stop,
+            })
+        }
+    }
+
+    #[test]
+    fn resposta_cortada_por_tokens_continua_no_mesmo_turno() {
+        let mut gerador = GeradorDeTeste {
+            saidas: ["O resultado é", " 42."]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            paradas: [StopReason::MaxTokens, StopReason::Eos].into_iter().collect(),
+            prompts: Vec::new(),
+        };
+        let template = ChatTemplate::from_string(
+            "{{ messages | tojson }}\nTOOLS={{ tools | tojson }}{% if add_generation_prompt %}assistant{% endif %}",
+            "teste",
+        )
+        .unwrap();
+        let history = Mutex::new(vec![ChatMessage::new("user", "Qual é a resposta?")]);
+        let params = SamplingParams::default();
+        let config = TurnConfig {
+            tools: &[],
+            params: &params,
+            enable_thinking: false,
+            max_rounds: 12,
+            resumo: None,
+            memoria: None,
+            objetivo: None,
+            pastas: None,
+            derrame: None,
+        };
+
+        let outcome = run_turn(
+            &mut gerador,
+            &template,
+            &history,
+            &config,
+            1,
+            &AtomicBool::new(false),
+            &HashSet::new(),
+            |_| {},
+            |_| unreachable!("não havia ferramentas"),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.text, "O resultado é 42.");
+        assert_eq!(gerador.prompts.len(), 2);
+        assert!(gerador.prompts[1].contains("O resultado é"));
+        assert!(gerador.prompts[1].contains(&tr(
+            "conversa.continuarResposta",
+            &[("texto", "O resultado é")],
+        )));
+        assert_eq!(history.lock().unwrap().last().unwrap().content, outcome.text);
+    }
+
+    fn chamada_de_teste(valor: usize) -> String {
+        format!(
+            "{CALL_OPEN}\n<function=test__echo>\n<parameter=message>\nvalor {valor}\n</parameter>\n</function>\n</tool_call>"
+        )
+    }
+
+    #[test]
+    fn teto_gera_sintese_sem_executar_a_chamada_recusada() {
+        let mut saidas: std::collections::VecDeque<String> =
+            (0..13).map(chamada_de_teste).collect();
+        saidas.push_back("Concluí as etapas realizadas; falta a última verificação.".into());
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let template = ChatTemplate::from_string(
+            "{{ messages | tojson }}\nTOOLS={{ tools | tojson }}{% if add_generation_prompt %}assistant{% endif %}",
+            "teste",
+        )
+        .unwrap();
+        let history = Mutex::new(vec![ChatMessage::new("user", "Faça o trabalho.")]);
+        let eventos = Mutex::new(Vec::new());
+        let params = SamplingParams::default();
+        let tools = vec![ToolSpec {
+            name: "test__echo".into(),
+            description: "eco".into(),
+            parameters: serde_json::json!({ "type": "object" }),
+            alvo: super::super::chat::Alvo::default(),
+        }];
+        let config = TurnConfig {
+            tools: &tools,
+            params: &params,
+            enable_thinking: false,
+            max_rounds: 12,
+            resumo: None,
+            memoria: None,
+            objetivo: None,
+            pastas: None,
+            derrame: None,
+        };
+        let executadas = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = run_turn(
+            &mut gerador,
+            &template,
+            &history,
+            &config,
+            1,
+            &AtomicBool::new(false),
+            &HashSet::new(),
+            |evento| eventos.lock().unwrap().push(evento),
+            |_| {
+                executadas.fetch_add(1, Ordering::Relaxed);
+                Ok(ToolOutcome {
+                    text: "resultado concluído".into(),
+                    vista: None,
+                })
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.rounds, 12);
+        assert_eq!(
+            outcome.text,
+            "Concluí as etapas realizadas; falta a última verificação."
+        );
+        assert_eq!(executadas.load(Ordering::Relaxed), 12);
+        assert_eq!(gerador.prompts.len(), 14);
+        assert!(
+            eventos
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|evento| matches!(evento, SessionEventKind::Replace { text } if text.is_empty())),
+            "a prosa antes da chamada recusada não foi removida da tela"
+        );
+        let prompt_final = gerador.prompts.last().unwrap();
+        assert!(
+            prompt_final.contains("TOOLS=[]"),
+            "as ferramentas ainda estavam disponíveis"
+        );
+        assert!(
+            prompt_final.contains(&tr("conversa.finalizacaoSemFerramentas", &[])),
+            "faltou a instrução de síntese sem ferramentas"
+        );
+        assert!(gerador.saidas.is_empty());
+        let historia = history.lock().unwrap();
+        assert_eq!(historia.last().unwrap().content, outcome.text);
+        assert!(!historia.last().unwrap().content.contains(CALL_OPEN));
     }
 }

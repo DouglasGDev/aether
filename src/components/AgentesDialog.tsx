@@ -12,16 +12,22 @@ interface Props {
   onAbrirConversa: (id: string) => void;
 }
 
-/// O chip que cada estado merece: o que anda acende, o que parou por fora avisa,
-/// o que espera na fila continua neutro — o ponto não é opinião, é o registro.
+/// O chip que cada estado merece: o que anda acende, o que foi interrompido avisa,
+/// e a fila ou pausa continua neutra.
 function classeDaFicha(estado: AgenteCartao["estado"]): string {
   if (estado === "concluido" || estado === "correndo") return "server-chip ok";
-  if (estado === "erro" || estado === "parado") return "server-chip aviso";
+  if (
+    estado === "erro" ||
+    estado === "parado" ||
+    estado === "interrompido"
+  ) {
+    return "server-chip aviso";
+  }
   return "server-chip";
 }
 
-/// O bando de fundo como o núcleo o tem. Não há lista própria aqui: `parar` e
-/// `remover` devolvem o painel que o registro acabou de escrever, e um evento do
+/// O bando de fundo como o núcleo o tem. Não há lista própria aqui: as ações
+/// devolvem o painel que o registro acabou de escrever, e um evento do
 /// bando relê tudo — uma segunda cópia na tela mostraria um agente que já saiu.
 export function AgentesDialog({ onClose, onAbrirConversa }: Props) {
   useFecharComEscape(onClose);
@@ -53,8 +59,15 @@ export function AgentesDialog({ onClose, onAbrirConversa }: Props) {
   /// lista mudou de estado; a conversa em si se relê pela faixa do app.
   useEffect(() => {
     let viva = true;
-    const cancelamento = onAgenteEvent(() => {
-      if (viva) void refresh();
+    const cancelamento = onAgenteEvent((evento) => {
+      if (!viva) return;
+      if (evento.type === "falhaPersistencia") {
+        void refresh().finally(() => {
+          if (viva) setErro(evento.erro);
+        });
+      } else {
+        void refresh();
+      }
     });
     return () => {
       viva = false;
@@ -62,13 +75,17 @@ export function AgentesDialog({ onClose, onAbrirConversa }: Props) {
     };
   }, [refresh]);
 
-  async function agir(id: string, comando: "parar" | "remover") {
+  async function agir(
+    id: string,
+    comando: "parar" | "pausar" | "retomar" | "remover",
+  ) {
     setOcupada(true);
     setErro(null);
     try {
-      setPainel(
-        comando === "parar" ? await api.agenteParar(id) : await api.agenteRemover(id),
-      );
+      if (comando === "parar") setPainel(await api.agenteParar(id));
+      else if (comando === "pausar") setPainel(await api.agentePausar(id));
+      else if (comando === "retomar") setPainel(await api.agenteRetomar(id));
+      else setPainel(await api.agenteRemover(id));
     } catch (cause) {
       setErro(message(cause));
     } finally {
@@ -148,6 +165,31 @@ export function AgentesDialog({ onClose, onAbrirConversa }: Props) {
                         {t("agentes.abrirConversa")}
                       </button>
                       {(item.estado === "fila" || item.estado === "correndo") && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => void agir(item.id, "pausar")}
+                          disabled={ocupada}
+                        >
+                          {t("agentes.pausar")}
+                        </button>
+                      )}
+                      {(item.estado === "pausado" ||
+                        item.estado === "interrompido") && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => void agir(item.id, "retomar")}
+                          disabled={ocupada}
+                        >
+                          <Icon name="play" />
+                          {t("agentes.retomar")}
+                        </button>
+                      )}
+                      {(item.estado === "fila" ||
+                        item.estado === "correndo" ||
+                        item.estado === "pausado" ||
+                        item.estado === "interrompido") && (
                         <button
                           type="button"
                           className="ghost small"

@@ -130,6 +130,59 @@ pub fn capturar(args: &Map<String, Value>, parada: Option<Parada>) -> Result<Sai
     Ok(saida(&captura))
 }
 
+/// Decodifica PNG e lê texto do anexo com o OCR local, sem capturar a tela.
+pub fn ler_imagem_png(imagem: &str) -> Result<String> {
+    use base64::Engine as _;
+    use std::io::Cursor;
+
+    const MAX_PNG_BYTES: usize = 20 * 1024 * 1024;
+    const MAX_PIXELS: usize = 2048 * 2048;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(imagem)
+        .map_err(|_| anyhow::anyhow!(tr("erros.visaoImagemInvalida", &[])))?;
+    if bytes.is_empty() || bytes.len() > MAX_PNG_BYTES {
+        bail!("{}", tr("erros.visaoImagemTamanho", &[]));
+    }
+
+    let mut decodificador = png::Decoder::new(Cursor::new(bytes));
+    decodificador.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    decodificador.set_limits(png::Limits { bytes: 32 * 1024 * 1024 });
+    let mut leitor = decodificador
+        .read_info()
+        .map_err(|_| anyhow::anyhow!(tr("erros.visaoImagemInvalida", &[])))?;
+    let largura = leitor.info().width;
+    let altura = leitor.info().height;
+    let pixels = (largura as usize).checked_mul(altura as usize);
+    if largura == 0 || altura == 0 || pixels.map_or(true, |n| n > MAX_PIXELS) {
+        bail!("{}", tr("erros.visaoImagemTamanho", &[]));
+    }
+
+    let mut quadro = vec![0; leitor.output_buffer_size()];
+    let info = leitor
+        .next_frame(&mut quadro)
+        .map_err(|_| anyhow::anyhow!(tr("erros.visaoImagemInvalida", &[])))?;
+    let canais = match info.color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Indexed => bail!("{}", tr("erros.visaoImagemInvalida", &[])),
+    };
+    let rgba = &quadro[..info.buffer_size()];
+    let mut bgra = Vec::with_capacity(pixels.unwrap() * 4);
+    for pixel in rgba.chunks_exact(canais) {
+        let (r, g, b, a) = match canais {
+            1 => (pixel[0], pixel[0], pixel[0], 255),
+            2 => (pixel[0], pixel[0], pixel[0], pixel[1]),
+            3 => (pixel[0], pixel[1], pixel[2], 255),
+            _ => (pixel[0], pixel[1], pixel[2], pixel[3]),
+        };
+        bgra.extend_from_slice(&[b, g, r, a]);
+    }
+    let texto = plataforma::ler_imagem(&bgra, largura, altura)?;
+    Ok(texto.chars().take(100_000).collect())
+}
+
 /// O cartão e o texto do modelo. O texto do modelo abre com o aviso de que o
 /// que ele lê é o que o reconhecedor óptico encontrou na tela — um texto que
 /// o modelo cite como se tivesse visto a imagem seria uma mentira sobre a
@@ -234,6 +287,10 @@ mod plataforma {
             imagem,
             duracao_ms: 0,
         })
+    }
+
+    pub fn ler_imagem(pixels: &[u8], largura: u32, altura: u32) -> Result<String> {
+        ler_ocr(pixels, largura, altura).map(|(texto, _)| texto)
     }
 
     /// Os pixels da região, em BGRA de cima para baixo.
@@ -418,6 +475,10 @@ mod plataforma {
     pub fn capturar(_regiao: Regiao, _parada: Option<Parada>) -> Result<Captura> {
         bail!("{}", tr("erros.telaSemPlataforma", &[]))
     }
+
+    pub fn ler_imagem(_pixels: &[u8], _largura: u32, _altura: u32) -> Result<String> {
+        bail!("{}", tr("erros.telaSemPlataforma", &[]))
+    }
 }
 
 #[cfg(test)]
@@ -456,6 +517,11 @@ mod testes {
     fn uma_regiao_com_numero_errado_e_recusada() {
         assert!(Regiao::do_texto("10,20,640").is_err());
         assert!(Regiao::do_texto("a,b,c,d").is_err());
+    }
+
+    #[test]
+    fn um_anexo_que_nao_e_png_e_recusado() {
+        assert!(ler_imagem_png("nao-e-png").is_err());
     }
 
     // -- a ferramenta no catálogo -------------------------------------------

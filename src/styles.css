@@ -629,6 +629,7 @@ textarea {
 .intent {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 8px 8px 8px 18px;
@@ -638,6 +639,77 @@ textarea {
   backdrop-filter: blur(16px);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
   transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.intent-attachments {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 6px 6px 28px;
+}
+
+.intent-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(100%, 360px);
+  padding: 4px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.intent-attachment > .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.intent-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.intent-attachment-action,
+.intent-attach {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.intent-attachment-action:hover,
+.intent-attach:hover {
+  color: var(--accent);
+}
+
+.intent-attachment-action .icon,
+.intent-attach .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.intent-attach input {
+  display: none;
+}
+
+.vision-aviso {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.vision-aviso + .sheet-fields {
+  margin-top: 12px;
 }
 
 .intent:focus-within {
@@ -2549,6 +2621,59 @@ details[open] > .talk-tool-head .talk-tool-seta {
   color: var(--accent);
 }
 
+.model-library {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(20, 27, 40, 0.62);
+}
+
+.model-library-paths {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.model-library-paths code {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-library-paths p {
+  margin: 3px 0 0;
+}
+
+.model-library-restart {
+  color: var(--accent);
+}
+
+.model-library > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  background: rgba(10, 15, 24, 0.6);
+  font-size: 12px;
+}
+
+.model-library > button .icon {
+  width: 14px;
+  height: 14px;
+}
+
 .model-count {
   min-width: 19px;
   padding: 1px 6px;
@@ -2632,6 +2757,13 @@ details[open] > .talk-tool-head .talk-tool-seta {
   font-size: 11.5px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.model-vision-note {
+  margin: -2px 0 11px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .model-variants {
@@ -5094,6 +5226,37 @@ button.icon-only.falta {
 
 .chats-item.ativa .chats-nome {
   color: var(--accent);
+}
+
+.chats-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.chats-status .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.chats-status--processando {
+  color: var(--accent);
+}
+
+.chats-status--processando .icon {
+  animation: talk-pulse 1.6s ease-in-out infinite;
+}
+
+.chats-status--concluido {
+  color: var(--read);
+}
+
+.chats-status--erro,
+.chats-status--interrompido {
+  color: var(--danger);
 }
 
 .chats-meta {

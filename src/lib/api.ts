@@ -25,6 +25,7 @@ import type {
   EstadoMemoria,
   EstadoRede,
   EstadoVoz,
+  VisionSettings,
   FichaConversa,
   GrantedFolder,
   InfoRede,
@@ -34,6 +35,8 @@ import type {
   MemoriaEvento,
   MedidorVoz,
   ModelEvent,
+  ModelLibrarySettings,
+  ModelStatus,
   NotaRemovida,
   PendingApproval,
   ProcessoInfo,
@@ -90,9 +93,22 @@ export const api = {
   modelDelete: (id: string) => invoke<void>("model_delete", { id }),
   modelLoad: (id: string) => invoke<string>("model_load", { id }),
   modelSolto: () => invoke<AjustesGeracao>("model_solto"),
+  modelLibrarySettings: () =>
+    invoke<ModelLibrarySettings>("model_library_settings"),
+  modelLibrarySet: (path: string) =>
+    invoke<ModelLibrarySettings>("model_library_set", { path }),
+  visionModelStatus: () => invoke<ModelStatus>("vision_model_status"),
+  visionLocalDescrever: (imagens: string[], pergunta: string) =>
+    invoke<string>("vision_local_descrever", { imagens, pergunta }),
   chatReset: () => invoke<void>("chat_reset"),
   chatCancel: () => invoke<void>("chat_cancel"),
   chatSend: (text: string) => invoke<TurnOutcome>("chat_send", { text }),
+  imagemOcr: (imagem: string) => invoke<string>("imagem_ocr", { imagem }),
+  visaoEstado: () => invoke<VisionSettings>("visao_estado"),
+  visaoSalvar: (base: string, modelo: string, chave?: string) =>
+    invoke<void>("visao_salvar", { base, modelo, chave }),
+  visaoDescrever: (imagem: string, mime: string, pergunta: string) =>
+    invoke<string>("visao_descrever", { imagem, mime, pergunta }),
   /// A fila de tarefas: enfileira e volta na hora — a resposta vem pelo
   /// `tarefa-evento`, com o par gravado na conversa pelo mesmo turno do chat.
   chatTarefa: (text: string) => invoke<TarefaFila>("chat_tarefa", { text }),
@@ -101,7 +117,9 @@ export const api = {
   chatCompactar: () => invoke<Compactacao>("chat_compactar"),
   conversasListar: () => invoke<EstadoConversas>("conversas_listar"),
   conversaNova: () => invoke<EstadoConversas>("conversa_nova"),
+  conversaCriarEmFundo: () => invoke<FichaConversa>("conversa_criar_em_fundo"),
   conversaAbrir: (id: string) => invoke<ChatMessage[]>("conversa_abrir", { id }),
+  conversaLer: (id: string) => invoke<ChatMessage[]>("conversa_ler", { id }),
   conversaRenomear: (id: string, titulo: string) =>
     invoke<FichaConversa>("conversa_renomear", { id, titulo }),
   conversaApagar: (id: string) => invoke<EstadoConversas>("conversa_apagar", { id }),
@@ -202,10 +220,12 @@ export const api = {
       texto,
     }),
   agendaCancelar: (id: string) => invoke<PainelAgenda>("agenda_cancelar", { id }),
-  /// Os agentes de fundo que o bando do aplicativo tem. Criar é decisão do
-  /// modelo — a tela gerencia o que já nasceu: para e tira da lista.
+  /// Agentes de fundo do registro persistente. A tela lista, pausa, retoma,
+  /// para e remove; a criação continua sendo decisão do modelo.
   agentesListar: () => invoke<PainelAgentes>("agentes_listar"),
   agenteParar: (id: string) => invoke<PainelAgentes>("agente_parar", { id }),
+  agentePausar: (id: string) => invoke<PainelAgentes>("agente_pausar", { id }),
+  agenteRetomar: (id: string) => invoke<PainelAgentes>("agente_retomar", { id }),
   agenteRemover: (id: string) => invoke<PainelAgentes>("agente_remover", { id }),
 
   // Clipboard

@@ -201,25 +201,38 @@ export const Conversation = memo(function Conversation({
   const end = useRef<HTMLDivElement>(null);
   const t = useT();
   const { id: idioma } = useIdioma();
+  const seguirFim = useRef(true);
   /// `null` é a montagem: uma conversa aberta cai no fim sem passar pela régua,
   /// porque ali ainda não existe leitura em curso para respeitar.
   const quantidade = useRef<number | null>(null);
 
-  /// O turno novo chega em rajada de token, e o efeito abaixo rodava uma vez por
-  /// delta: cada um forçava layout e arrancava de volta ao fim quem tinha subido
-  /// para reler. A régua é a posição do rodapé — perto dele se persegue, longe
-  /// não; e uma virada de turno é perseguida sozinha, porque a mensagem recém-
-  /// escrita deve ir para a frente dos olhos mesmo com a tela rolada para cima.
-  /// O `requestAnimationFrame` junta os deltas que caem no mesmo quadro.
   useEffect(() => {
-    const alvo = end.current;
-    if (alvo === null) return;
-    const novaRajada = quantidade.current === null || turns.length !== quantidade.current;
+    const quadro = end.current?.closest<HTMLElement>(".stage-sheet");
+    if (quadro === undefined || quadro === null) return;
+    const medir = () => {
+      seguirFim.current =
+        quadro.scrollHeight - quadro.scrollTop - quadro.clientHeight <= 96;
+    };
+    quadro.addEventListener("scroll", medir, { passive: true });
+    medir();
+    return () => quadro.removeEventListener("scroll", medir);
+  }, []);
+
+  /// A folha da conversa, não a janela inteira, é a área que rola. Seguir o
+  /// `window.innerHeight` fazia a régua mentir quando a folha ocupava só parte da
+  /// janela e `scrollIntoView` podia deslocar outro contêiner. Um turno novo vai
+  /// ao fim; durante a resposta, só seguimos se a pessoa já estava perto dele.
+  useEffect(() => {
+    const quadro = end.current?.closest<HTMLElement>(".stage-sheet");
+    if (quadro === undefined || quadro === null) return;
+    const novoTurno = quantidade.current === null || turns.length !== quantidade.current;
     quantidade.current = turns.length;
-    const abaixo = alvo.getBoundingClientRect().bottom - window.innerHeight;
-    if (!novaRajada && abaixo > 160) return;
-    const quadro = requestAnimationFrame(() => alvo.scrollIntoView({ block: "end" }));
-    return () => cancelAnimationFrame(quadro);
+    if (!novoTurno && !seguirFim.current) return;
+    const quadroId = requestAnimationFrame(() => {
+      quadro.scrollTop = quadro.scrollHeight;
+      seguirFim.current = true;
+    });
+    return () => cancelAnimationFrame(quadroId);
   }, [turns]);
 
   return (

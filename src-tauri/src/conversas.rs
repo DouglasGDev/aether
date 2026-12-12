@@ -641,6 +641,17 @@ mod testes {
         let _ = std::fs::remove_dir_all(&conversas.raiz);
     }
 
+    #[test]
+    fn ler_conversa_nao_troca_a_ativa() {
+        let conversas = temporaria("ler-sem-ativar");
+        let ativa = conversas.criar().unwrap();
+        let outra = conversas.criar_sem_ativar().unwrap();
+
+        assert!(conversas.ler(&outra.id).unwrap().mensagens.is_empty());
+        assert_eq!(conversas.estado().ativa.as_deref(), Some(ativa.id.as_str()));
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
     /// O resumo é o texto que o modelo escreveu para não ter que reler os
     /// turnos antigos. Perder isto no disco é cobrar da placa, turno após turno,
     /// o resumo de uma conversa de vinte turnos.

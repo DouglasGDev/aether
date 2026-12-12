@@ -67,6 +67,62 @@ pub struct PendingApprovalView {
     pub age_seconds: u64,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionSettings {
+    pub base: String,
+    pub modelo: String,
+    pub tem_chave: bool,
+}
+
+#[tauri::command]
+pub fn visao_estado() -> Result<VisionSettings, String> {
+    let caminho = crate::ai::provedores::arquivo().map_err(report)?;
+    let (ajustes, _) = crate::ai::provedores::carregar(&caminho);
+    let provedor = ajustes.encontrado(crate::ai::provedores::VISION_ID);
+    Ok(VisionSettings {
+        base: provedor.map(|p| p.base.clone()).unwrap_or_default(),
+        modelo: provedor.map(|p| p.modelo.clone()).unwrap_or_default(),
+        tem_chave: provedor
+            .and_then(|p| p.chave_cifrada.as_deref())
+            .is_some_and(|c| !c.is_empty()),
+    })
+}
+
+#[tauri::command]
+pub fn visao_salvar(base: String, modelo: String, chave: Option<String>) -> Result<(), String> {
+    let caminho = crate::ai::provedores::arquivo().map_err(report)?;
+    let (ajustes, _) = crate::ai::provedores::carregar(&caminho);
+    let anterior = ajustes.encontrado(crate::ai::provedores::VISION_ID);
+    let mut provedor = crate::ai::provedores::Provedor::novo("Visao online", &base, &modelo, 8192);
+    provedor.id = crate::ai::provedores::VISION_ID.to_string();
+    if let Some(chave) = chave.filter(|chave| !chave.trim().is_empty()) {
+        provedor.chave_clara = Some(chave);
+    } else if let Some(anterior) = anterior {
+        provedor.chave_cifrada = anterior.chave_cifrada.clone();
+    }
+    crate::ai::provedores::upsert(&caminho, provedor, false).map_err(report)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn visao_descrever(imagem: String, mime: String, pergunta: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::ai::provedores::descrever_imagem(&imagem, &mime, &pergunta)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(report)
+}
+
+#[tauri::command]
+pub async fn imagem_ocr(imagem: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || crate::local::tela::ler_imagem_png(&imagem))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(report)
+}
+
 #[tauri::command]
 pub fn list_connectors(state: State<'_, AppState>) -> Vec<Connector> {
     state.manager.registry_snapshot().all().to_vec()
@@ -639,6 +695,7 @@ pub fn set_locale(state: State<'_, AppState>, id: String) -> Result<String, Stri
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {
     pub models: Vec<ModelStatus>,
+    pub vision_model: ModelStatus,
     pub loaded: Option<String>,
     /// Onde o modelo carregado roda: placa ou CPU, com o motivo da troca. É
     /// estado, não explicação — a interface mostra a placa, não um parágrafo.
@@ -656,11 +713,51 @@ pub struct AiStatus {
     pub runtime: Vec<runtime::EstadoPacote>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLibrarySettings {
+    pub active_root: String,
+    pub next_root: String,
+    pub restart_required: bool,
+}
+
+#[tauri::command]
+pub fn model_library_settings(
+    state: State<'_, AppState>,
+) -> Result<ModelLibrarySettings, String> {
+    let active_root = state.ai.models_root.display().to_string();
+    let next = crate::ai::biblioteca::carregar(
+        &state.models_root_config_path,
+        &state.ai.models_root,
+    )
+    .map_err(report)?;
+    let next_root = next.display().to_string();
+    Ok(ModelLibrarySettings {
+        restart_required: active_root != next_root,
+        active_root,
+        next_root,
+    })
+}
+
+#[tauri::command]
+pub fn model_library_set(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ModelLibrarySettings, String> {
+    crate::ai::biblioteca::salvar(
+        &state.models_root_config_path,
+        Path::new(&path),
+    )
+    .map_err(report)?;
+    model_library_settings(state)
+}
+
 #[tauri::command]
 pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
     let ai = &state.ai;
     AiStatus {
         models: catalog::all_status(&ai.models_root),
+        vision_model: catalog::status(&ai.models_root, catalog::find_visao()),
         loaded: ai.loaded_id(),
         acelerador: ai.acelerador(),
         ajustes: ai.ajustes(),
@@ -670,6 +767,77 @@ pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
         downloading: ai.downloading(),
         runtime: runtime::estado(&ai.dlls),
     }
+}
+
+#[tauri::command]
+pub fn vision_model_status(state: State<'_, AppState>) -> ModelStatus {
+    catalog::status(&state.ai.models_root, catalog::find_visao())
+}
+
+/// Analisa imagens sem rede e devolve texto para ser incorporado à mensagem
+/// enviada ao modelo de conversa que já está ativo.
+#[tauri::command]
+pub async fn vision_local_descrever(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    imagens: Vec<String>,
+    pergunta: String,
+) -> Result<String, String> {
+    let ai = Arc::clone(&state.ai);
+    if !catalog::status(&ai.models_root, catalog::find_visao()).complete {
+        return Err(tr(
+            "erros.modeloIncompleto",
+            &[("nome", catalog::find_visao().display)],
+        ));
+    }
+
+    let runtime_instalado = runtime::estado(&ai.dlls)
+        .into_iter()
+        .find(|pacote| pacote.id == "llama-cpp")
+        .is_some_and(|pacote| pacote.completo);
+    if !runtime_instalado {
+        let cancel = {
+            let mut job = crate::state::trava_estado(&state.runtime_job);
+            if job.is_some() {
+                return Err(tr("erros.runtimeEmCurso", &[]));
+            }
+            let novo = Arc::new(AtomicBool::new(false));
+            *job = Some(Arc::clone(&novo));
+            novo
+        };
+        let destino = state.runtime_dir.clone();
+        let emit = {
+            let app = app.clone();
+            move |evento: runtime::Evento| {
+                let _ = app.emit("runtime-evento", &evento);
+            }
+        };
+        let resultado = runtime::instalar(
+            &destino,
+            &["llama-cpp".to_string()],
+            &cancel,
+            emit,
+        )
+        .await;
+        *crate::state::trava_estado(&app.state::<AppState>().runtime_job) = None;
+        resultado.map_err(report)?;
+        let pronto = runtime::estado(&ai.dlls)
+            .into_iter()
+            .find(|pacote| pacote.id == "llama-cpp")
+            .is_some_and(|pacote| pacote.completo);
+        if !pronto {
+            return Err(tr("erros.runtimeMultimodalAusente", &[]));
+        }
+    }
+
+    let runtime_dirs = ai.dlls.clone();
+    let models_root = ai.models_root.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::ai::visao_local::descrever(&runtime_dirs, &models_root, &imagens, &pergunta)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(report)
 }
 
 /// Grava as escalas de geração e devolve o que valeu depois da faixa. A tela
@@ -813,6 +981,9 @@ pub async fn model_load(state: State<'_, AppState>, id: String) -> Result<String
     if !status.complete {
         return Err(tr("erros.modeloIncompleto", &[("nome", spec.display)]));
     }
+    if spec.genero == catalog::Genero::Visao {
+        return Err(tr("erros.modeloSomenteVisao", &[("nome", spec.display)]));
+    }
     let display = spec.display.to_string();
     // "Usar" num codificador não pode fixá-lo como cérebro da conversa: ele
     // produz vetor e não diz uma palavra. O que ele passa a ser é o modelo da
@@ -927,6 +1098,13 @@ pub fn conversa_nova(state: State<'_, AppState>) -> Result<conversas::Estado, St
         .map_err(report)
 }
 
+/// Cria uma conversa para a lista sem deslocar o buffer que um turno está
+/// usando. A criação em segundo plano é só um arquivo vazio e não toca o motor.
+#[tauri::command]
+pub fn conversa_criar_em_fundo(state: State<'_, AppState>) -> Result<conversas::Ficha, String> {
+    state.conversas.criar_sem_ativar().map_err(report)
+}
+
 /// Troca a conversa ativa: o histórico do arquivo entra no buffer vivo, com o
 /// resumo que pertence a ele, e o motor esquece o KV — porque o cache da
 /// conversa anterior não é prefixo desta. Tudo sob a reserva do turno: abrir no
@@ -943,6 +1121,17 @@ pub fn conversa_abrir(state: State<'_, AppState>, id: String) -> Result<Vec<Chat
             *session::trava_resumo(&state.ai.resumo) = aberta.resumo.clone();
             Ok(aberta.mensagens)
         })
+        .map_err(report)
+}
+
+/// Lê uma conversa sem trocar o buffer do motor. A navegação pode acompanhar
+/// outros chats enquanto o turno ativo continua escrevendo no seu próprio.
+#[tauri::command]
+pub fn conversa_ler(state: State<'_, AppState>, id: String) -> Result<Vec<ChatMessage>, String> {
+    state
+        .conversas
+        .ler(&id)
+        .map(|aberta| aberta.mensagens)
         .map_err(report)
 }
 
@@ -1157,6 +1346,18 @@ pub fn agentes_listar() -> PainelAgentes {
 #[tauri::command]
 pub fn agente_parar(id: String) -> Result<PainelAgentes, String> {
     crate::agentes::parar_pelo_id(&id).map_err(report)?;
+    Ok(agentes_listar())
+}
+
+#[tauri::command]
+pub fn agente_pausar(id: String) -> Result<PainelAgentes, String> {
+    crate::agentes::pausar_pelo_id(&id).map_err(report)?;
+    Ok(agentes_listar())
+}
+
+#[tauri::command]
+pub fn agente_retomar(id: String) -> Result<PainelAgentes, String> {
+    crate::agentes::retomar_pelo_id(&id).map_err(report)?;
     Ok(agentes_listar())
 }
 

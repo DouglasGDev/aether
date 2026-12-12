@@ -85,10 +85,10 @@ impl Default for Ajustes {
             // laço de repetição mesmo num prompt curto que responde certo sem
             // ele. Por isso o padrão é desligado, não escondido.
             pensamento: false,
-            // 12: o turno mais longo medido no histórico dele emendou 7 chamadas
-            // distintas e foi cortado antes da oitava pelo teto antigo. Dobrar a
-            // folga não é medo de laço — o laço tem guarda própria agora.
-            rodadas: 12,
+            // 24: o teto anterior ainda interrompia trabalho real antes de
+            // concluir. Repetições têm uma guarda própria; este é só o teto de
+            // custo para sequências distintas de ferramentas.
+            rodadas: 24,
         }
     }
 }

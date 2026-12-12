@@ -106,9 +106,9 @@ pub struct TarefaCartao {
 }
 
 /// Um agente de fundo como a tela o vê. `estado` é palavra de máquina — "fila",
-/// "correndo", "concluido", "parado", "erro" — pela mesma razão do `acao` da
-/// agenda: o rótulo legível sai do idioma, e um cartão que embute texto
-/// traduzido congelaria a língua do arquivo para todas as telas.
+/// "correndo", "pausado", "interrompido", "concluido", "parado", "erro" — pela
+/// mesma razão do `acao` da agenda: o rótulo legível sai do idioma, e um cartão
+/// que embute texto traduzido congelaria a língua do arquivo para todas as telas.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgenteCartao {

@@ -29,10 +29,11 @@ use crate::idiomas::tr;
 use crate::local::vista::{AgenteCartao, Vista};
 use crate::local::{Ferramenta, Saida, campo, ferramenta as declaracao, objeto, obrigatorio};
 use crate::permissions::ToolEffect;
-use anyhow::{Result, bail};
-use serde::Serialize;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
@@ -65,10 +66,13 @@ pub const CANAL: &str = "agente-evento";
 
 /// O estado de vida de um agente. A tela mostra a palavra traduzida; o arquivo,
 /// a máquina.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Estado {
     Fila,
     Correndo,
+    Pausado,
+    Interrompido,
     Concluido,
     Parado,
     Erro,
@@ -79,6 +83,8 @@ impl Estado {
         match self {
             Estado::Fila => "fila",
             Estado::Correndo => "correndo",
+            Estado::Pausado => "pausado",
+            Estado::Interrompido => "interrompido",
             Estado::Concluido => "concluido",
             Estado::Parado => "parado",
             Estado::Erro => "erro",
@@ -88,6 +94,7 @@ impl Estado {
 
 /// Um agente do registro. A conversa é dele, e o que a tela abre é a conversa:
 /// o trabalho do agente não é um log privado, é uma conversa como qualquer outra.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Agente {
     id: String,
     nome: String,
@@ -105,9 +112,24 @@ struct Agente {
     /// olha. `voltas` é a vida inteira e é o número da tela; os dois seriam o
     /// mesmo se uma ordem nova não reabrisse o orçamento, e reabre.
     sem_concluir: u32,
+    #[serde(skip)]
     turno: Option<u64>,
     ordens: VecDeque<String>,
     ultima_volta_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Persistencia {
+    versao: u32,
+    contador: u64,
+    agentes: Vec<Agente>,
+}
+
+impl Default for Persistencia {
+    fn default() -> Self {
+        Self { versao: 1, contador: 0, agentes: Vec::new() }
+    }
 }
 
 impl Agente {
@@ -144,6 +166,7 @@ pub struct Parou {
 pub enum Desfecho {
     Continua,
     Concluido,
+    Pausado,
     Parado { motivo: String, do_dono: bool },
     Erro,
 }
@@ -179,6 +202,15 @@ pub enum Evento {
         id: String,
         motivo: String,
     },
+    Pausada {
+        id: String,
+    },
+    Retomada {
+        id: String,
+    },
+    FalhaPersistencia {
+        erro: String,
+    },
     /// A conversa que criou um agente terminou o turno de decisão: a janela que
     /// estiver nela relê, porque o turno não foi pedido por ela.
     Aviso {
@@ -192,6 +224,7 @@ pub struct Registro {
     agentes: std::sync::Mutex<Vec<Agente>>,
     contador: AtomicU64,
     pronto: Notify,
+    caminho: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl Registro {
@@ -200,6 +233,120 @@ impl Registro {
             agentes: std::sync::Mutex::new(Vec::new()),
             contador: AtomicU64::new(0),
             pronto: Notify::new(),
+            caminho: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Restaura o registro local antes de iniciar o agendador. Uma volta que
+    /// estava ativa não é repetida automaticamente: pode ter feito efeitos
+    /// externos antes de o aplicativo fechar.
+    pub fn carregar(&self, caminho: PathBuf) -> Result<()> {
+        let texto = match std::fs::read_to_string(&caminho) {
+            Ok(texto) => Some(texto),
+            Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => None,
+            Err(erro) => {
+                return Err(erro).with_context(|| {
+                    tr(
+                        "erros.agentesFalhaCarregar",
+                        &[("caminho", &caminho.display().to_string())],
+                    )
+                });
+            }
+        };
+        let mut persistencia = match texto {
+            Some(texto) => serde_json::from_str::<Persistencia>(&texto).with_context(|| {
+                tr(
+                    "erros.agentesFalhaCarregar",
+                    &[("caminho", &caminho.display().to_string())],
+                )
+            })?,
+            None => Persistencia::default(),
+        };
+        if persistencia.versao != 1 {
+            bail!(tr("erros.agentesVersaoIncompativel", &[]));
+        }
+
+        let mut recuperados = false;
+        for agente in &mut persistencia.agentes {
+            agente.turno = None;
+            if agente.estado == Estado::Correndo {
+                agente.estado = Estado::Interrompido;
+                agente.erro = Some(tr("agentes.motivoInterrompido", &[]));
+                recuperados = true;
+            }
+        }
+        let maior_id = persistencia
+            .agentes
+            .iter()
+            .filter_map(|agente| agente.id.strip_prefix("a-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        persistencia.contador = persistencia.contador.max(maior_id);
+        if recuperados {
+            Self::salvar_em(&caminho, &persistencia)?;
+        }
+
+        *trava_estado(&self.agentes) = persistencia.agentes;
+        self.contador.store(persistencia.contador, Ordering::Relaxed);
+        *trava_estado(&self.caminho) = Some(caminho);
+        Ok(())
+    }
+
+    fn salvar_em(caminho: &Path, persistencia: &Persistencia) -> Result<()> {
+        if let Some(pai) = caminho.parent() {
+            std::fs::create_dir_all(pai).with_context(|| {
+                tr(
+                    "erros.falhaCriarPasta",
+                    &[("caminho", &pai.display().to_string())],
+                )
+            })?;
+        }
+        let temporario = caminho.with_extension("json.tmp");
+        let texto = serde_json::to_string_pretty(persistencia)
+            .context(tr("erros.falhaSalvarConfig", &[]))?;
+        std::fs::write(&temporario, texto).with_context(|| {
+            tr(
+                "erros.falhaEscreverConfig",
+                &[("caminho", &temporario.display().to_string())],
+            )
+        })?;
+        std::fs::rename(&temporario, caminho).with_context(|| {
+            tr(
+                "erros.falhaSubstituirConfig",
+                &[("caminho", &caminho.display().to_string())],
+            )
+        })?;
+        Ok(())
+    }
+
+    fn persistir(&self, agentes: &[Agente]) -> Result<()> {
+        let caminho = trava_estado(&self.caminho).clone();
+        let Some(caminho) = caminho else { return Ok(()) };
+        Self::salvar_em(
+            &caminho,
+            &Persistencia {
+                versao: 1,
+                contador: self.contador.load(Ordering::Relaxed),
+                agentes: agentes.to_vec(),
+            },
+        )
+    }
+
+    fn alterar<T>(&self, mudar: impl FnOnce(&mut Vec<Agente>) -> Result<T>) -> Result<T> {
+        let mut atuais = trava_estado(&self.agentes);
+        let mut proximos = atuais.clone();
+        let resultado = mudar(&mut proximos)?;
+        self.persistir(&proximos)?;
+        *atuais = proximos;
+        Ok(resultado)
+    }
+
+    fn interromper_em_memoria(&self, id: &str, motivo: &str) {
+        let mut agentes = trava_estado(&self.agentes);
+        if let Some(agente) = agentes.iter_mut().find(|agente| agente.id == id) {
+            agente.estado = Estado::Interrompido;
+            agente.turno = None;
+            agente.erro = Some(motivo.to_string());
         }
     }
 
@@ -220,33 +367,36 @@ impl Registro {
         if objetivo.is_empty() {
             bail!(tr("erros.argumentoFaltando", &[("nome", "objetivo")]));
         }
-        let vivos = trava_estado(&self.agentes)
-            .iter()
-            .filter(|a| matches!(a.estado, Estado::Fila | Estado::Correndo))
-            .count();
-        if vivos >= MAX_VIVOS {
-            let teto = MAX_VIVOS.to_string();
-            bail!(tr("erros.agenteLotado", &[("maximo", &teto)]));
-        }
-        let ficha = conversas.criar_sem_ativar()?;
-        let id = format!("a-{}", self.contador.fetch_add(1, Ordering::Relaxed) + 1);
-        let agente = Agente {
-            id: id.clone(),
-            nome: nome.to_string(),
-            objetivo: objetivo.to_string(),
-            pai: pai.clone(),
-            conversa: ficha.id.clone(),
-            estado: Estado::Fila,
-            resultado: None,
-            erro: None,
-            voltas: 0,
-            sem_concluir: 0,
-            turno: None,
-            ordens: VecDeque::new(),
-            ultima_volta_ms: 0,
-        };
-        let cartao = agente.ficha();
-        trava_estado(&self.agentes).push(agente);
+        let cartao = self.alterar(|agentes| {
+            let vivos = agentes
+                .iter()
+                .filter(|a| matches!(a.estado, Estado::Fila | Estado::Correndo))
+                .count();
+            if vivos >= MAX_VIVOS {
+                let teto = MAX_VIVOS.to_string();
+                bail!(tr("erros.agenteLotado", &[("maximo", &teto)]));
+            }
+            let ficha = conversas.criar_sem_ativar()?;
+            let id = format!("a-{}", self.contador.fetch_add(1, Ordering::Relaxed) + 1);
+            let agente = Agente {
+                id,
+                nome: nome.to_string(),
+                objetivo: objetivo.to_string(),
+                pai: pai.clone(),
+                conversa: ficha.id,
+                estado: Estado::Fila,
+                resultado: None,
+                erro: None,
+                voltas: 0,
+                sem_concluir: 0,
+                turno: None,
+                ordens: VecDeque::new(),
+                ultima_volta_ms: 0,
+            };
+            let cartao = agente.ficha();
+            agentes.push(agente);
+            Ok(cartao)
+        })?;
         self.pronto.notify_waiters();
         Ok(cartao)
     }
@@ -292,29 +442,35 @@ impl Registro {
         if ordem.is_empty() {
             bail!(tr("erros.argumentoFaltando", &[("nome", "mensagem")]));
         }
-        let mut agentes = trava_estado(&self.agentes);
-        let Some(agente) = agentes.iter_mut().find(|a| a.id == id) else {
-            let desconhecido = id.to_string();
-            bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
-        };
-        match agente.estado {
-            Estado::Parado => {
-                let nome = agente.nome.clone();
-                bail!(tr("erros.agenteParadoNaoRecebe", &[("nome", &nome)]));
+        let cartao = self.alterar(|agentes| {
+            let Some(posicao) = agentes.iter().position(|a| a.id == id) else {
+                let desconhecido = id.to_string();
+                bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
+            };
+            match agentes[posicao].estado {
+                Estado::Parado => {
+                    let nome = agentes[posicao].nome.clone();
+                    bail!(tr("erros.agenteParadoNaoRecebe", &[("nome", &nome)]));
+                }
+                Estado::Concluido | Estado::Erro => {
+                    let vivos = agentes
+                        .iter()
+                        .filter(|a| matches!(a.estado, Estado::Fila | Estado::Correndo))
+                        .count();
+                    if vivos >= MAX_VIVOS {
+                        let teto = MAX_VIVOS.to_string();
+                        bail!(tr("erros.agenteLotado", &[("maximo", &teto)]));
+                    }
+                    agentes[posicao].estado = Estado::Fila;
+                    agentes[posicao].erro = None;
+                }
+                _ => {}
             }
-            Estado::Concluido | Estado::Erro => {
-                agente.estado = Estado::Fila;
-                agente.erro = None;
-            }
-            _ => {}
-        }
-        agente.ordens.push_back(ordem.to_string());
-        // A ordem é o dono dizendo que há trabalho novo: o orçamento de voltas sem
-        // concluir volta a zero. O de vida inteira (`voltas`) não volta — é o
-        // número que a pessoa lê na ficha.
-        agente.sem_concluir = 0;
-        let cartao = agente.ficha();
-        drop(agentes);
+            let agente = &mut agentes[posicao];
+            agente.ordens.push_back(ordem.to_string());
+            agente.sem_concluir = 0;
+            Ok(agente.ficha())
+        })?;
         self.pronto.notify_waiters();
         Ok(cartao)
     }
@@ -325,61 +481,105 @@ impl Registro {
     /// saídas são fatos diferentes na tela: parado no meio de uma volta não é a
     /// mesma frase que parado antes de começar.
     pub fn parar(&self, id: &str) -> Result<Parou> {
-        let mut agentes = trava_estado(&self.agentes);
-        let Some(agente) = agentes.iter_mut().find(|a| a.id == id) else {
-            let desconhecido = id.to_string();
-            bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
-        };
-        match agente.estado {
-            Estado::Correndo => {
-                let turno = agente.turno;
-                agente.estado = Estado::Parado;
-                let motivo = tr("agentes.motivoCancelado", &[]);
-                agente.erro = Some(motivo.clone());
-                Ok(Parou {
-                    ficha: agente.ficha(),
-                    turno,
-                    motivo,
-                })
+        self.alterar(|agentes| {
+            let Some(posicao) = agentes.iter().position(|a| a.id == id) else {
+                let desconhecido = id.to_string();
+                bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
+            };
+            let (turno, motivo) = match agentes[posicao].estado {
+                Estado::Correndo => (
+                    agentes[posicao].turno,
+                    tr("agentes.motivoCancelado", &[]),
+                ),
+                Estado::Fila | Estado::Pausado | Estado::Interrompido => {
+                    (None, tr("agentes.motivoPedida", &[]))
+                }
+                Estado::Concluido => {
+                    let nome = agentes[posicao].nome.clone();
+                    bail!(tr("erros.agenteJaConcluido", &[("nome", &nome)]));
+                }
+                Estado::Erro => {
+                    let nome = agentes[posicao].nome.clone();
+                    bail!(tr("erros.agenteEmErro", &[("nome", &nome)]));
+                }
+                Estado::Parado => {
+                    let nome = agentes[posicao].nome.clone();
+                    bail!(tr("erros.agenteJaParado", &[("nome", &nome)]));
+                }
+            };
+            let agente = &mut agentes[posicao];
+            agente.estado = Estado::Parado;
+            agente.turno = None;
+            agente.erro = Some(motivo.clone());
+            Ok(Parou { ficha: agente.ficha(), turno, motivo })
+        })
+    }
+
+    pub fn pausar(&self, id: &str) -> Result<(AgenteCartao, Option<u64>)> {
+        self.alterar(|agentes| {
+            let Some(posicao) = agentes.iter().position(|a| a.id == id) else {
+                let desconhecido = id.to_string();
+                bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
+            };
+            let turno = match agentes[posicao].estado {
+                Estado::Fila => None,
+                Estado::Correndo => agentes[posicao].turno,
+                _ => {
+                    let nome = agentes[posicao].nome.clone();
+                    bail!(tr("erros.agenteNaoPodePausar", &[("nome", &nome)]));
+                }
+            };
+            let agente = &mut agentes[posicao];
+            agente.estado = Estado::Pausado;
+            agente.turno = None;
+            Ok((agente.ficha(), turno))
+        })
+    }
+
+    pub fn retomar(&self, id: &str) -> Result<AgenteCartao> {
+        let ficha = self.alterar(|agentes| {
+            let Some(posicao) = agentes.iter().position(|a| a.id == id) else {
+                let desconhecido = id.to_string();
+                bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
+            };
+            if !matches!(
+                agentes[posicao].estado,
+                Estado::Pausado | Estado::Interrompido
+            ) {
+                let nome = agentes[posicao].nome.clone();
+                bail!(tr("erros.agenteNaoPodeRetomar", &[("nome", &nome)]));
             }
-            Estado::Fila => {
-                agente.estado = Estado::Parado;
-                let motivo = tr("agentes.motivoPedida", &[]);
-                agente.erro = Some(motivo.clone());
-                Ok(Parou {
-                    ficha: agente.ficha(),
-                    turno: None,
-                    motivo,
-                })
+            let vivos = agentes
+                .iter()
+                .filter(|a| matches!(a.estado, Estado::Fila | Estado::Correndo))
+                .count();
+            if vivos >= MAX_VIVOS {
+                let teto = MAX_VIVOS.to_string();
+                bail!(tr("erros.agenteLotado", &[("maximo", &teto)]));
             }
-            Estado::Concluido => {
-                let nome = agente.nome.clone();
-                bail!(tr("erros.agenteJaConcluido", &[("nome", &nome)]));
-            }
-            Estado::Erro => {
-                let nome = agente.nome.clone();
-                bail!(tr("erros.agenteEmErro", &[("nome", &nome)]));
-            }
-            Estado::Parado => {
-                let nome = agente.nome.clone();
-                bail!(tr("erros.agenteJaParado", &[("nome", &nome)]));
-            }
-        }
+            let agente = &mut agentes[posicao];
+            agente.estado = Estado::Fila;
+            agente.erro = None;
+            Ok(agente.ficha())
+        })?;
+        self.pronto.notify_waiters();
+        Ok(ficha)
     }
 
     /// Esquece o registro de um agente. A conversa dele fica: é arquivo do dono,
     /// e apagar conversa é decisão na lista de conversas, não aqui.
     pub fn remover(&self, id: &str) -> Result<()> {
-        let mut agentes = trava_estado(&self.agentes);
-        let Some(pos) = agentes.iter().position(|a| a.id == id) else {
-            let desconhecido = id.to_string();
-            bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
-        };
-        if agentes[pos].estado == Estado::Correndo {
-            bail!(tr("erros.agenteCorrendoNaoRemove", &[]));
-        }
-        agentes.remove(pos);
-        Ok(())
+        self.alterar(|agentes| {
+            let Some(pos) = agentes.iter().position(|a| a.id == id) else {
+                let desconhecido = id.to_string();
+                bail!(tr("erros.agenteIdDesconhecido", &[("id", &desconhecido)]));
+            };
+            if agentes[pos].estado == Estado::Correndo {
+                bail!(tr("erros.agenteCorrendoNaoRemove", &[]));
+            }
+            agentes.remove(pos);
+            Ok(())
+        })
     }
 
     /// Fecha o agente que está correndo, com o resultado que ele escreveu. Sem
@@ -387,16 +587,27 @@ impl Registro {
     /// vir sem id — um segundo acordo sobre qual agente conclui seria uma segunda
     /// fila para o motor.
     pub fn concluir_corrente(&self, resultado: &str) -> Result<AgenteCartao> {
-        let mut agentes = trava_estado(&self.agentes);
-        let Some(agente) = agentes
-            .iter_mut()
-            .find(|a| a.estado == Estado::Correndo)
-        else {
-            bail!(tr("erros.agenteNenhumCorrendo", &[]));
-        };
-        agente.estado = Estado::Concluido;
-        agente.resultado = Some(resultado.trim().to_string());
-        Ok(agente.ficha())
+        let concluido = self.alterar(|agentes| {
+            let Some(agente) = agentes.iter_mut().find(|a| a.estado == Estado::Correndo) else {
+                bail!(tr("erros.agenteNenhumCorrendo", &[]));
+            };
+            agente.estado = Estado::Concluido;
+            agente.resultado = Some(resultado.trim().to_string());
+            Ok(agente.ficha())
+        });
+        match concluido {
+            Ok(ficha) => Ok(ficha),
+            Err(erro) => {
+                let id = trava_estado(&self.agentes)
+                    .iter()
+                    .find(|agente| agente.estado == Estado::Correndo)
+                    .map(|agente| agente.id.clone());
+                if let Some(id) = id {
+                    self.interromper_em_memoria(&id, &format!("{erro:#}"));
+                }
+                Err(erro)
+            }
+        }
     }
 
     /// Espera haver trabalho. Habilita o aviso antes de olhar, o padrão de
@@ -431,67 +642,82 @@ impl Registro {
         &self,
         turno_id: u64,
         agora_ms: u64,
-    ) -> Option<(AgenteCartao, String)> {
-        let mut agentes = trava_estado(&self.agentes);
-        let melhor = agentes
-            .iter_mut()
-            .filter(|a| a.estado == Estado::Fila)
-            .min_by_key(|a| a.ultima_volta_ms)?;
-        melhor.estado = Estado::Correndo;
-        melhor.turno = Some(turno_id);
-        melhor.erro = None;
-        melhor.voltas += 1;
-        melhor.sem_concluir += 1;
-        melhor.ultima_volta_ms = agora_ms;
-        let texto = match melhor.ordens.pop_front() {
-            Some(ordem) => ordem,
-            None if melhor.voltas == 1 => melhor.objetivo.clone(),
-            None => tr("agentes.continuar", &[]),
-        };
-        Some((melhor.ficha(), texto))
+    ) -> Result<Option<(AgenteCartao, String)>> {
+        self.alterar(|agentes| {
+            let Some(melhor) = agentes
+                .iter_mut()
+                .filter(|a| a.estado == Estado::Fila)
+                .min_by_key(|a| a.ultima_volta_ms)
+            else {
+                return Ok(None);
+            };
+            melhor.estado = Estado::Correndo;
+            melhor.turno = Some(turno_id);
+            melhor.erro = None;
+            melhor.voltas += 1;
+            melhor.sem_concluir += 1;
+            melhor.ultima_volta_ms = agora_ms;
+            let texto = match melhor.ordens.pop_front() {
+                Some(ordem) => ordem,
+                None if melhor.voltas == 1 => melhor.objetivo.clone(),
+                None => tr("agentes.continuar", &[]),
+            };
+            Ok(Some((melhor.ficha(), texto)))
+        })
     }
 
     /// O que fazer com o agente depois de uma volta. O estado manda: se a
     /// ferramenta concluiu ou a tela parou durante o turno, a volta só confirmou.
-    pub fn apos_volta(&self, id: &str, ok: bool, erro: &str) -> Desfecho {
-        let mut agentes = trava_estado(&self.agentes);
-        let Some(agente) = agentes.iter_mut().find(|a| a.id == id) else {
-            return Desfecho::Continua;
-        };
-        agente.turno = None;
-        match agente.estado {
-            Estado::Concluido => Desfecho::Concluido,
-            Estado::Parado => Desfecho::Parado {
-                motivo: tr("agentes.motivoCancelado", &[]),
-                do_dono: true,
-            },
-            Estado::Correndo => {
-                if !ok {
-                    agente.estado = Estado::Erro;
-                    agente.erro = Some(erro.to_string());
-                    return Desfecho::Erro;
-                }
-                if !agente.ordens.is_empty() {
+    pub fn apos_volta(&self, id: &str, ok: bool, erro: &str) -> Result<Desfecho> {
+        let resultado = self.alterar(|agentes| {
+            let Some(agente) = agentes.iter_mut().find(|a| a.id == id) else {
+                return Ok(Desfecho::Continua);
+            };
+            agente.turno = None;
+            let desfecho = match agente.estado {
+                Estado::Concluido => Desfecho::Concluido,
+                Estado::Pausado => Desfecho::Pausado,
+                Estado::Interrompido => Desfecho::Continua,
+                Estado::Parado => Desfecho::Parado {
+                    motivo: tr("agentes.motivoCancelado", &[]),
+                    do_dono: true,
+                },
+                Estado::Correndo => {
+                    if !ok {
+                        agente.estado = Estado::Erro;
+                        agente.erro = Some(erro.to_string());
+                        return Ok(Desfecho::Erro);
+                    }
+                    if !agente.ordens.is_empty() {
+                        agente.estado = Estado::Fila;
+                        return Ok(Desfecho::Continua);
+                    }
+                    if agente.sem_concluir >= VOLTAS_SEM_CONCLUIR {
+                        let voltas = agente.sem_concluir.to_string();
+                        let motivo = tr("agentes.motivoSemConclusao", &[("voltas", &voltas)]);
+                        agente.estado = Estado::Parado;
+                        agente.erro = Some(motivo.clone());
+                        return Ok(Desfecho::Parado { motivo, do_dono: false });
+                    }
+                    if agente.voltas >= TETO_DE_VOLTAS {
+                        let motivo = tr("agentes.motivoTeto", &[]);
+                        agente.estado = Estado::Parado;
+                        agente.erro = Some(motivo.clone());
+                        return Ok(Desfecho::Parado { motivo, do_dono: false });
+                    }
                     agente.estado = Estado::Fila;
-                    return Desfecho::Continua;
+                    Desfecho::Continua
                 }
-                if agente.sem_concluir >= VOLTAS_SEM_CONCLUIR {
-                    let voltas = agente.sem_concluir.to_string();
-                    let motivo = tr("agentes.motivoSemConclusao", &[("voltas", &voltas)]);
-                    agente.estado = Estado::Parado;
-                    agente.erro = Some(motivo.clone());
-                    return Desfecho::Parado { motivo, do_dono: false };
-                }
-                if agente.voltas >= TETO_DE_VOLTAS {
-                    let motivo = tr("agentes.motivoTeto", &[]);
-                    agente.estado = Estado::Parado;
-                    agente.erro = Some(motivo.clone());
-                    return Desfecho::Parado { motivo, do_dono: false };
-                }
-                agente.estado = Estado::Fila;
-                Desfecho::Continua
+                _ => Desfecho::Continua,
+            };
+            Ok(desfecho)
+        });
+        match resultado {
+            Ok(desfecho) => Ok(desfecho),
+            Err(erro) => {
+                self.interromper_em_memoria(id, &format!("{erro:#}"));
+                Err(erro)
             }
-            _ => Desfecho::Continua,
         }
     }
 }
@@ -708,6 +934,14 @@ pub fn ferramenta_resultado(args: &Map<String, Value>) -> Result<Saida> {
             "agentes.textoParado",
             &[("nome", &ficha.nome), ("motivo", ficha.erro.as_deref().unwrap_or(""))],
         ),
+        "pausado" => tr("agentes.textoPausado", &[("nome", &ficha.nome)]),
+        "interrompido" => tr(
+            "agentes.textoInterrompido",
+            &[
+                ("nome", &ficha.nome),
+                ("motivo", ficha.erro.as_deref().unwrap_or("")),
+            ],
+        ),
         _ => {
             let voltas = ficha.voltas.to_string();
             tr("agentes.textoRodando", &[("nome", &ficha.nome), ("voltas", &voltas)])
@@ -782,6 +1016,25 @@ pub fn parar_pelo_id(id: &str) -> Result<AgenteCartao> {
     Ok(ficha)
 }
 
+pub fn pausar_pelo_id(id: &str) -> Result<AgenteCartao> {
+    let (ficha, turno) = bando().pausar(id)?;
+    if let Some(turno) = turno {
+        if let Some(app) = EVENTOS.get() {
+            let state = app.state::<crate::state::AppState>();
+            state.ai.request_cancel(turno);
+            state.manager.cancel_turn(turno);
+        }
+    }
+    notificar(&Evento::Pausada { id: id.to_string() });
+    Ok(ficha)
+}
+
+pub fn retomar_pelo_id(id: &str) -> Result<AgenteCartao> {
+    let ficha = bando().retomar(id)?;
+    notificar(&Evento::Retomada { id: id.to_string() });
+    Ok(ficha)
+}
+
 /// ─── O agendador ──────────────────────────────────────────────────────────────
 
 /// Instala o fio dos agentes: um para o aplicativo inteiro, chamado uma vez na
@@ -789,7 +1042,8 @@ pub fn parar_pelo_id(id: &str) -> Result<AgenteCartao> {
 /// troca o buffer vivo para a conversa do escolhido e corre `lancar_turno` — a
 /// mesma porta do chat, com a gravação do arquivo e a injeção de memória que o
 /// chat tem.
-pub fn instalar(app: &AppHandle) {
+pub fn instalar(app: &AppHandle, caminho: PathBuf) -> Result<()> {
+    bando().carregar(caminho)?;
     let state = app.state::<crate::state::AppState>();
     let ai = Arc::clone(&state.ai);
     let manager = Arc::clone(&state.manager);
@@ -814,9 +1068,20 @@ pub fn instalar(app: &AppHandle) {
                     ai.wait_free().await;
                 };
                 let turno_id = reserva.id();
-                let Some((cartao, texto)) =
-                    bando().marcar_correndo_proximo(turno_id, crate::agenda::agora_ms())
-                else {
+                let proxima =
+                    match bando().marcar_correndo_proximo(turno_id, crate::agenda::agora_ms()) {
+                        Ok(proxima) => proxima,
+                        Err(erro) => {
+                            let _ = eventos.emit(
+                                CANAL,
+                                &Evento::FalhaPersistencia { erro: format!("{erro:#}") },
+                            );
+                            drop(reserva);
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            continue;
+                        }
+                    };
+                let Some((cartao, texto)) = proxima else {
                     drop(reserva);
                     break;
                 };
@@ -859,7 +1124,17 @@ pub fn instalar(app: &AppHandle) {
                         erro: erro.clone(),
                     },
                 );
-                match bando().apos_volta(&cartao.id, ok, &erro) {
+                let desfecho = match bando().apos_volta(&cartao.id, ok, &erro) {
+                    Ok(desfecho) => desfecho,
+                    Err(erro) => {
+                        let _ = eventos.emit(
+                            CANAL,
+                            &Evento::FalhaPersistencia { erro: format!("{erro:#}") },
+                        );
+                        continue;
+                    }
+                };
+                match desfecho {
                     Desfecho::Concluido => {
                         let Some(ficha) = bando().ficha_do(&cartao.id) else { continue };
                         let resultado = ficha.resultado.clone().unwrap_or_default();
@@ -906,12 +1181,14 @@ pub fn instalar(app: &AppHandle) {
                         };
                         avisar_parada(&cartao.id, &motivo);
                     }
+                    Desfecho::Pausado => {}
                     Desfecho::Continua => {}
                 }
             }
             bando().esperar_pronto().await;
         }
     });
+    Ok(())
 }
 
 /// ─── O aviso à conversa que criou ─────────────────────────────────────────────
@@ -1033,6 +1310,32 @@ mod testes {
             .expect("cria")
     }
 
+    fn casa_com_arquivo(nome: &str) -> (Casa, PathBuf) {
+        let raiz = std::env::temp_dir().join(format!(
+            "aether-agentes-persistentes-{nome}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let registro = Registro::novo();
+        let caminho = raiz.join("agentes.json");
+        registro.carregar(caminho.clone()).expect("abre o registro persistente");
+        (Casa { registro, conversas: Conversas::novo(raiz) }, caminho)
+    }
+
+    fn marcar(
+        registro: &Registro,
+        turno_id: u64,
+        agora_ms: u64,
+    ) -> Option<(AgenteCartao, String)> {
+        registro
+            .marcar_correndo_proximo(turno_id, agora_ms)
+            .expect("persiste a próxima volta")
+    }
+
+    fn apos(registro: &Registro, id: &str, ok: bool, erro: &str) -> Desfecho {
+        registro.apos_volta(id, ok, erro).expect("persiste o desfecho")
+    }
+
     /// A fila de agentes é a mais parada primeiro, e não a que chegou primeiro: um
     /// agente que roda em voltas seguidas não pode tomar o motor dos vizinhos.
     #[test]
@@ -1040,10 +1343,10 @@ mod testes {
         let casa = casa("ordem");
         let a = criar(&casa, "alfa");
         let b = criar(&casa, "bravo");
-        let (primeiro, _) = casa.registro.marcar_correndo_proximo(1, 10).expect("alfa roda");
+        let (primeiro, _) = marcar(&casa.registro, 1, 10).expect("alfa roda");
         assert_eq!(primeiro.id, a.id);
-        casa.registro.apos_volta(&a.id, true, "");
-        let (segundo, _) = casa.registro.marcar_correndo_proximo(2, 20).expect("bravo roda");
+        apos(&casa.registro, &a.id, true, "");
+        let (segundo, _) = marcar(&casa.registro, 2, 20).expect("bravo roda");
         assert_eq!(segundo.id, b.id, "quem esperou mais roda antes");
     }
 
@@ -1053,10 +1356,10 @@ mod testes {
     fn a_primeira_volta_e_o_objetivo_as_outras_sao_continuacao() {
         let casa = casa("texto");
         let a = criar(&casa, "alfa");
-        let (_, texto) = casa.registro.marcar_correndo_proximo(1, 10).expect("roda");
+        let (_, texto) = marcar(&casa.registro, 1, 10).expect("roda");
         assert_eq!(texto, a.objetivo);
-        casa.registro.apos_volta(&a.id, true, "");
-        let (_, texto) = casa.registro.marcar_correndo_proximo(2, 20).expect("continua");
+        apos(&casa.registro, &a.id, true, "");
+        let (_, texto) = marcar(&casa.registro, 2, 20).expect("continua");
         assert_eq!(texto, tr("agentes.continuar", &[]));
         assert_ne!(texto, a.objetivo, "a continuação não é o objetivo repetido");
     }
@@ -1065,12 +1368,72 @@ mod testes {
     fn a_ordem_pendente_manda_na_proxima_volta() {
         let casa = casa("pendente");
         let a = criar(&casa, "alfa");
-        casa.registro.marcar_correndo_proximo(1, 10).expect("primeira");
-        casa.registro.apos_volta(&a.id, true, "");
+        marcar(&casa.registro, 1, 10).expect("primeira");
+        apos(&casa.registro, &a.id, true, "");
         casa.registro.mandar(&a.id, "refaz do zero").expect("manda");
-        let (ficha, texto) = casa.registro.marcar_correndo_proximo(2, 20).expect("roda");
+        let (ficha, texto) = marcar(&casa.registro, 2, 20).expect("roda");
         assert_eq!(texto, "refaz do zero");
         assert_eq!(ficha.ordens, 0, "a ordem saiu da fila do agente");
+    }
+
+    #[test]
+    fn a_fila_e_as_ordens_sobrevivem_a_reabertura() {
+        let (casa, caminho) = casa_com_arquivo("fila");
+        let agente = criar(&casa, "alfa");
+        casa.registro.mandar(&agente.id, "continue a pesquisa").expect("enfileira");
+        drop(casa);
+
+        let registro = Registro::novo();
+        registro.carregar(caminho.clone()).expect("recupera o arquivo");
+        let restaurado = registro.ficha_do(&agente.id).expect("o agente voltou");
+        assert_eq!(restaurado.estado, "fila");
+        assert_eq!(restaurado.ordens, 1);
+        let (_, ordem) = marcar(&registro, 9, 10).expect("a tarefa voltou para a fila");
+        assert_eq!(ordem, "continue a pesquisa");
+
+        let conversas = Conversas::novo(caminho.parent().expect("pasta").to_path_buf());
+        let proximo = registro
+            .criar(&conversas, "bravo", "objetivo de bravo", None)
+            .expect("cria outro agente");
+        assert_ne!(agente.id, proximo.id, "o contador também sobreviveu");
+    }
+
+    #[test]
+    fn volta_em_execucao_vira_interrompida_e_exige_retomada_manual() {
+        let (casa, caminho) = casa_com_arquivo("retomada");
+        let agente = criar(&casa, "alfa");
+        marcar(&casa.registro, 1, 10).expect("inicia");
+        drop(casa);
+
+        let registro = Registro::novo();
+        registro.carregar(caminho).expect("recupera o arquivo");
+        let interrompido = registro.ficha_do(&agente.id).expect("o agente voltou");
+        assert_eq!(interrompido.estado, "interrompido");
+        assert!(interrompido.erro.is_some());
+        assert!(marcar(&registro, 2, 20).is_none(), "não retoma efeitos externos sozinho");
+
+        let retomado = registro.retomar(&agente.id).expect("retoma manualmente");
+        assert_eq!(retomado.estado, "fila");
+        let (_, texto) = marcar(&registro, 3, 30).expect("continua a conversa");
+        assert_eq!(texto, tr("agentes.continuar", &[]));
+    }
+
+    #[test]
+    fn pausar_preserva_o_agente_e_retomar_recoloca_na_fila() {
+        let casa = casa("pausar");
+        let agente = criar(&casa, "alfa");
+        marcar(&casa.registro, 7, 10).expect("inicia");
+        let (pausado, turno) = casa.registro.pausar(&agente.id).expect("pausa");
+        assert_eq!(turno, Some(7));
+        assert_eq!(pausado.estado, "pausado");
+        assert_eq!(
+            apos(&casa.registro, &agente.id, false, "cancelado"),
+            Desfecho::Pausado
+        );
+        assert_eq!(
+            casa.registro.retomar(&agente.id).expect("retoma").estado,
+            "fila"
+        );
     }
 
     #[test]
@@ -1079,7 +1442,7 @@ mod testes {
         let a = criar(&casa, "alfa");
         let _b = criar(&casa, "bravo");
         assert!(casa.registro.concluir_corrente("antes de rodar").is_err());
-        casa.registro.marcar_correndo_proximo(1, 10).expect("alfa corre");
+        marcar(&casa.registro, 1, 10).expect("alfa corre");
         let ficha = casa.registro.concluir_corrente("pronto").expect("conclui");
         assert_eq!(ficha.id, a.id);
         assert_eq!(ficha.estado, "concluido");
@@ -1093,17 +1456,17 @@ mod testes {
     fn a_volta_que_concluiu_para_de_ser_agendada() {
         let casa = casa("apos");
         let a = criar(&casa, "alfa");
-        casa.registro.marcar_correndo_proximo(1, 10).expect("corre");
+        marcar(&casa.registro, 1, 10).expect("corre");
         casa.registro.concluir_corrente("feito").expect("concluiu");
-        assert_eq!(casa.registro.apos_volta(&a.id, true, ""), Desfecho::Concluido);
-        assert!(casa.registro.marcar_correndo_proximo(2, 20).is_none());
+        assert_eq!(apos(&casa.registro, &a.id, true, ""), Desfecho::Concluido);
+        assert!(marcar(&casa.registro, 2, 20).is_none());
     }
 
     #[test]
     fn parar_um_correndo_devolve_o_turno_para_cancelar() {
         let casa = casa("parar");
         let a = criar(&casa, "alfa");
-        casa.registro.marcar_correndo_proximo(7, 10).expect("corre");
+        marcar(&casa.registro, 7, 10).expect("corre");
         let parada = casa.registro.parar(&a.id).expect("para");
         assert_eq!(parada.turno, Some(7), "é este turno que tem de ser cortado");
         assert_eq!(parada.ficha.estado, "parado");
@@ -1124,7 +1487,7 @@ mod testes {
         assert_eq!(parada.motivo, tr("agentes.motivoPedida", &[]));
         assert_eq!(parada.ficha.erro.as_deref(), Some(parada.motivo.as_str()));
         let b = criar(&casa, "beta");
-        casa.registro.marcar_correndo_proximo(4, 20).expect("corre");
+        marcar(&casa.registro, 4, 20).expect("corre");
         let correndo = casa.registro.parar(&b.id).expect("para no meio");
         assert_eq!(correndo.motivo, tr("agentes.motivoCancelado", &[]));
         assert_eq!(correndo.ficha.erro.as_deref(), Some(correndo.motivo.as_str()));
@@ -1134,9 +1497,9 @@ mod testes {
     fn a_volta_cancelada_nao_vira_erro() {
         let casa = casa("cancelada");
         let a = criar(&casa, "alfa");
-        casa.registro.marcar_correndo_proximo(1, 10).expect("corre");
+        marcar(&casa.registro, 1, 10).expect("corre");
         casa.registro.parar(&a.id).expect("parou no meio");
-        let desfecho = casa.registro.apos_volta(&a.id, false, "cancelado");
+        let desfecho = apos(&casa.registro, &a.id, false, "cancelado");
         assert!(matches!(desfecho, Desfecho::Parado { .. }), "{desfecho:?}");
         assert_eq!(
             casa.registro.ficha_do(&a.id).expect("está").erro.as_deref(),
@@ -1154,8 +1517,8 @@ mod testes {
         let a = criar(&casa, "alfa");
         let mut desfecho = Desfecho::Continua;
         for volta in 1..=VOLTAS_SEM_CONCLUIR as u64 {
-            casa.registro.marcar_correndo_proximo(volta, volta * 1_000).expect("roda");
-            desfecho = casa.registro.apos_volta(&a.id, true, "");
+            marcar(&casa.registro, volta, volta * 1_000).expect("roda");
+            desfecho = apos(&casa.registro, &a.id, true, "");
             if desfecho != Desfecho::Continua {
                 assert_eq!(volta, VOLTAS_SEM_CONCLUIR as u64, "cortou fora do orçamento");
                 break;
@@ -1187,23 +1550,23 @@ mod testes {
         let casa = casa("orcamento");
         let a = criar(&casa, "alfa");
         for volta in 1..=3 {
-            casa.registro.marcar_correndo_proximo(volta, volta * 1_000).expect("roda");
-            assert_eq!(casa.registro.apos_volta(&a.id, true, ""), Desfecho::Continua);
+            marcar(&casa.registro, volta, volta * 1_000).expect("roda");
+            assert_eq!(apos(&casa.registro, &a.id, true, ""), Desfecho::Continua);
         }
         casa.registro.mandar(&a.id, "agora escreve").expect("manda");
         for volta in 4..=6 {
-            casa.registro.marcar_correndo_proximo(volta, volta * 1_000).expect("roda");
+            marcar(&casa.registro, volta, volta * 1_000).expect("roda");
             assert_eq!(
-                casa.registro.apos_volta(&a.id, true, ""),
+                apos(&casa.registro, &a.id, true, ""),
                 Desfecho::Continua,
                 "três voltas depois de uma ordem ainda é trabalho do dono"
             );
         }
         assert_eq!(casa.registro.ficha_do(&a.id).expect("está").voltas, 6);
         // E o orçamento reaberto tem fim: a quarta volta sem conclusão corta.
-        casa.registro.marcar_correndo_proximo(7, 7_000).expect("roda");
+        marcar(&casa.registro, 7, 7_000).expect("roda");
         assert!(matches!(
-            casa.registro.apos_volta(&a.id, true, ""),
+            apos(&casa.registro, &a.id, true, ""),
             Desfecho::Parado { .. }
         ));
     }
@@ -1219,8 +1582,8 @@ mod testes {
             if volta % (u64::from(VOLTAS_SEM_CONCLUIR) - 1) == 1 {
                 casa.registro.mandar(&a.id, "anda").expect("reabre");
             }
-            casa.registro.marcar_correndo_proximo(volta, volta * 1_000).expect("roda");
-            desfecho = casa.registro.apos_volta(&a.id, true, "");
+            marcar(&casa.registro, volta, volta * 1_000).expect("roda");
+            desfecho = apos(&casa.registro, &a.id, true, "");
             if desfecho != Desfecho::Continua {
                 break;
             }
@@ -1240,8 +1603,8 @@ mod testes {
     fn a_ordem_reabre_o_agente_em_erro() {
         let casa = casa("reabre");
         let a = criar(&casa, "alfa");
-        casa.registro.marcar_correndo_proximo(1, 10).expect("corre");
-        assert_eq!(casa.registro.apos_volta(&a.id, false, "sem modelo"), Desfecho::Erro);
+        marcar(&casa.registro, 1, 10).expect("corre");
+        assert_eq!(apos(&casa.registro, &a.id, false, "sem modelo"), Desfecho::Erro);
         assert_eq!(casa.registro.ficha_do(&a.id).expect("está").estado, "erro");
         let ficha = casa.registro.mandar(&a.id, "tenta de novo").expect("reabre");
         assert_eq!(ficha.estado, "fila");
@@ -1263,7 +1626,7 @@ mod testes {
         assert!(erro.contains(&MAX_VIVOS.to_string()), "{erro}");
         // Concluído e parado não contam para o teto: o vivo é o que ainda pode
         // pedir motor.
-        casa.registro.marcar_correndo_proximo(1, 10).expect("corre");
+        marcar(&casa.registro, 1, 10).expect("corre");
         casa.registro.concluir_corrente("feito").expect("conclui");
         casa.registro
             .criar(&casa.conversas, "outro", "algo", None)
@@ -1275,7 +1638,7 @@ mod testes {
         let casa = casa("remover");
         let a = criar(&casa, "alfa");
         let b = criar(&casa, "bravo");
-        casa.registro.marcar_correndo_proximo(1, 10).expect("alfa corre");
+        marcar(&casa.registro, 1, 10).expect("alfa corre");
         assert!(casa.registro.remover(&a.id).is_err(), "correndo não some da tela");
         casa.registro.remover(&b.id).expect("quem está na fila sai");
         assert_eq!(casa.registro.listar().len(), 1);
@@ -1335,9 +1698,9 @@ mod testes {
         let casa = casa("correndo");
         let a = criar(&casa, "alfa");
         assert!(!casa.registro.ha_correndo());
-        casa.registro.marcar_correndo_proximo(1, 10).expect("corre");
+        marcar(&casa.registro, 1, 10).expect("corre");
         assert!(casa.registro.ha_correndo(), "quem cria agora é agente");
-        casa.registro.apos_volta(&a.id, true, "");
+        apos(&casa.registro, &a.id, true, "");
         assert!(!casa.registro.ha_correndo());
     }
 

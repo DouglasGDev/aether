@@ -94,6 +94,8 @@ export const STOP_KEY: Record<StopReason, string> = {
 export const ESTADO_AGENTE_KEY: Record<AgenteCartao["estado"], string> = {
   fila: "agentes.fila",
   correndo: "agentes.correndo",
+  pausado: "agentes.pausado",
+  interrompido: "agentes.interrompido",
   concluido: "agentes.concluido",
   parado: "agentes.parado",
   erro: "agentes.erro",

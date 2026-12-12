@@ -5,6 +5,7 @@ import { useIdioma, useT, type Traduzir } from "../lib/i18n";
 import { useJobs, type Job } from "../lib/jobs";
 import type { Acelerador, Alojado, ModelEvent, ModelStatus } from "../lib/types";
 import { useFecharComEscape } from "../lib/teclado";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Esqueleto } from "./Esqueleto";
 import { Icon } from "./Icon";
 import { BarraDeTrabalho } from "./BarraDeTrabalho";
@@ -42,6 +43,8 @@ export function ModelManager({ onClose, onLoaded }: Props) {
   const t = useT();
   const { id: idioma } = useIdioma();
   const [models, setModels] = useState<ModelStatus[]>([]);
+  const [visionModel, setVisionModel] = useState<ModelStatus | null>(null);
+  const [biblioteca, setBiblioteca] = useState<Awaited<ReturnType<typeof api.modelLibrarySettings>> | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
   const [fixado, setFixado] = useState("");
   const [acelerador, setAcelerador] = useState<Acelerador | null>(null);
@@ -59,8 +62,13 @@ export function ModelManager({ onClose, onLoaded }: Props) {
 
   const refresh = useCallback(async () => {
     try {
-      const status = await api.aiStatus();
+      const [status, library] = await Promise.all([
+        api.aiStatus(),
+        api.modelLibrarySettings(),
+      ]);
       setModels(status.models);
+      setVisionModel(status.visionModel);
+      setBiblioteca(library);
       setLoaded(status.loaded);
       setFixado(status.ajustes.modelo);
       setAcelerador(status.acelerador);
@@ -199,6 +207,21 @@ export function ModelManager({ onClose, onLoaded }: Props) {
     }
   }
 
+  async function escolherBiblioteca() {
+    setError(null);
+    try {
+      const selecionada = await openDialog({
+        directory: true,
+        multiple: false,
+        defaultPath: biblioteca?.nextRoot,
+      });
+      if (typeof selecionada !== "string") return;
+      setBiblioteca(await api.modelLibrarySet(selecionada));
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }
+
   /// O trabalho de uma linha é o que os eventos contaram para ela ou o que o
   /// núcleo registra como em curso: reabrir a janela no meio de um download
   /// deixava a linha oferecendo "Baixar", e o núcleo recusava o segundo pedido
@@ -310,6 +333,29 @@ export function ModelManager({ onClose, onLoaded }: Props) {
           </button>
         </div>
 
+        {biblioteca !== null && (
+          <section className="model-library">
+            <div className="model-library-paths">
+              <span>{t("modelos.bibliotecaAtiva")}</span>
+              <code title={biblioteca.activeRoot}>{biblioteca.activeRoot}</code>
+              {biblioteca.restartRequired && (
+                <>
+                  <span>{t("modelos.bibliotecaProxima")}</span>
+                  <code title={biblioteca.nextRoot}>{biblioteca.nextRoot}</code>
+                </>
+              )}
+              <p>{t("modelos.bibliotecaSemMover")}</p>
+              {biblioteca.restartRequired && (
+                <p className="model-library-restart">{t("modelos.bibliotecaReinicio")}</p>
+              )}
+            </div>
+            <button type="button" onClick={() => void escolherBiblioteca()}>
+              <Icon name="folder" />
+              {t("modelos.escolherBiblioteca")}
+            </button>
+          </section>
+        )}
+
         {error !== null && (
           <div className="model-fault" role="alert">
             <Icon name="warning" />
@@ -329,6 +375,26 @@ export function ModelManager({ onClose, onLoaded }: Props) {
               />
             </label>
             <div className="model-families">
+              {visionModel !== null && (
+                <section className="model-family">
+                  <header className="model-family-head">
+                    <span className="model-family-name">{t("modelos.visaoLocal")}</span>
+                    <span className="model-family-meta">{t("modelos.visaoRecomendada")}</span>
+                  </header>
+                  <p className="model-vision-note">{t("modelos.visaoDescricao")}</p>
+                  <div className="model-variants">
+                    <VisionModelRow
+                      model={visionModel}
+                      job={trabalho(visionModel.id)}
+                      fault={faults[visionModel.id] ?? ""}
+                      acting={acting === visionModel.id}
+                      onDownload={() => void download(visionModel.id)}
+                      onCancel={() => void cancel(visionModel.id)}
+                      onRemove={() => void remove(visionModel.id)}
+                    />
+                  </div>
+                </section>
+              )}
               {families.map((family) => {
                 const auto = family.variants.filter((model) => model.routable);
                 const extra = family.variants.filter((model) => !model.routable);
@@ -389,13 +455,28 @@ export function ModelManager({ onClose, onLoaded }: Props) {
         ) : (
           <div className="model-variants">
             {mine.map(row)}
+            {visionModel !== null &&
+              (visionModel.downloadedBytes > 0 || visionModel.partialBytes > 0) && (
+                <VisionModelRow
+                  model={visionModel}
+                  job={trabalho(visionModel.id)}
+                  fault={faults[visionModel.id] ?? ""}
+                  acting={acting === visionModel.id}
+                  onDownload={() => void download(visionModel.id)}
+                  onCancel={() => void cancel(visionModel.id)}
+                  onRemove={() => void remove(visionModel.id)}
+                />
+              )}
             {!lido && error === null && (
               <>
                 <Esqueleto />
                 <p className="sheet-note">{t("geral.carregando")}</p>
               </>
             )}
-            {lido && mine.length === 0 && (
+            {lido &&
+              mine.length === 0 &&
+              (visionModel === null ||
+                (visionModel.downloadedBytes === 0 && visionModel.partialBytes === 0)) && (
               <p className="sheet-note">{t("modelos.nenhumDisco")}</p>
             )}
           </div>
@@ -511,6 +592,91 @@ function VariantRow({
         </div>
       )}
 
+      {fault !== "" && <p className="model-variant-fault">{fault}</p>}
+    </div>
+  );
+}
+
+interface VisionRowProps {
+  model: ModelStatus;
+  job: Job<Fase> | undefined;
+  fault: string;
+  acting: boolean;
+  onDownload: () => void;
+  onCancel: () => void;
+  onRemove: () => void;
+}
+
+function VisionModelRow({
+  model,
+  job,
+  fault,
+  acting,
+  onDownload,
+  onCancel,
+  onRemove,
+}: VisionRowProps) {
+  const t = useT();
+  const { id: idioma } = useIdioma();
+  const interrupted = model.partialBytes > 0 && !model.complete;
+
+  return (
+    <div className="model-variant">
+      <div className="model-variant-head">
+        <span className="model-quant">{model.display}</span>
+        <span className="model-auto">{t("modelos.visaoRecomendada")}</span>
+        {!model.complete && (
+          <span className="model-size">{bytes(model.totalBytes, idioma)}</span>
+        )}
+        {model.complete && (
+          <span className="model-state ready">
+            <Icon name="check" />
+            {t("modelos.visaoAutomatica")}
+          </span>
+        )}
+      </div>
+      {job !== undefined ? (
+        <BarraDeTrabalho
+          fase={
+            job.fase === null
+              ? ""
+              : job.fase === "apoio"
+                ? job.arquivo ?? ""
+                : t(`modelos.${job.fase}`)
+          }
+          feito={job.feito}
+          total={job.total}
+          velocidade={job.velocidade}
+          contavel={job.fase !== "apoio"}
+          aoCancelar={onCancel}
+          rotuloCancelar={t("modelos.cancelar", { nome: model.display })}
+        />
+      ) : (
+        <div className="model-actions">
+          {!model.complete && (
+            <button
+              type="button"
+              className="primary"
+              disabled={acting}
+              onClick={onDownload}
+            >
+              <Icon name="download" />
+              {interrupted ? t("modelos.continuar") : t("modelos.baixar")}
+            </button>
+          )}
+          {(model.downloadedBytes > 0 || interrupted) && (
+            <button
+              type="button"
+              className="danger icon-only"
+              disabled={acting}
+              onClick={onRemove}
+              aria-label={t("modelos.excluir", { nome: model.display })}
+            >
+              <Icon name="trash" />
+            </button>
+          )}
+        </div>
+      )}
       {fault !== "" && <p className="model-variant-fault">{fault}</p>}
     </div>
   );

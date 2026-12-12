@@ -626,11 +626,27 @@ const RESERVA_APOIO: u64 = 128 * 1024 * 1024;
 /// baixar de novo. O maior dos dois vence: uma tentativa interrompida pode ter
 /// publicado o peso e parado num apoio, ou deixado o `.part` maior que nada.
 pub fn falta_para_fechar(root: &Path, spec: &ModelSpec) -> u64 {
-    let peso = catalog::model_dir(root, spec).join(spec.weights_file);
-    let ja_escrito = catalog::Assinatura::de_arquivo(&peso)
+    let dir = catalog::model_dir(root, spec);
+    let peso = dir.join(spec.weights_file);
+    let pesos_escritos = catalog::Assinatura::de_arquivo(&peso)
         .bytes()
         .max(catalog::Assinatura::de_arquivo(&part_path(&peso)).bytes());
-    spec.weights_bytes.saturating_add(RESERVA_APOIO).saturating_sub(ja_escrito)
+    let apoio_escrito: u64 = spec
+        .support_files
+        .iter()
+        .map(|arquivo| {
+            let alvo = dir.join(arquivo);
+            if catalog::support_ok(&alvo) {
+                catalog::Assinatura::de_arquivo(&alvo).bytes()
+            } else {
+                catalog::Assinatura::de_arquivo(&part_path(&alvo)).bytes()
+            }
+        })
+        .sum();
+    spec.weights_bytes
+        .saturating_sub(pesos_escritos)
+        .saturating_add(spec.support_bytes.saturating_sub(apoio_escrito))
+        .saturating_add(RESERVA_APOIO)
 }
 
 /// A resposta do volume antes de o primeiro byte sair da máquina: `Some((livre,
@@ -742,6 +758,30 @@ pub fn remove_weights(root: &Path, spec: &ModelSpec) -> anyhow::Result<()> {
             })?;
         }
     }
+    let all_specs = catalog::CATALOG
+        .iter()
+        .chain(catalog::EMBEDS.iter())
+        .chain(std::iter::once(catalog::find_visao()));
+    for file in spec.support_files {
+        let shared = all_specs.clone().any(|other| {
+            other.id != spec.id
+                && other.dir == spec.dir
+                && other.support_files.contains(file)
+        });
+        if !shared {
+            let target = dir.join(file);
+            for path in [target.clone(), part_path(&target)] {
+                if path.is_file() {
+                    std::fs::remove_file(&path).map_err(|e| {
+                        anyhow::anyhow!(tr(
+                            "erros.falhaApagar",
+                            &[("caminho", &path.display().to_string()), ("detalhe", &e.to_string())]
+                        ))
+                    })?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -844,6 +884,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn removing_vision_model_also_removes_its_projector() {
+        let dir = std::env::temp_dir().join(format!("aether-remove-vision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spec = catalog::find_visao();
+        let sub = catalog::model_dir(&dir, spec);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(spec.weights_file), b"weights").unwrap();
+        std::fs::write(sub.join(spec.support_files[0]), b"projector").unwrap();
+
+        remove_weights(&dir, spec).unwrap();
+
+        assert!(!sub.join(spec.weights_file).exists());
+        assert!(!sub.join(spec.support_files[0]).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A conta da remessa desconta o que a tentativa anterior deixou em disco: a
     /// retomada não paga duas vezes pelos mesmos bytes, e o maior entre o peso
     /// publicado e o `.part` vence — uma tentativa que publicou o peso e morreu num
@@ -873,6 +930,32 @@ mod tests {
             falta_para_fechar(&raiz, spec),
             spec.weights_bytes + RESERVA_APOIO - 4 * um_mib,
             "o maior dos dois conta: os 4 MiB, não os 1 MiB do resíduo"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn a_conta_da_remessa_inclui_o_projetor_multimodal() {
+        let raiz = std::env::temp_dir().join(format!(
+            "aether-conta-visao-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let spec = catalog::find_visao();
+        let pasta = catalog::model_dir(&raiz, spec);
+        std::fs::create_dir_all(&pasta).unwrap();
+        let suporte = pasta.join(spec.support_files[0]);
+        let parcial = part_path(&suporte);
+        let um_mib = 1024 * 1024;
+
+        assert_eq!(
+            falta_para_fechar(&raiz, spec),
+            spec.weights_bytes + spec.support_bytes + RESERVA_APOIO
+        );
+        std::fs::write(&parcial, vec![0u8; um_mib as usize]).unwrap();
+        assert_eq!(
+            falta_para_fechar(&raiz, spec),
+            spec.weights_bytes + spec.support_bytes + RESERVA_APOIO - um_mib
         );
         let _ = std::fs::remove_dir_all(&raiz);
     }

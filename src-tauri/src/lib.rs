@@ -35,6 +35,7 @@ use tokio::sync::broadcast::error::RecvError;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let config_path = Arc::new(app.path().app_config_dir()?.join("mcp.json"));
@@ -58,7 +59,10 @@ pub fn run() {
             // é criada na abertura, como em `conversas.rs`: pasta ausente é base
             // vazia, e a primeira escrita é quem a faz existir.
             let base_path = app.path().app_config_dir()?.join(ai::base::PASTA);
-            let models_root = app.path().app_local_data_dir()?.join("models");
+            let models_root_config_path = app.path().app_config_dir()?.join("model-library.json");
+            let default_models_root = app.path().app_local_data_dir()?.join("models");
+            let models_root =
+                ai::biblioteca::carregar(&models_root_config_path, &default_models_root)?;
             // A mesma lista serve os dois motores nativos: é ao lado do
             // executável que `build.rs` publica a ggml e a sherpa-onnx.
             let dlls = pastas_de_dll(app);
@@ -130,6 +134,7 @@ pub fn run() {
                 config_path,
                 segredos,
                 ai,
+                models_root_config_path,
                 pastas,
                 pastas_path,
                 rede_path,
@@ -154,6 +159,9 @@ pub fn run() {
             // NSIS registra. Entregada uma vez, aqui, porque nem a ferramenta nem
             // a agenda devem calcular um segundo identificador.
             local::notificar::instalar(&app.config().identifier);
+            // O provedor opcional de visão usa o mesmo cadastro cifrado dos
+            // provedores remotos e só é chamado quando a pessoa pede visão online.
+            ai::provedores::instalar(app.path().app_config_dir()?.join(ai::provedores::ARQUIVO_VISAO));
             // A agenda mora na mesma pasta de configuração que as outras escolhas
             // gravadas, e a raiz é calculada aqui uma vez: duas contas fariam dois
             // arquivos e uma tela que mostra metade do que o relógio disparou.
@@ -164,7 +172,10 @@ pub fn run() {
             tarefas::instalar(&handle);
             // O mesmo acordo dos agentes de fundo: um fio para o aplicativo, nascido
             // aqui, dormindo até o primeiro agente ser criado pela conversa.
-            agentes::instalar(&handle);
+            agentes::instalar(
+                &handle,
+                app.path().app_config_dir()?.join("agentes.json"),
+            )?;
             let mut events = manager.subscribe();
             let relogio = handle.clone();
             let clip_handle = handle.clone();
@@ -267,6 +278,10 @@ pub fn run() {
             commands::ligacoes_layout,
             commands::set_locale,
             commands::ai_status,
+            commands::model_library_settings,
+            commands::model_library_set,
+            commands::vision_model_status,
+            commands::vision_local_descrever,
             commands::ai_ajustar,
             commands::model_download,
             commands::model_download_cancel,
@@ -283,13 +298,21 @@ pub fn run() {
             commands::tarefa_remover,
             commands::agentes_listar,
             commands::agente_parar,
+            commands::agente_pausar,
+            commands::agente_retomar,
             commands::agente_remover,
             commands::agenda_listar,
             commands::agenda_criar,
             commands::agenda_cancelar,
             commands::conversas_listar,
             commands::conversa_nova,
+            commands::conversa_criar_em_fundo,
+            commands::visao_estado,
+            commands::visao_salvar,
+            commands::visao_descrever,
+            commands::imagem_ocr,
             commands::conversa_abrir,
+            commands::conversa_ler,
             commands::conversa_renomear,
             commands::conversa_apagar,
             commands::voz_estado,
