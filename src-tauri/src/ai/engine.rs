@@ -145,6 +145,14 @@ pub trait Gerador {
     /// Se a contagem de tokens é estimada. A tela diz "≈" quando é, porque um
     /// número contado de longe não é a medida que o servidor fez.
     fn conta_estimada(&self) -> bool;
+    /// Se o gerador continua um texto já começado no fim do prompt. A placa e o
+    /// prompt cru continuam; uma API de chat não tem onde pôr esse começo (a
+    /// resposta dela sempre abre do zero), e o laço não força a chamada por
+    /// prefixo quando a resposta é `false` — as chamadas dela já chegam inteiras,
+    /// pelo campo nativo.
+    fn aceita_prefixo(&self) -> bool {
+        true
+    }
     fn gerar(
         &mut self,
         prompt: &Prompt,

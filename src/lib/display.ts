@@ -2,6 +2,8 @@ import type { Traduzir } from "./i18n";
 import type {
   Alojamento,
   AgenteCartao,
+  AgentMode,
+  EstadoCorrente,
   FonteMemoria,
   GeneroVoz,
   ModoMemoria,
@@ -10,6 +12,7 @@ import type {
   StopReason,
   ToolEffect,
   ToolInfo,
+  VeredictoAcao,
   VistaPar,
 } from "./types";
 
@@ -100,6 +103,53 @@ export const ESTADO_AGENTE_KEY: Record<AgenteCartao["estado"], string> = {
   parado: "agentes.parado",
   erro: "agentes.erro",
 };
+
+/// Por que a chamada terminou onde terminou, segundo o portão. O núcleo escreve a
+/// palavra de máquina na folha e a tela traduz: é assim que uma linha gravada em
+/// português continua legível em inglês, e é assim que as quatro recusas aparecem
+/// com o mesmo peso de um sucesso em vez de sumirem da lista.
+export const VEREDICTO_KEY: Record<VeredictoAcao, string> = {
+  permitida: "registro.veredicto.permitida",
+  aprovada: "registro.veredicto.aprovada",
+  "negada-modo": "registro.veredicto.negada-modo",
+  "negada-card": "registro.veredicto.negada-card",
+  cancelada: "registro.veredicto.cancelada",
+  "caiu-card": "registro.veredicto.caiu-card",
+};
+
+/// A confiança que valia no momento do ato, não a de agora. A folha responde «o que
+/// ele pôde fazer», e isso só faz sentido com o modo escrito na linha.
+export const MODO_ACAO_KEY: Record<AgentMode, string> = {
+  plan: "confianca.observar",
+  default: "confianca.perguntar",
+  "auto-accept": "confianca.aceitar",
+  auto: "confianca.confiar",
+  "full-access": "confianca.total",
+};
+
+/// O selo da corrente de hashes. Os quatro estados têm frase própria porque a
+/// diferença entre eles é o que se faz depois: `cortada` é a poda prevista,
+/// `rompida` é o arquivo que alguém mexeu.
+export const CORRENTE_KEY: Record<EstadoCorrente, string> = {
+  vazia: "registro.estado.vazia",
+  integra: "registro.estado.integra",
+  cortada: "registro.estado.cortada",
+  rompida: "registro.estado.rompida",
+};
+
+/// O nome legível de uma ferramenta da folha. As do computador têm título nosso; as
+/// de servidor de terceiros só têm o nome que o servidor anunciou, e a tela
+/// humaniza em vez de inventar uma tradução.
+export function acaoTitulo(t: Traduzir, ferramenta: string): string {
+  const chave = `ferramentas.${camelCase(ferramenta)}.titulo`;
+  const titulo = t(chave);
+  return titulo === chave ? humanize(ferramenta) : titulo;
+}
+
+/// "escrever_arquivo" → "escreverArquivo", a forma que a chave de idioma usa.
+function camelCase(nome: string): string {
+  return nome.replace(/_([a-z0-9])/g, (_, letra: string) => letra.toUpperCase());
+}
 
 /// Unidades binárias com o separador decimal do idioma escolhido.
 export function bytes(quantidade: number, idioma: string): string {

@@ -36,6 +36,30 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             {
+              name: "gramaticas",
+              priority: 7,
+              /// Cada `lang-*`, cada `legacy-modes/mode/*` e o lezer do próprio
+              /// idioma só são chamados quando um arquivo daquela extensão abre:
+              /// `src/components/EditorDeCodigo.tsx` monta a gramática por
+              /// `import()`. Agrupar tudo aqui deixa o núcleo do editor à parte, e
+              /// o Python não pesa num projeto Rust.
+              test: (id) =>
+                /[\\/]@codemirror[\\/](lang-|legacy-modes[\\/])/.test(id) ||
+                (/[\\/]@lezer[\\/]/.test(id) &&
+                  !/[\\/]@lezer[\\/](common|highlight)[\\/]/.test(id)),
+              maxSize: 90_000,
+            },
+            {
+              name: "editor",
+              priority: 5,
+              /// CodeMirror, o xterm e o resto do editor só existem na IDE,
+              /// que é um `import()` atrasado. Sem este grupo eles caem no
+              /// `vendor`, que a entrada já importa — e abrir o app passava a
+              /// custar um megabyte de coisa que a pessoa talvez nunca use.
+              /// Os pacotes de apoio entram junto porque nada mais os alcança.
+              test: /[\\/](@codemirror|@lezer|@xterm|w3c-keyname|style-mod|crelt)[\\/]/,
+            },
+            {
               name: "react",
               priority: 4,
               test: /[\\/](react|react-dom|scheduler)[\\/]/,

@@ -14,6 +14,7 @@ export type TelaAjuste =
   | "voz"
   | "idioma"
   | "agenda"
+  | "acoes"
   | "agentes"
   | "bancada";
 
@@ -59,6 +60,7 @@ export const SECOES: { chave: string; itens: Tela[] }[] = [
     itens: [
       { tela: "idioma", chave: "idioma.titulo", icon: "globe" },
       { tela: "agenda", chave: "agenda.titulo", icon: "clock" },
+      { tela: "acoes", chave: "registro.titulo", icon: "shield" },
       { tela: "agentes", chave: "agentes.titulo", icon: "nodes" },
       { tela: "bancada", chave: "bancada.titulo", icon: "bancada" },
     ],

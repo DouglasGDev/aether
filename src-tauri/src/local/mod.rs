@@ -8,10 +8,13 @@
 
 pub mod arquivos;
 pub mod base;
+pub mod controle;
+pub mod janela;
 pub mod memoria;
 pub mod navegador;
 pub mod notificar;
 pub mod pastas;
+pub mod proprio;
 pub mod sistema;
 pub mod tela;
 pub mod terminal;
@@ -304,6 +307,18 @@ fn catalogo_base() -> Vec<Ferramenta> {
     // catálogo base é criar uma segunda lista que o cadastro, a allowlist e o
     // gate não conhecem.
     .chain(crate::agentes::ferramentas())
+    // O painel da máquina entra encadeado pela mesma razão das outras duas: declarar
+    // fora daqui é criar uma segunda lista que o cadastro, a allowlist e o gate não
+    // conhecem. Ler a máquina já era (`info_sistema`); o que faltava era mexer nela
+    // pela API do próprio Windows, e não por teclado sintético — que cairia no
+    // aplicativo em foco, que num turno com jogo em tela cheia é o jogo.
+    .chain(controle::ferramentas())
+    // As janelas são o outro lado do mesmo degrau: `controle` mexe no que a máquina
+    // tem (som, tela, sessão de mídia) e `janela` mexe no que ela mostra. As duas
+    // entram encadeadas pelos mesmos motivos de acima, e a de janela é a única que
+    // tem uma porta `ReadOnly`, para que um turno em Plano possa ver a área de
+    // trabalho antes de tocar nela.
+    .chain(janela::ferramentas())
     .collect()
 }
 
@@ -436,6 +451,19 @@ pub fn executar(
         // abrir soquete: um nome decorado não passa pelo catálogo.
         "ler_pagina" => navegador::ler(&args, parada),
         "capturar_tela" => tela::capturar(&args, parada),
+        // O painel da máquina: volume, brilho, mídia e bloqueio. As quatro falam com
+        // o Windows pela API do próprio Windows, e cada uma devolve o estado medido
+        // depois de escrever — não o pedido. A guarda lê a lista do próprio módulo em
+        // vez de copiar os quatro nomes: assim é impossível o catálogo oferecer uma
+        // porta que o despacho não conhece, que é o erro que estes nomes teriam se
+        // alguém acrescentasse uma quinta ferramenta e esquecesse esta linha.
+        painel if controle::FERRAMENTAS.contains(&painel) => {
+            controle::executar(painel, &args)
+        }
+        // A mesma forma de amarrar catálogo e despacho que `controle` usa: as três
+        // portas de janela existem enquanto existirem na lista do módulo, e não até
+        // alguém lembrar de copiar os nomes para cá.
+        j if janela::FERRAMENTAS.contains(&j) => janela::executar(j, &args),
         outra => {
             // O nome errado e o nome bloqueado são fatos diferentes, e o modelo
             // só corrige o primeiro se a resposta disser quais são as ferramentas.
@@ -503,8 +531,80 @@ mod tests {
         assert!(texto.contains("computador__escrever_arquivo"), "{texto}");
     }
 
+    /// Uma ferramenta do painel que existe no catálogo mas não no despacho chegaria ao
+    /// modelo, ele a chamaria, e a resposta seria a lista de nomes — o assistente
+    /// concluiria que a capacidade nunca existiu. Este teste dirige a porta de verdade
+    /// com um nível que recusa antes de falar com o Windows, então prova o despacho sem
+    /// mexer na máquina de quem corre a suíte. Só uma das quatro entra de propósito: a
+    /// guarda cobre as quatro pela mesma lista, e `travar_tela` não tem argumento que
+    /// recuse antes de bloquear a sessão de quem está lendo isto.
     #[test]
-    fn o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_sistema_e_aviso() {
+    fn as_portas_do_painel_chegam_no_despacho_pelo_nome() {
+        let pastas = pastas::Pastas::default();
+        let memoria = memoria();
+        for nome in ["ajustar_volume", "ajustar_brilho"] {
+            let erro = executar(
+                nome,
+                json!({ "nivel": 400 }),
+                &pastas,
+                &memoria,
+                &deposito("painel"),
+                None,
+            )
+            .expect_err("nível fora da faixa não escreve");
+            let texto = format!("{erro:#}");
+            // O número pedido só aparece na recusa da faixa, e nunca na lista de
+            // nomes: é assim que a asserção independe do idioma escolhido.
+            assert!(texto.contains("400"), "{nome}: {texto}");
+            assert!(
+                !texto.contains(&format!("{CONECTOR}__ler_arquivo")),
+                "{nome} caiu na lista de nomes em vez da porta: {texto}"
+            );
+        }
+        let erro = executar(
+            "controlar_midia",
+            json!({ "ato": "chutar" }),
+            &pastas,
+            &memoria,
+            &deposito("painel-midia"),
+            None,
+        )
+        .expect_err("ato inexistente não fala com o player");
+        let texto = format!("{erro:#}");
+        assert!(texto.contains("pausar"), "{texto}");
+        assert!(!texto.contains(&format!("{CONECTOR}__ler_arquivo")), "{texto}");
+    }
+
+    /// As três portas de janela entram pelo mesmo portão do catálogo, e a que não tem
+    /// argumento obrigatório não pode ser dirigida num teste sem ler as janelas reais de
+    /// quem corre a suíte — títulos de conversa alheia não vão para um log. `janelas_abertas`
+    /// fica de fora de propósito; as duas que exigem `janela` recusam antes de falar com o
+    /// Windows, e é por aí que o despacho é conferido.
+    #[test]
+    fn as_portas_de_janela_chegam_no_despacho_pelo_nome() {
+        let pastas = pastas::Pastas::default();
+        let memoria = memoria();
+        for nome in ["organizar_janela", "fechar_janela"] {
+            let erro = executar(
+                nome,
+                Value::Object(Default::default()),
+                &pastas,
+                &memoria,
+                &deposito("janela"),
+                None,
+            )
+            .expect_err("pedido sem janela não age");
+            let texto = format!("{erro:#}");
+            assert!(texto.contains("janela"), "{nome}: {texto}");
+            assert!(
+                !texto.contains(&format!("{CONECTOR}__ler_arquivo")),
+                "{nome} caiu na lista de nomes em vez da porta: {texto}"
+            );
+        }
+    }
+
+    #[test]
+    fn o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_sistema_aviso_e_painel() {
         let nomes: Vec<&str> = catalogo().iter().map(|f| f.nome).collect();
         for esperado in [
             "ler_arquivo",
@@ -525,6 +625,13 @@ mod tests {
             "criar_tarefa",
             "listar_tarefas",
             "cancelar_tarefa",
+            "ajustar_volume",
+            "ajustar_brilho",
+            "controlar_midia",
+            "travar_tela",
+            "janelas_abertas",
+            "organizar_janela",
+            "fechar_janela",
             "agente_criar",
             "agente_listar",
             "agente_resultado",
@@ -534,10 +641,11 @@ mod tests {
         ] {
             assert!(nomes.contains(&esperado), "falta {esperado}");
         }
-        // Vinte e quatro, e não vinte e seis: `buscar_na_web` e `ler_pagina` não
-        // estão aqui porque a rede está desligada neste processo. O número é a
-        // prova de que desligado significa ausente, e não presente-e-recusando.
-        assert_eq!(nomes.len(), 24);
+        // Trinta e uma, e não trinta e quatro: `buscar_na_web` e `ler_pagina` não estão
+        // aqui porque a rede está desligada neste processo. O número é a prova de que
+        // desligado significa ausente, e não presente-e-recusando — e é aqui que uma
+        // ferramenta declarada no módulo e esquecida no encadeamento aparece faltando.
+        assert_eq!(nomes.len(), 31);
         assert!(!nomes.contains(&"buscar_na_web"), "a rede ligou sozinha no catálogo");
         assert!(!nomes.contains(&"ler_pagina"), "a rede ligou sozinha no catálogo");
     }
@@ -549,8 +657,8 @@ mod tests {
     fn a_rede_ligada_e_a_unica_escolha_que_tira_ferramenta_do_catalogo() {
         let desligada = catalogo_com_rede(&web::Rede { ativa: false });
         let ligada = catalogo_com_rede(&web::Rede { ativa: true });
-        assert_eq!(desligada.len(), 24, "catálogo com a rede desligada");
-        assert_eq!(ligada.len(), 26, "a rede ligada não trouxe as duas ferramentas");
+        assert_eq!(desligada.len(), 31, "catálogo com a rede desligada");
+        assert_eq!(ligada.len(), 33, "a rede ligada não trouxe as duas ferramentas");
         let novas: Vec<&str> = ligada
             .iter()
             .map(|f| f.nome)
@@ -644,12 +752,19 @@ mod tests {
     }
 
     #[test]
-    fn so_apagar_e_destrutivo_e_so_leitura_e_read_only() {
+    fn so_apagar_travar_e_fechar_sao_destrutivos_e_so_leitura_e_read_only() {
         for ferramenta in catalogo() {
             let esperado = match ferramenta.nome {
-                "apagar" => ToolEffect::Destructive,
+                // `travar_tela` não apaga dado nenhum, mas fecha a sessão de quem
+                // mandou, e `fechar_janela` não apaga arquivo nenhum mas leva junto o
+                // documento não salvo. As duas são `Destructive` pela régua de `apagar`:
+                // o que se perde não tem volta dentro do próprio turno.
+                "apagar" | "travar_tela" | "fechar_janela" => ToolEffect::Destructive,
+                // `janelas_abertas` é a única leitura de janela: olhar a lista não
+                // move nada, e é ela que um turno em Plano usa antes de tocar.
                 "ler_arquivo" | "listar_pasta" | "buscar_texto" | "buscar_memoria"
                 | "ler_resultado" | "info_sistema" | "listar_tarefas" | "capturar_tela"
+                | "janelas_abertas"
                 | "agente_listar" | "agente_resultado" | "agente_concluir" => {
                     ToolEffect::ReadOnly
                 }

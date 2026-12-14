@@ -5,7 +5,7 @@
 //! índice leve ao lado — a tela lista títulos e datas sem ler histórico nenhum,
 //! e um turno grava só a conversa que mudou.
 //!
-//! Três decisões que não são cosméticas:
+//! Quatro decisões que não são cosméticas:
 //!
 //! - **O título vem da conversa.** Uma conversa nova não tem título: ele nasce
 //!   da primeira linha do primeiro pedido, e um título que a pessoa escreveu não
@@ -16,6 +16,11 @@
 //! - **Trocar de conversa esquece o motor.** O buffer vivo é o da conversa
 //!   ativa; quem troca carrega o histórico do arquivo e manda o motor esquecer
 //!   o KV, porque o cache da conversa anterior não é prefixo desta.
+//! - **Cada conversa tem a própria pasta.** O projeto que a IDE abre é o da
+//!   conversa que está na tela, e o agente trabalha nela — chat, editor e
+//!   pastas concedidas são um estado só, não três janelas que divergem. A
+//!   pasta mora na conversa porque foi ela que a escolheu; a *permissão* de
+//!   mexer nela continua morando só em `pastas.json`.
 
 use crate::ai::ChatMessage;
 use crate::ai::compactacao::Resumo;
@@ -37,6 +42,12 @@ pub struct Ficha {
     pub id: String,
     /// Vazio até a primeira mensagem — ou até a pessoa nomear.
     pub titulo: String,
+    /// A pasta em que esta conversa trabalha. Vem no índice porque é ela que a
+    /// lista mostra e que a IDE tem de abrir no instante em que a pessoa troca de
+    /// conversa — esperar o arquivo inteiro para saber onde ele mora seria a
+    /// tela ler um histórico de dezenas de megabytes por um caminho.
+    #[serde(default)]
+    pub pasta: Option<PathBuf>,
     pub criada: u64,
     pub atualizada: u64,
     pub mensagens: usize,
@@ -52,6 +63,12 @@ pub struct Conversa {
     /// título automático — nem quando o histórico é limpo.
     #[serde(default)]
     pub nomeada: bool,
+    /// A pasta desta conversa: o projeto que a IDE abre quando ela está na tela,
+    /// e o diretório onde o agente trabalha. `None` é conversa sem lugar — a
+    /// conversa que nasceu de um pedido e ainda não foi apontada para nenhum
+    /// diretório. Não é autorização: autorizar é o papel de `pastas.json`.
+    #[serde(default)]
+    pub pasta: Option<PathBuf>,
     pub criada: u64,
     pub atualizada: u64,
     pub mensagens: Vec<ChatMessage>,
@@ -77,6 +94,7 @@ impl Conversa {
         Ficha {
             id: self.id.clone(),
             titulo: self.titulo.clone(),
+            pasta: self.pasta.clone(),
             criada: self.criada,
             atualizada: self.atualizada,
             mensagens: self.mensagens.len(),
@@ -285,6 +303,7 @@ impl Conversas {
             id: novo_id(),
             titulo: String::new(),
             nomeada: false,
+            pasta: None,
             criada: agora(),
             atualizada: agora(),
             mensagens: Vec::new(),
@@ -308,6 +327,7 @@ impl Conversas {
             id: novo_id(),
             titulo: String::new(),
             nomeada: false,
+            pasta: None,
             criada: agora(),
             atualizada: agora(),
             mensagens: Vec::new(),
@@ -381,6 +401,47 @@ impl Conversas {
         indice.conversas[pos] = ficha.clone();
         self.salvar_indice(&indice)?;
         Ok(ficha)
+    }
+
+    /// Aponta a conversa para a pasta onde ela trabalha — ou, com `None`, diz que
+    /// ela não tem pasta. O caminho chega canonicalizado e provado como pasta
+    /// que existe: quem chama é `commands::abrir_pasta`, que tem as `Pastas` na
+    /// mão. Esta função não autoriza nada; ela lembra.
+    ///
+    /// O lock é o mesmo de `renomear` e `gravar`: ler o arquivo, mudar um campo e
+    /// regrava-lo é uma troca, e dois donos fazendo a troca no mesmo instante
+    /// perdem a escrita um do outro.
+    pub fn definir_pasta(&self, id: &str, pasta: Option<PathBuf>) -> Result<Ficha> {
+        if !id_valido(id) {
+            bail!(tr("erros.conversaIdInvalido", &[("id", id)]));
+        }
+        let caminho = arquivo(&self.raiz, id);
+        let mut indice = trava_estado(&self.indice);
+        let Some(pos) = indice.conversas.iter().position(|f| f.id == id) else {
+            bail!(tr("erros.conversaDesconhecida", &[("id", id)]));
+        };
+        let mut conversa: Conversa = ler_json(&caminho)?;
+        if conversa.pasta == pasta {
+            // Sem mudança não há escrita: apontar a pasta corre a cada troca de
+            // conversa, e o arquivo de uma conversa longa é dezenas de megabytes —
+            // regravar um valor que não mudou é o trabalho que congela a janela.
+            return Ok(indice.conversas[pos].clone());
+        }
+        conversa.pasta = pasta;
+        gravar_json(&caminho, &conversa)?;
+        let ficha = conversa.ficha();
+        indice.conversas[pos] = ficha.clone();
+        self.salvar_indice(&indice)?;
+        Ok(ficha)
+    }
+
+    /// A pasta de uma conversa, lida do índice — sem ler o histórico. É o que a
+    /// IDE precisa ao trocar de conversa e o que o turno diz ao modelo como
+    /// diretório de trabalho. `None` é conversa sem pasta, ou que não está na
+    /// lista: ninguém ganha projeto por engano.
+    pub fn pasta_da(&self, id: &str) -> Option<PathBuf> {
+        let indice = trava_estado(&self.indice);
+        indice.conversas.iter().find(|f| f.id == id).and_then(|f| f.pasta.clone())
     }
 
     /// Grava o buffer vivo na conversa. O título automático acompanha o primeiro
@@ -614,6 +675,173 @@ mod testes {
     }
 
     #[test]
+    fn a_pasta_da_conversa_volta_do_disco_e_vai_para_o_indice() {
+        let conversas = temporaria("pasta");
+        let ficha = conversas.criar().unwrap();
+        assert_eq!(ficha.pasta, None, "conversa que acabou de nascer não tem pasta");
+
+        let real = PathBuf::from(r"C:\projetos\landing");
+        let apontada = conversas.definir_pasta(&ficha.id, Some(real.clone())).unwrap();
+        assert_eq!(apontada.pasta.as_deref(), Some(real.as_path()));
+        // A pasta mora na ficha porque é dela que a lista e a IDE precisam antes
+        // de ler o histórico inteiro.
+        assert_eq!(conversas.estado().conversas[0].pasta.as_deref(), Some(real.as_path()));
+        assert_eq!(conversas.pasta_da(&ficha.id).as_deref(), Some(real.as_path()));
+
+        // Outro dono, lendo do disco: é o que acontece ao reabrir o aplicativo.
+        let reaberto = Conversas::novo(conversas.raiz.clone());
+        assert_eq!(reaberto.estado().conversas[0].pasta.as_deref(), Some(real.as_path()));
+
+        // Tirar a pasta é uma escrita como outra qualquer.
+        let solta = reaberto.definir_pasta(&ficha.id, None).unwrap();
+        assert_eq!(solta.pasta, None);
+        assert_eq!(reaberto.pasta_da(&ficha.id), None);
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn reapontar_a_mesma_pasta_nao_reescreve_a_conversa() {
+        let conversas = temporaria("pasta-igual");
+        let ficha = conversas.criar().unwrap();
+        let real = PathBuf::from(r"C:\projetos\landing");
+        conversas.definir_pasta(&ficha.id, Some(real.clone())).unwrap();
+
+        let caminho = arquivo(&conversas.raiz, &ficha.id);
+        let antes = std::fs::metadata(&caminho).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        // Trocar de conversa passa por aqui de novo, e o arquivo de uma conversa
+        // longa é dezenas de megabytes: reescrever um valor que não mudou é o
+        // tipo de trabalho que congela a thread da janela.
+        conversas.definir_pasta(&ficha.id, Some(real)).unwrap();
+        let depois = std::fs::metadata(&caminho).unwrap().modified().unwrap();
+        assert_eq!(antes, depois, "a mesma pasta apontada de novo não pode regravar a conversa");
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn uma_conversa_de_antes_da_pasta_abre_e_ainda_recebe_uma() {
+        // Arquivo no formato antigo: sem a chave `pasta` em lugar nenhum. É o
+        // disco de quem já tinha conversas antes deste campo existir.
+        let raiz = std::env::temp_dir().join("aether-conversas-pasta-antiga");
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).unwrap();
+        let id = "aaaa-bbbb";
+        std::fs::write(
+            arquivo(&raiz, id),
+            format!(
+                r#"{{"id":"{id}","titulo":"velha","nomeada":true,"criada":1,"atualizada":2,"mensagens":[],"resumo":null}}"#
+            ),
+        )
+        .unwrap();
+        // Índice ilegível força a reconstrução pelo arquivo — o caminho que um
+        // `indice.json` de antes também percorre.
+        std::fs::write(raiz.join("indice.json"), "{ nao é json").unwrap();
+
+        let conversas = Conversas::novo(raiz.clone());
+        let ficha = &conversas.estado().conversas[0];
+        assert_eq!(ficha.id, id);
+        assert_eq!(ficha.pasta, None);
+        let trabalho = PathBuf::from(r"E:\trabalho");
+        let apontada = conversas
+            .definir_pasta(id, Some(trabalho.clone()))
+            .unwrap()
+            .pasta
+            .unwrap();
+        assert_eq!(apontada, trabalho);
+        assert_eq!(conversas.pasta_da("ffff-1"), None, "conversa fora da lista não tem pasta");
+        let conversas = Conversas::novo(raiz.clone());
+        assert_eq!(conversas.estado().conversas[0].pasta.as_deref(), Some(trabalho.as_path()));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn apontar_pasta_de_conversa_que_nao_existe_recusa() {
+        let conversas = temporaria("pasta-fora");
+        let ficha = conversas.criar().unwrap();
+        // Um id que não está na lista não ganha pasta — e não escreve na que está.
+        assert!(conversas.definir_pasta("ff00-1", Some(PathBuf::from(r"C:\x"))).is_err());
+        assert_eq!(conversas.pasta_da(&ficha.id), None, "a recusa escreveu na conversa que existe");
+        // Um id com separador de pasta é escrito fora da pasta das conversas: a
+        // mesma fronteira que `renomear` e `gravar` exigem.
+        assert!(conversas.definir_pasta("../malicioso", Some(PathBuf::from(r"C:\x"))).is_err());
+        let fora = conversas.raiz.parent().unwrap().join("malicioso.json");
+        assert!(!fora.exists(), "a recusa escreveu em {fora:?}");
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    /// A segunda porta do `id_valido` de `definir_pasta`: um índice escrito por
+    /// outra mão pode nomear uma conversa que não mora na pasta das conversas. Só
+    /// a procura no índice não segura isso — ela é justamente o que o arquivo
+    /// envenenado engana. Sem a guarda, o `../` do id vinge o caminho de um
+    /// arquivo fora da raiz e a conversa dele é regravada.
+    #[test]
+    fn um_id_forasteiro_no_indice_nao_escreve_fora_da_pasta_das_conversas() {
+        let raiz = std::env::temp_dir().join("aether-conversas-escape");
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).unwrap();
+        let id = "../aether-estrangeiro";
+        let fora = raiz.parent().unwrap().join("aether-estrangeiro.json");
+        let _ = std::fs::remove_file(&fora);
+        std::fs::write(
+            &fora,
+            r#"{"id":"alheio","titulo":"fora","criada":1,"atualizada":1,"mensagens":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            raiz.join("indice.json"),
+            format!(
+                r#"{{"ativa":null,"conversas":[{{"id":"{id}","titulo":"fora","criada":1,"atualizada":1,"mensagens":0}}]}}"#
+            ),
+        )
+        .unwrap();
+        let antes = std::fs::read_to_string(&fora).unwrap();
+
+        let conversas = Conversas::novo(raiz.clone());
+        assert_eq!(
+            conversas.estado().conversas.len(),
+            1,
+            "o índice plantado não foi lido: a recusa não prova nada"
+        );
+        assert!(conversas.definir_pasta(id, Some(PathBuf::from(r"C:\x"))).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&fora).unwrap(),
+            antes,
+            "apontar a pasta regravou um arquivo fora da pasta das conversas"
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+        let _ = std::fs::remove_file(&fora);
+    }
+
+    /// A chave que a tela lê é uma promessa feita aqui, não lá: `FichaConversa`
+    /// em `src/lib/types.ts` pede `pasta`, e um `#[serde]` mexido na ficha some o
+    /// chip da lista e a IDE que ia atrás da conversa — sem nenhum vermelho no
+    /// Rust, que continua comparando as próprias structs.
+    #[test]
+    fn a_ficha_promete_ao_disco_as_chaves_que_a_tela_ler() {
+        let conversas = temporaria("ficha-json");
+        let ficha = conversas.criar().unwrap();
+        let dita = serde_json::to_value(
+            conversas
+                .definir_pasta(&ficha.id, Some(PathBuf::from(r"C:\projetos\landing")))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            dita["pasta"],
+            r"C:\projetos\landing",
+            "a ficha mudou de chave: {dita}"
+        );
+        for chave in ["id", "titulo", "pasta", "criada", "atualizada", "mensagens"] {
+            assert!(dita.get(chave).is_some(), "a ficha não devolve {chave}: {dita}");
+        }
+        // Sem pasta é `null` na linha, não a chave ausente: a tela distingue os
+        // dois e um `undefined` viraria conversa sem lugar por engano.
+        let solta = serde_json::to_value(conversas.definir_pasta(&ficha.id, None).unwrap()).unwrap();
+        assert_eq!(solta["pasta"], serde_json::Value::Null);
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
     fn abrir_devolve_o_que_foi_gravado_inclusive_as_chamadas() {
         let conversas = temporaria("roundtrip");
         let ficha = conversas.criar().unwrap();
@@ -769,6 +997,7 @@ mod testes {
             assert!(conversas.apagar(id).is_err(), "{id}");
             assert!(conversas.gravar(id, &[], None).is_err(), "{id}");
             assert!(conversas.renomear(id, "x").is_err(), "{id}");
+            assert!(conversas.definir_pasta(id, None).is_err(), "{id}");
         }
         let _ = std::fs::remove_dir_all(&conversas.raiz);
     }
@@ -1008,6 +1237,7 @@ mod testes {
                 id: id.clone(),
                 titulo: String::new(),
                 nomeada: false,
+                pasta: None,
                 criada: agora(),
                 atualizada: agora(),
                 mensagens: Vec::new(),

@@ -85,6 +85,10 @@ impl Alvo {
     }
 }
 
+/// O template anda de mão em mão: o turno que responde por um serviço de fora
+/// larga o motor e continua renderizando com a gramática dos pesos que ele
+/// carregou — clonar é o que faz a cópia ser a mesma gramática, não outra.
+#[derive(Clone)]
 pub struct ChatTemplate {
     env: Environment<'static>,
 }
@@ -254,6 +258,34 @@ const PARAM_CLOSE: &str = concat!("</", "parameter>");
 /// fecha as chaves possíveis.
 pub fn inicio_de_chamada(nome: &str) -> String {
     format!("{CALL_OPEN}\n{FN_OPEN}{nome}>\n{PARAM_OPEN}\n")
+}
+
+/// Escreve uma chamada inteira na gramática que `parse_tool_calls` lê. É a volta
+/// de uma API que devolve a chamada nativa (o `tool_calls` da OpenAI, o
+/// `tool_use` da Anthropic): o laço do turno só conhece este texto, então a
+/// chamada estruturada vira ele, e o resto do caminho — gate, execução,
+/// histórico — é o de sempre.
+///
+/// Um texto que o leitor confundiria (que parece JSON, ou com espaço nas pontas,
+/// que o leitor apara) vai como string JSON: `parse_argument` tenta JSON primeiro
+/// e devolve a string intacta. Estruturas e escalares vão como JSON.
+pub fn escrever_chamada(nome: &str, argumentos: &serde_json::Value) -> String {
+    let mut texto = format!("{CALL_OPEN}\n{FN_OPEN}{nome}>\n");
+    if let Some(mapa) = argumentos.as_object() {
+        for (chave, valor) in mapa {
+            let escrito = match valor {
+                serde_json::Value::String(s)
+                    if s.trim() == s && serde_json::from_str::<serde_json::Value>(s).is_err() =>
+                {
+                    s.clone()
+                }
+                outro => outro.to_string(),
+            };
+            texto.push_str(&format!("{PARAM_OPEN}{chave}>\n{escrito}\n{PARAM_CLOSE}\n"));
+        }
+    }
+    texto.push_str(&format!("{FN_CLOSE}\n{CALL_CLOSE}"));
+    texto
 }
 
 /// Extrai as chamadas de ferramenta. O formato declarado pelo template é o XML
@@ -648,6 +680,28 @@ mod tests {
             c = CALL_OPEN, f = FN_OPEN, gt = ">", p = PARAM_OPEN,
             pc = PARAM_CLOSE, fc = FN_CLOSE, cc = CALL_CLOSE,
         )
+    }
+
+    /// A chamada nativa escrita pela casa volta idêntica pelo leitor do laço —
+    /// inclusive a string que parece número e o texto com quebra no fim.
+    #[test]
+    fn a_chamada_escrita_volta_igual_pelo_leitor() {
+        let argumentos = serde_json::json!({
+            "message": "olá mundo",
+            "numero_como_texto": "42",
+            "corpo": "linha 1\nlinha 2\n",
+            "n": 7,
+            "lista": [1, "a"],
+            "ligado": true,
+        });
+        let texto = format!("Vou rodar.\n{}", escrever_chamada("srv__run", &argumentos));
+        let calls = parse_tool_calls(&texto, NOMES);
+        assert_eq!(calls.len(), 1, "{texto}");
+        assert_eq!(calls[0].name, "srv__run");
+        assert_eq!(calls[0].arguments, argumentos);
+        assert!(chamada_pendente(&texto, NOMES).is_none());
+        let sem_argumento = escrever_chamada("srv__n", &serde_json::json!({}));
+        assert_eq!(parse_tool_calls(&sem_argumento, NOMES)[0].arguments, serde_json::json!({}));
     }
 
     #[test]

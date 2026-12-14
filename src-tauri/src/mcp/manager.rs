@@ -11,6 +11,7 @@ use crate::connectors::{
 use crate::idiomas::tr;
 use crate::local::{self, pastas::Pastas};
 use crate::permissions::{PermissionGate, ToolEffect};
+use crate::registro::Registro;
 use crate::state::{trava_escrita, trava_estado, trava_leitura};
 use anyhow::{Context, Result, anyhow, bail};
 use http::{HeaderName, HeaderValue};
@@ -116,10 +117,15 @@ pub struct McpManager {
 /// Os bancos entram porque o conector embutido é quem os executa: as duas
 /// famílias passam pelo mesmo gate e pela mesma fila de aprovação. Sem filtro
 /// aqui: a allowlist é aplicada na leitura, por `permitidas`.
+///
+/// O registro também entra, e é a única forma de a pessoa perguntar ao modelo
+/// «o que você fez na minha máquina?». Duas portas de leitura — o laço de conversa
+/// e o servidor publicado — precisam das mesmas duas linhas do mesmo arquivo.
 fn ferramentas_locais() -> Vec<ToolInfo> {
     let mut ferramentas: Vec<ToolInfo> = local::catalogo()
         .iter()
         .chain(bancos::ferramentas::catalogo().iter())
+        .chain(crate::registro::catalogo().iter())
         .map(|f| ToolInfo::local(local::CONECTOR, f))
         .collect();
     // Abrir a conexão MCP é uma ferramenta como as outras: o agente pede, o
@@ -153,6 +159,7 @@ impl McpManager {
         segredos: Arc<Segredos>,
         bancos_path: Arc<PathBuf>,
         derrame: Arc<PathBuf>,
+        registro: Arc<Registro>,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
         let registry = Arc::new(RwLock::new(registry));
@@ -164,6 +171,7 @@ impl McpManager {
             memoria,
             bancos_path,
             derrame,
+            registro,
         );
         let publicador = Arc::new(Publicador::novo(Arc::clone(&execucao)));
         Self {
@@ -205,6 +213,14 @@ impl McpManager {
 
     pub fn subscribe(&self) -> broadcast::Receiver<McpEvent> {
         self.events.subscribe()
+    }
+
+    /// O registro que este gerente escreve, pela mão do portão. A tela lê daqui em
+    /// vez de abrir o arquivo por conta própria: dois `Registro` sobre o mesmo
+    /// `acoes.sqlite` dividiriam o disco mas não dividiriam o contador de acréscimos
+    /// recusados nem a nota de quarentena, e a conferência mostraria meio problema.
+    pub fn registro(&self) -> Arc<Registro> {
+        self.execucao.registro()
     }
 
     pub fn approvals(&self) -> Arc<ApprovalBroker> {
@@ -634,9 +650,12 @@ impl McpManager {
             Canal::Local => {
                 // Publicar o servidor é trabalho do gerente, não de `local::executar`:
                 // só aqui existem o cadastro, o arquivo e o segredo do token. O gate
-                // decide antes, como decide para qualquer efeito que escreve.
+                // decide antes, como decide para qualquer efeito que escreve, e é aqui
+                // que a linha do registro se fecha — a ferramenta não passa pelo
+                // portão de execução, então ninguém mais veria o ato acontecido.
                 if meta.tool == servidor::FERRAMENTA {
-                    self.execucao
+                    let decisao = match self
+                        .execucao
                         .aprovar_cancelavel(
                             local::CONECTOR,
                             &meta.tool,
@@ -645,12 +664,26 @@ impl McpManager {
                             turn_id,
                             cancel,
                         )
-                        .await?;
+                        .await
+                    {
+                        Ok(decisao) => decisao,
+                        Err(recusa) => return Err(recusa.into()),
+                    };
                     if cancel.is_cancelled() {
-                        bail!(tr("erros.pedidoCancelado", &[]));
+                        let motivo = tr("erros.pedidoCancelado", &[]);
+                        self.execucao.gravar(decisao, Some(&motivo));
+                        bail!(motivo);
                     }
-                    let estado = self.publicar_cancelavel(cancel).await?;
-                    return Ok(resultado_publicado(&estado));
+                    match self.publicar_cancelavel(cancel).await {
+                        Ok(estado) => {
+                            self.execucao.gravar(decisao, None);
+                            return Ok(resultado_publicado(&estado));
+                        }
+                        Err(e) => {
+                            self.execucao.gravar(decisao, Some(&e.to_string()));
+                            return Err(e);
+                        }
+                    }
                 }
                 let saida = self
                     .execucao
@@ -667,8 +700,11 @@ impl McpManager {
             }
             Canal::Remoto(sender) => {
                 // A ferramenta roda do outro lado, então a decisão tem de acontecer
-                // aqui: é o cliente que sabe o que o usuário permitiu.
-                self.execucao
+                // aqui: é o cliente que sabe o que o usuário permitiu. E aqui fica a
+                // linha: o que passou por este portão é ato do assistente na máquina
+                // dele, mesmo que quem executou tenha sido outro processo.
+                let decisao = match self
+                    .execucao
                     .aprovar_cancelavel(
                         &meta.connector_id,
                         &meta.tool,
@@ -677,8 +713,25 @@ impl McpManager {
                         turn_id,
                         cancel,
                     )
-                    .await?;
-                self.enviar(sender, &meta, arguments, cancel).await
+                    .await
+                {
+                    Ok(decisao) => decisao,
+                    Err(recusa) => return Err(recusa.into()),
+                };
+                match self.enviar(sender, &meta, arguments, cancel).await {
+                    Ok(resultado) => {
+                        let falha = texto_resultado(&resultado);
+                        self.execucao.gravar(
+                            decisao,
+                            resultado.is_error.unwrap_or(false).then_some(falha.as_str()),
+                        );
+                        Ok(resultado)
+                    }
+                    Err(e) => {
+                        self.execucao.gravar(decisao, Some(&e.to_string()));
+                        Err(e)
+                    }
+                }
             }
             Canal::Publicado => {
                 // O turno é uma identidade interna, não um metadado de protocolo.
@@ -1043,6 +1096,22 @@ fn resultado_publicado(estado: &servidor::Estado) -> CallToolResult {
     resultado
 }
 
+/// O texto que um resultado de ferramenta carrega, para a linha do registro dizer o
+/// que a conversa leu em vez de uma frase inventada aqui. Um servidor remoto pode
+/// responder com blocos de imagem e recurso; o que se grava é o texto deles, e a
+/// folha é limitada por `redigir` + corte no próprio registro.
+fn texto_resultado(resultado: &CallToolResult) -> String {
+    resultado
+        .content
+        .iter()
+        .filter_map(|bloco| match bloco {
+            ContentBlock::Text(texto) => Some(texto.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// O aperto de mão e a descoberta de ferramentas têm prazo. Sem ele, um
 /// servidor que nasce mudo — o script certo esperando uma entrada que nunca
 /// chega, o binário que abre o socket e não responde — pendurava `conectar` para
@@ -1145,12 +1214,19 @@ mod tests {
     /// A ferramenta de publicar é do conector embutido. Dentro do servidor
     /// publicado a conexão já estaria de pé; anunciá-la lá seria um convite para
     /// abrir a porta outra vez.
+    ///
+    /// O censo é a soma das quatro famílias mais uma, e ele é a régua: uma
+    /// ferramenta que existe mas não entra aqui não é anunciada ao modelo, e o
+    /// laço de conversa nunca a pediria.
     #[test]
     fn o_catalogo_embutido_ganha_a_ferramenta_de_publicar() {
         let nomes: Vec<String> = ferramentas_locais().into_iter().map(|t| t.name).collect();
         assert_eq!(
             nomes.len(),
-            local::catalogo().len() + bancos::ferramentas::catalogo().len() + 1
+            local::catalogo().len()
+                + bancos::ferramentas::catalogo().len()
+                + crate::registro::catalogo().len()
+                + 1
         );
         assert!(
             nomes.contains(&servidor::FERRAMENTA.to_string()),
@@ -1158,11 +1234,26 @@ mod tests {
         );
         assert!(nomes.contains(&"bancos_listar".to_string()), "{nomes:?}");
         assert!(nomes.contains(&"bancos_apagar".to_string()), "{nomes:?}");
+        // Ler o que foi feito é anunciado junto com o que faz: a pergunta «o que
+        // ele tentou?» precisa chegar ao modelo pela mesma porta que a ação.
+        assert!(nomes.contains(&"acoes_recentes".to_string()), "{nomes:?}");
+        assert!(nomes.contains(&"acoes_verificar".to_string()), "{nomes:?}");
         let apagar = ferramentas_locais()
             .into_iter()
             .find(|t| t.name == "bancos_apagar")
             .expect("bancos_apagar anunciada");
         assert_eq!(apagar.effect, ToolEffect::Destructive);
+        for nome in ["acoes_recentes", "acoes_verificar"] {
+            let lida = ferramentas_locais()
+                .into_iter()
+                .find(|t| t.name == nome)
+                .expect("ferramenta do registro anunciada");
+            assert_eq!(
+                lida.effect,
+                ToolEffect::ReadOnly,
+                "{nome} anunciada com efeito que escreve"
+            );
+        }
     }
 
     #[test]
@@ -1245,6 +1336,7 @@ mod tests {
             Arc::new(Segredos::default()),
             Arc::new(raiz.join("bancos.json")),
             Arc::new(raiz.join("resultados")),
+            Registro::em_memoria().expect("registro de teste"),
         ));
         manager
             .connect(local::CONECTOR)
@@ -1826,5 +1918,179 @@ mod tests {
             .await
             .expect("cliente/canal do servidor encerram")
             .expect("sem pânico");
+    }
+
+    // -----------------------------------------------------------------------
+    // As duas portas que o portão de execução não roda
+    // -----------------------------------------------------------------------
+
+    /// A folha lida pela porta mais recente. `recentes` é o mesmo acesso da
+    /// ferramenta: um `SELECT` próprio aqui provaria o `SELECT`.
+    async fn ultima_linha(manager: &McpManager) -> crate::registro::Acao {
+        manager
+            .registro()
+            .recentes(&crate::registro::Filtro::default())
+            .expect("a folha lê")
+            .into_iter()
+            .next()
+            .expect("havia linha para conferir")
+    }
+
+    /// O que `call_tool_inner` lê para achar o dono de uma chamada: o cadastro, a
+    /// conexão com o canal e o efeito anunciado. Um servidor de teste não precisa
+    /// existir na rede — o `Canal::Remoto` entrega o comando por um canal que o
+    /// próprio teste atende.
+    async fn porta_remota(modo: crate::permissions::AgentMode) -> (Arc<McpManager>, mpsc::Receiver<ConnectionCommand>, Temporaria) {
+        let (manager, _raiz, guarda) = manager_conectado(modo).await;
+        manager.replace_registry(
+            Registry::new(vec![
+                local::conector(),
+                servidor::conector(&servidor::Estado {
+                    ativa: true,
+                    url: "http://127.0.0.1:4599/mcp".to_string(),
+                    porta: 4599,
+                    ferramentas: 1,
+                }),
+            ])
+            .expect("conector embutido e um servidor de escuta"),
+        );
+        let (sender, receptor) = mpsc::channel(4);
+        let sonda = crate::local::Ferramenta {
+            nome: "sondar",
+            titulo: "sondar".to_string(),
+            descricao: "ecoa o que recebe".to_string(),
+            efeito: ToolEffect::Mutating,
+            esquema: serde_json::json!({ "type": "object" }),
+        };
+        trava_escrita(&manager.connections).insert(
+            servidor::CONECTOR.to_string(),
+            Connection {
+                canal: Canal::Remoto(sender),
+                cliente_descoberta: None,
+                anunciadas: vec![ToolInfo::local(servidor::CONECTOR, &sonda)],
+                desligamento: CancellationToken::new(),
+                tarefa: None,
+            },
+        );
+        (manager, receptor, guarda)
+    }
+
+    /// Uma ferramenta que roda do outro lado da rede continua sendo um ato pedido
+    /// por este assistente na máquina dele. A linha é a única marca de que a
+    /// chamada aconteceu: o arquivo do servidor remoto não é nosso.
+    #[tokio::test]
+    async fn a_chamada_remota_que_responde_deixa_linha() {
+        use tokio_util::sync::CancellationToken;
+        let (manager, mut receptor, _guarda) =
+            porta_remota(crate::permissions::AgentMode::FullAccess).await;
+        let tarefa = {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move {
+                manager
+                    .call_tool_cancellable(
+                        &format!("{}__sondar", servidor::CONECTOR),
+                        serde_json::json!({ "eco": "olá" }),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let comando = tokio::time::timeout(Duration::from_secs(1), receptor.recv())
+            .await
+            .expect("o comando sai pela porta")
+            .expect("fila aberta");
+        let ConnectionCommand::Call { params, reply, .. } = comando;
+        assert_eq!(params.name.as_ref(), "sondar");
+        reply
+            .send(Ok(CallToolResult::success(vec![ContentBlock::text("o eco")])))
+            .expect("resposta entregue");
+        let resposta = tokio::time::timeout(Duration::from_secs(1), tarefa)
+            .await
+            .expect("a chamada remota termina")
+            .expect("a tarefa conclui")
+            .expect("o servidor respondeu");
+        assert_eq!(resposta.is_error, Some(false));
+
+        let linha = ultima_linha(&manager).await;
+        assert_eq!(linha.ferramenta, "sondar", "{linha:?}");
+        assert_eq!(linha.conector, servidor::CONECTOR, "{linha:?}");
+        assert_eq!(linha.veredicto, "permitida", "{linha:?}");
+        assert!(linha.ok, "remoto que respondeu não é falha: {linha:?}");
+        assert_eq!(
+            manager.registro().total().expect("conta"),
+            1,
+            "uma chamada remota, uma linha"
+        );
+    }
+
+    /// O transporte remoto caiu depois de o gate deixar passar: o ato é registrado
+    /// como falho, e não apagado da folha. É o caso em que a pessoa precisa saber
+    /// que o pedido foi feito.
+    #[tokio::test]
+    async fn a_chamada_remota_que_caiu_deixa_linha_de_falha() {
+        use tokio_util::sync::CancellationToken;
+        let (manager, mut receptor, _guarda) =
+            porta_remota(crate::permissions::AgentMode::FullAccess).await;
+        let tarefa = {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move {
+                manager
+                    .call_tool_cancellable(
+                        &format!("{}__sondar", servidor::CONECTOR),
+                        serde_json::json!({}),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let comando = tokio::time::timeout(Duration::from_secs(1), receptor.recv())
+            .await
+            .expect("o comando sai pela porta")
+            .expect("fila aberta");
+        // Derrubar o oneshot sem responder é o que um processo do servidor faz
+        // quando morre no meio da chamada: o `recv` falha, e o gerente traduz para
+        // `erros.servidorDerrubouChamada`.
+        drop(comando);
+        let erro = tokio::time::timeout(Duration::from_secs(1), tarefa)
+            .await
+            .expect("a chamada remota termina")
+            .expect("a tarefa conclui")
+            .expect_err("transporte caído não devolve resultado");
+        assert_eq!(
+            erro.to_string(),
+            tr("erros.servidorDerrubouChamada", &[("id", servidor::CONECTOR)])
+        );
+
+        let linha = ultima_linha(&manager).await;
+        assert_eq!(linha.ferramenta, "sondar", "{linha:?}");
+        assert!(!linha.ok, "{linha:?}");
+        assert!(
+            linha.alvo.contains(&erro.to_string()),
+            "a folha diz outra coisa além do que a conversa leu: {:?}",
+            linha.alvo
+        );
+    }
+
+    /// Publicar o servidor MCP é a outra chamada que o gate decide e
+    /// `ferramenta_cancelavel` não roda. Sob `Plan` ela é negada antes de qualquer
+    /// porta abrir — e a recusa tem de estar escrita, que é o que a folha é.
+    #[tokio::test]
+    async fn publicar_negado_pelo_modo_deixa_linha() {
+        let (manager, _raiz, _guarda) =
+            manager_conectado(crate::permissions::AgentMode::Plan).await;
+        let erro = manager
+            .call_tool(&format!("{}__{}", local::CONECTOR, servidor::FERRAMENTA), serde_json::json!({}))
+            .await
+            .expect_err("Plan não publica servidor");
+        assert_eq!(
+            erro.to_string(),
+            tr("erros.negadaPeloModo", &[("nome", servidor::FERRAMENTA)])
+        );
+        assert!(!manager.estado_servidor().ativa, "negada é não abrir porta");
+        let linha = ultima_linha(&manager).await;
+        assert_eq!(linha.ferramenta, servidor::FERRAMENTA, "{linha:?}");
+        assert_eq!(linha.veredicto, "negada-modo", "{linha:?}");
+        assert!(!linha.ok, "{linha:?}");
+        assert_eq!(manager.registro().total().expect("conta"), 1);
     }
 }

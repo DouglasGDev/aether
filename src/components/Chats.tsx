@@ -41,6 +41,14 @@ export function Chats({
     return ficha.titulo === "" ? t("conversas.semTitulo") : ficha.titulo;
   }
 
+  /// O último pedaço do caminho é o nome que a pessoa dá à pasta na barra de
+  /// tarefas; o caminho inteiro fica no título, onde cabe.
+  function pasta(ficha: FichaConversa): string | null {
+    if (!ficha.pasta) return null;
+    const pedacos = ficha.pasta.split(/[\\/]/).filter(Boolean);
+    return pedacos[pedacos.length - 1] ?? ficha.pasta;
+  }
+
   function renomear(ficha: FichaConversa) {
     setApagando(null);
     setRascunho(ficha.titulo);
@@ -165,6 +173,12 @@ export function Chats({
                             n: inteiro(ficha.mensagens, idioma),
                           })}
                         </span>
+                        {ficha.pasta && (
+                          <span className="chats-pasta" title={t("conversas.pasta", { caminho: ficha.pasta })}>
+                            <Icon name="folder" />
+                            {pasta(ficha)}
+                          </span>
+                        )}
                       </span>
                     </button>
                     {apagando === ficha.id ? (

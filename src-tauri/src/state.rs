@@ -2,6 +2,7 @@ use crate::ai::catalog::{self, ModelSpec};
 use crate::ai::geracao;
 use crate::ai::{ChatMessage, ChatTemplate, Engine, adaptadores};
 use crate::config::{McpConfig, Segredos};
+use crate::ide::Projeto;
 use crate::local::pastas::Pastas;
 use crate::mcp::instalador::Instalacoes;
 use crate::mcp::manager::McpManager;
@@ -56,6 +57,13 @@ pub struct AppState {
     /// publicado entra aqui e nunca no `mcp.json`, que guarda `${AETHER_MCP_TOKEN}`.
     pub segredos: Arc<Segredos>,
     pub ai: Arc<AiRuntime>,
+    /// A porta OpenAI da placa. Arc pelo mesmo motivo do servidor MCP publicado: a
+    /// tela levanta e derruba, e o token mora aqui — nunca num arquivo de
+    /// configuração que alguém copiaria para fora.
+    pub ponte: Arc<crate::ai::ponte::Ponte>,
+    /// A máquina da rota opencode: o servidor filho de pé, se estiver. Nada nasce
+    /// aberto, e o encerramento do aplicativo é quem derruba o processo.
+    pub opencode: Arc<crate::ai::opencode::Maquina>,
     /// Onde a escolha da pasta da biblioteca fica gravada para a próxima
     /// inicialização. A troca não move modelos nem altera o runtime atual.
     pub models_root_config_path: PathBuf,
@@ -63,6 +71,19 @@ pub struct AppState {
     /// quem entrega uma cópia a cada ferramenta local no momento da chamada.
     pub pastas: Arc<RwLock<Pastas>>,
     pub pastas_path: PathBuf,
+    /// O projeto aberto na IDE, com as abas que estavam na tela. É memória de
+    /// janela, não autorização: quem decide o que pode ser lido continua sendo
+    /// `pastas`, e abrir um projeto passa por conceder a pasta dele.
+    pub projeto: Arc<RwLock<Projeto>>,
+    pub projeto_path: PathBuf,
+    /// As sessões de terminal da IDE, por id. Vive só enquanto o aplicativo
+    /// vive: o encerramento mata as cascas, que é o que um terminal de verdade
+    /// deve a quem fechou a janela.
+    pub terminal: crate::ide::terminal::Sessoes,
+    /// Os vigias de disco da IDE, um por raiz concedida. Cada um é uma thread com
+    /// um handle de vigilância do sistema nas mãos — por isso o encerramento do
+    /// aplicativo é obrigado a derrubá-los, como derruba as cascas de terminal.
+    pub vigia: crate::ide::vigia::Vigias,
     /// A escolha de existir ou não uma ferramenta de rede. Uma chave só, lida na
     /// abertura (`web::carregar`) e escrita por `web::definir`: o caminho mora no
     /// estado para que a tela que um dia liga o botão escreva no mesmo arquivo que
@@ -240,6 +261,9 @@ pub struct AiRuntime {
     /// ela já escreveu.
     pub resumo: Mutex<Option<crate::ai::compactacao::Resumo>>,
     turno: Mutex<Option<Turno>>,
+    /// O turno que fala pelo `opencode` e espera a volta na ponte. `None` é o caso
+    /// de sempre: nada empresta a placa.
+    rota: Mutex<Option<RotaViva>>,
     proximo_turno: AtomicU64,
     busy: AtomicBool,
     parado: tokio::sync::Notify,
@@ -324,6 +348,65 @@ impl Drop for ReservaDona {
     }
 }
 
+/// A rota viva: o turno que responde pelo `opencode` e espera a chamada de volta na
+/// ponte.
+///
+/// Existe porque os dois lados da volta têm de se reconhecer. A ponte recusa um
+/// pedido enquanto há um turno dono da placa — é o que impede um cliente de fora de
+/// furar a fila de quem está no teclado — e o pedido que o `opencode` devolve é
+/// justamente esse caso: não é um segundo turno, é o primeiro chegando de volta por
+/// um caminho mais longo. Sem esta marca a cadeia nunca fecha, e com ela mas sem
+/// sigilo qualquer cliente autenticado emprestaria o turno de outro.
+#[derive(Debug, Clone)]
+pub struct RotaViva {
+    turno: Turno,
+    sigilo: String,
+}
+
+/// A anotação de rota aberta pelo turno. O `Drop` fecha o slot inclusive por panic:
+/// uma rota viva que sobre depois do turno é a ponte aceitando pedidos emprestados
+/// de um turno que já acabou.
+#[must_use = "mantenha a rota aberta até o fim do turno que ela protege"]
+pub struct RotaAberta<'a> {
+    ai: &'a AiRuntime,
+    turno: u64,
+}
+
+impl Drop for RotaAberta<'_> {
+    fn drop(&mut self) {
+        let mut viva = trava_estado(&self.ai.rota);
+        if viva.as_ref().map(|v| v.turno.id) == Some(self.turno) {
+            *viva = None;
+        }
+    }
+}
+
+/// Quem manda no turno que a ponte está servindo.
+///
+/// `Propria` é o pedido de fora: ele entra na fila do dono como o chat entra.
+/// `Emprestada` é a volta da rota: o slot já é do turno que chamou, e soltá-lo aqui
+/// liberaria a placa no meio do pedido de quem chamou.
+pub enum Dona {
+    Propria(ReservaDona),
+    Emprestada(Turno),
+}
+
+impl Dona {
+    pub fn id(&self) -> u64 {
+        match self {
+            Dona::Propria(reserva) => reserva.id(),
+            Dona::Emprestada(turno) => turno.id,
+        }
+    }
+
+    pub fn cancel(&self) -> Arc<AtomicBool> {
+        match self {
+            Dona::Propria(reserva) => reserva.cancel(),
+            Dona::Emprestada(turno) => Arc::clone(&turno.cancel),
+        }
+    }
+}
+
 /// Por que [`AiRuntime::begin_download`] recusou. As duas recusas têm remédios
 /// diferentes, então a tela não pode tratar as duas como a mesma frase.
 #[derive(Debug)]
@@ -394,6 +477,7 @@ impl AiRuntime {
             history: Mutex::new(Vec::new()),
             resumo: Mutex::new(None),
             turno: Mutex::new(None),
+            rota: Mutex::new(None),
             proximo_turno: AtomicU64::new(1),
             busy: AtomicBool::new(false),
             parado: tokio::sync::Notify::new(),
@@ -639,6 +723,33 @@ impl AiRuntime {
             ai: Arc::clone(self),
             turno,
         })
+    }
+
+    /// Marca que o turno em curso responde pelo `opencode`. Só o turno ativo pode
+    /// abrir a rota: anotar um turno que já saiu deixaria a ponte servindo a placa
+    /// por conta de um pedido que ninguém mais espera.
+    ///
+    /// O sigilo é o da ponte que a rota publicou, e é ele que a volta precisa
+    /// apresentar. A ordem das travas é `turno` e depois `rota`, nas duas pontas.
+    pub fn abrir_rota(&self, turno_id: u64, sigilo: &str) -> Option<RotaAberta<'_>> {
+        let ativo = trava_estado(&self.turno).clone();
+        let turno = ativo.filter(|t| t.id == turno_id)?;
+        *trava_estado(&self.rota) = Some(RotaViva { turno, sigilo: sigilo.to_string() });
+        Some(RotaAberta { ai: self, turno: turno_id })
+    }
+
+    /// O turno dono da rota que aponta para esta ponte.
+    ///
+    /// `None` é a resposta de sempre — não há rota viva, ou o sigilo apresentado não
+    /// é o dela — e ela vale a recusa de `409`: um cliente de fora continua atrás da
+    /// fila, e a rota que apontava para uma ponte republicada empresta nada.
+    pub fn turno_da_rota(&self, sigilo: &str) -> Option<Turno> {
+        let ativo = trava_estado(&self.turno).clone()?;
+        let viva = trava_estado(&self.rota).clone()?;
+        if !crate::mcp::servidor::mesmo_sigilo(viva.sigilo.as_bytes(), sigilo.as_bytes()) {
+            return None;
+        }
+        (viva.turno.id == ativo.id).then_some(ativo)
     }
 
     pub fn end(&self, id: u64) {
@@ -919,6 +1030,20 @@ impl AiRuntime {
     pub fn descartar_ficha(&self, spec: &ModelSpec) {
         let caminho = catalog::model_dir(&self.models_root, spec).join(spec.weights_file);
         trava_estado(&self.fichas).remove(&caminho);
+    }
+
+    /// Conta os tokens de `texto` com o modelo que já está carregado, sem trocar
+    /// de modelo. `None` quando não há nenhum na memória.
+    ///
+    /// Existe para o roteador automático: antes ele carregava o menor modelo só
+    /// para contar o pedido e depois carregava o escolhido — com dois modelos
+    /// baixados, eram duas cargas de pesos por mensagem e o cache de prefixo
+    /// jogado fora a cada turno. O tokenizer do modelo carregado é tão real quanto
+    /// o do menor; a contagem difere em poucos tokens, e o roteador classifica por
+    /// faixa, não por unidade.
+    pub fn contar_com_carregado(&self, texto: &str) -> Option<anyhow::Result<usize>> {
+        let guard = self.trava_motor().ok()?;
+        guard.as_ref().map(|m| m.engine.count_tokens(texto))
     }
 
     /// Carrega o modelo pedido se ainda não é ele, e devolve o guard do turno.

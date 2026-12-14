@@ -18,11 +18,41 @@ import type {
   ConexaoBanco,
   ConexaoRegistro,
   Connector,
+  ArquivoGravado,
+  AberturaDeTerminal,
+  BaseDoOriginal,
+  CorridaDeProblemas,
+  DiffGit,
+  EstadoGit,
+  EstadoDaIde,
+  FilaGit,
+  FolhaDaArvore,
+  LoteDoVigia,
+  SituacaoDoVigia,
+  NomesEncontrados,
+  OriginalGit,
+  PedidoDeAcaoGit,
+  PedidoDeBusca,
+  ResultadoDeBusca,
+  SessaoDeTerminal,
+  SinalDeTerminal,
+  TextoDoArquivo,
+  TrocaDeBusca,
   EstadoAdaptadores,
   EstadoBase,
   EstadoConversas,
   EstadoLigacoes,
   EstadoMemoria,
+  EstadoPonte,
+  PainelFontes,
+  FonteCadastro,
+  DescobertaOpencode,
+  ServindoOpencode,
+  Braco,
+  PreferenciasOpencode,
+  CensoOpencode,
+  ProvaOpencode,
+  CadeiaOpencode,
   EstadoRede,
   EstadoVoz,
   VisionSettings,
@@ -42,9 +72,11 @@ import type {
   ProcessoInfo,
   PainelAgenda,
   PainelAgentes,
+  PainelAcoes,
   PainelTarefas,
   Plano,
   Posicao,
+  RecorteAcoes,
   RespostaMemoria,
   RuntimeEvento,
   RuntimePacote,
@@ -128,6 +160,72 @@ export const api = {
     invoke<GrantedFolder[]>("grant_folder", { caminho }),
   revokeFolder: (caminho: string) =>
     invoke<GrantedFolder[]>("revoke_folder", { caminho }),
+  // A IDE. `ide_abrir` é o pedido do dono: concede a pasta do projeto no mesmo
+  // ato, e a tela e o agente passam a ter exatamente o mesmo alcance de disco.
+  // `ide_seguir` é a janela indo atrás da conversa — abre o projeto dela sem
+  // conceder nada, para uma pasta revogada não voltar sozinha.
+  ideEstado: () => invoke<EstadoDaIde>("ide_estado"),
+  ideAbrir: (caminho: string) => invoke<EstadoDaIde>("ide_abrir", { caminho }),
+  ideSeguir: (caminho: string) => invoke<EstadoDaIde>("ide_seguir", { caminho }),
+  ideFechar: () => invoke<EstadoDaIde>("ide_fechar"),
+  ideAbas: (abertas: string[], ativa: string | null) =>
+    invoke<EstadoDaIde>("ide_abas", { abertas, ativa }),
+  arvoreFilhos: (caminho: string, mostrarIgnoradas: boolean) =>
+    invoke<FolhaDaArvore>("arvore_filhos", { caminho, mostrarIgnoradas }),
+  arquivoAbrir: (caminho: string) =>
+    invoke<TextoDoArquivo>("arquivo_abrir", { caminho }),
+  arquivoGravar: (
+    caminho: string,
+    conteudo: string,
+    esperado: number | null,
+  ) => invoke<ArquivoGravado>("arquivo_gravar", { caminho, conteudo, esperado }),
+  arquivoCriar: (pasta: string, nome: string, conteudo: string | null) =>
+    invoke<ArquivoGravado>("arquivo_criar", { pasta, nome, conteudo }),
+  arquivoRenomear: (caminho: string, nome: string) =>
+    invoke<ArquivoGravado>("arquivo_renomear", { caminho, nome }),
+  arquivoApagar: (caminho: string, recursivo: boolean) =>
+    invoke<string>("arquivo_apagar", { caminho, recursivo }),
+  arquivosPorNome: (termo: string) =>
+    invoke<NomesEncontrados>("arquivos_por_nome", { termo }),
+  buscaNoProjeto: (pedido: PedidoDeBusca) =>
+    invoke<ResultadoDeBusca>("busca_no_projeto", { pedido }),
+  buscaSubstituir: (pedido: PedidoDeBusca, por: string) =>
+    invoke<TrocaDeBusca>("busca_substituir", { pedido, por }),
+  // O terminal da IDE: uma casca real por aba. Os bytes andam em base64
+  // porque um Enter é um byte e um acento são dois — nenhum dos dois é um char.
+  terminalAbrir: (colunas: number, linhas: number) =>
+    invoke<AberturaDeTerminal>("terminal_abrir", { colunas, linhas }),
+  terminalEscrever: (sessao: string, dados: string) =>
+    invoke<void>("terminal_escrever", { sessao, dados }),
+  terminalRedimensionar: (sessao: string, colunas: number, linhas: number) =>
+    invoke<void>("terminal_redimensionar", { sessao, colunas, linhas }),
+  terminalFechar: (sessao: string) => invoke<boolean>("terminal_fechar", { sessao }),
+  terminalListar: () => invoke<SessaoDeTerminal[]>("terminal_listar"),
+  terminalOuvir: (aoSinal: (sinal: SinalDeTerminal) => void) =>
+    listen<SinalDeTerminal>("ide-terminal", (evento) => aoSinal(evento.payload)),
+  // O git da IDE: a CLI do sistema responde, então o `.gitconfig`, o
+  // credential helper e os hooks do dono continuam valendo.
+  gitEstado: () => invoke<EstadoGit>("git_estado"),
+  gitFilas: () => invoke<FilaGit[]>("git_filas"),
+  gitDiff: (caminho: string, encenado: boolean) =>
+    invoke<DiffGit>("git_diff", { pedido: { caminho, encenado } }),
+  gitOriginal: (caminho: string, base: BaseDoOriginal) =>
+    invoke<OriginalGit>("git_original", { pedido: { caminho, base } }),
+  gitAcao: (acao: PedidoDeAcaoGit) => invoke<string>("git_acao", { acao }),
+  // Os problemas da IDE: quem compila o projeto é quem responde.
+  problemasPortador: () => invoke<string | null>("problemas_portador"),
+  problemasRodar: (portador?: string | null) =>
+    invoke<string>("problemas_rodar", { portador: portador ?? null }),
+  problemasOuvir: (aoCorrer: (corrida: CorridaDeProblemas) => void) =>
+    listen<CorridaDeProblemas>("ide-problemas", (evento) => aoCorrer(evento.payload)),
+  // O vigia de disco da IDE: a escuta é da raiz concedida, recursiva, e o que
+  // volta é um lote curto por vez — uma linha por arquivo por janela, com o teto
+  // dito quando o resto ficou de fora.
+  ideVigiaLigar: () => invoke<SituacaoDoVigia>("ide_vigia_ligar"),
+  ideVigiaDesligar: () => invoke<SituacaoDoVigia>("ide_vigia_desligar"),
+  ideVigiaEstado: () => invoke<SituacaoDoVigia>("ide_vigia_estado"),
+  ideVigiaOuvir: (aoLote: (lote: LoteDoVigia) => void) =>
+    listen<LoteDoVigia>("ide-vigia", (evento) => aoLote(evento.payload)),
   ligacoesObter: () => invoke<EstadoLigacoes>("ligacoes_obter"),
   ligacoesAplicar: (plano: Plano) =>
     invoke<EstadoLigacoes>("ligacoes_aplicar", { plano }),
@@ -141,6 +239,31 @@ export const api = {
   mcpServidorPublicar: () => invoke<ServidorMcpEstado>("mcp_servidor_publicar"),
   mcpServidorFechar: () => invoke<boolean>("mcp_servidor_fechar"),
   mcpServidorToken: () => invoke<string | null>("mcp_servidor_token"),
+  ponteEstado: () => invoke<EstadoPonte>("ponte_estado"),
+  pontePublicar: () => invoke<EstadoPonte>("ponte_publicar"),
+  ponteFechar: () => invoke<boolean>("ponte_fechar"),
+  ponteToken: () => invoke<string | null>("ponte_token"),
+  opencodeEstado: () => invoke<DescobertaOpencode>("opencode_estado"),
+  opencodeServindo: () => invoke<ServindoOpencode | null>("opencode_servindo"),
+  opencodeSaida: () => invoke<string[]>("opencode_saida"),
+  opencodePreferencias: () => invoke<PreferenciasOpencode>("opencode_preferencias"),
+  opencodeBracoEscolher: (braco: Braco) =>
+    invoke<PreferenciasOpencode>("opencode_braco_escolher", { braco }),
+  opencodeCatalogar: () => invoke<CensoOpencode>("opencode_catalogar"),
+  opencodeProvar: () => invoke<ProvaOpencode>("opencode_provar"),
+  opencodeBinarioApontar: (caminho: string) =>
+    invoke<DescobertaOpencode>("opencode_binario_apontar", { caminho }),
+  opencodeCadeia: () => invoke<CadeiaOpencode>("opencode_cadeia"),
+  opencodeInstalar: () => invoke<DescobertaOpencode>("opencode_instalar"),
+  opencodeAbrir: () => invoke<ServindoOpencode>("opencode_abrir"),
+  opencodeFechar: () => invoke<boolean>("opencode_fechar"),
+  opencodePerguntar: (texto: string) =>
+    invoke<string>("opencode_perguntar", { texto }),
+  fontePainel: () => invoke<PainelFontes>("fonte_painel"),
+  fonteEscolher: (id: string) => invoke<PainelFontes>("fonte_escolher", { id }),
+  fonteSalvar: (cadastro: FonteCadastro) =>
+    invoke<PainelFontes>("fonte_salvar", { cadastro }),
+  fonteRemover: (id: string) => invoke<PainelFontes>("fonte_remover", { id }),
   bancosListar: () => invoke<ConexaoBanco[]>("bancos_listar"),
   bancosSalvar: (conexao: ConexaoRegistro, senha: string | null) =>
     invoke<ConexaoBanco[]>("bancos_salvar", { conexao, senha }),
@@ -220,6 +343,18 @@ export const api = {
       texto,
     }),
   agendaCancelar: (id: string) => invoke<PainelAgenda>("agenda_cancelar", { id }),
+  /// A folha de ações numa leitura só: as linhas do recorte, o tamanho da tabela
+  /// inteira e a conferência da corrente. Separação em duas chamadas daria ao selo
+  /// um instante diferente do da lista que ele descreve. Os nomes dos filtros são os
+  /// mesmos da ferramenta — o que a tela corta é o que o modelo corta.
+  acoesPainel: (recorte: RecorteAcoes = {}) =>
+    invoke<PainelAcoes>("acoes_painel", {
+      conector: recorte.conector ?? null,
+      ferramenta: recorte.ferramenta ?? null,
+      veredicto: recorte.veredicto ?? null,
+      minutos: recorte.minutos ?? null,
+      limite: recorte.limite ?? null,
+    }),
   /// Agentes de fundo do registro persistente. A tela lista, pausa, retoma,
   /// para e remove; a criação continua sendo decisão do modelo.
   agentesListar: () => invoke<PainelAgentes>("agentes_listar"),
@@ -269,6 +404,11 @@ export function onModelEvent(
   handler: (event: ModelEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<ModelEvent>("model-event", (event) => handler(event.payload));
+}
+
+/** As linhas do npm durante a instalação da rota, na mesma janela que as mostra. */
+export function onOpencodeEvent(handler: (linha: string) => void): Promise<UnlistenFn> {
+  return listen<string>("opencode-event", (event) => handler(event.payload));
 }
 
 export function onServerEvent(

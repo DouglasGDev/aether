@@ -349,10 +349,13 @@ impl ServerHandler for Manipulador {
     }
 }
 
-/// O catálogo que este servidor anuncia: as ferramentas locais e as de banco de
-/// dados, no idioma da vez, passadas pela allowlist do grafo. `criar_mcp_local`
-/// fica de fora — dentro do servidor publicado a conexão já estaria de pé, e
-/// anunciá-la seria um convite para abrir a porta outra vez.
+/// O catálogo que este servidor anuncia: as ferramentas locais, as de banco de
+/// dados e as do registro de ações, no idioma da vez, passadas pela allowlist do
+/// grafo. `criar_mcp_local` fica de fora — dentro do servidor publicado a conexão
+/// já estaria de pé, e anunciá-la seria um convite para abrir a porta outra vez.
+///
+/// O registro entra anunciado pela mesma razão que ele existe: quem está do lado
+/// de fora da conversa também precisa poder perguntar o que foi feito na máquina.
 ///
 /// O recorte é o do conector embutido, dono dessas ferramentas: a mesma lista
 /// que o laço de conversa recebe. Um cliente na placa de retorno é uma segunda
@@ -361,6 +364,7 @@ fn catalogo_publicado(execucao: &Execucao) -> Vec<Ferramenta> {
     local::catalogo()
         .into_iter()
         .chain(bancos::ferramentas::catalogo())
+        .chain(crate::registro::catalogo())
         .filter(|ferramenta| execucao.permite_local(&ferramenta.nome))
         .collect()
 }
@@ -520,7 +524,11 @@ fn autorizado(esperado: &str, cabecalhos: &HeaderMap) -> bool {
 /// Comparação sem ramo dependente do conteúdo: um token de endpoint não pode
 /// virar oracle de timing para quem chuta byte por byte. Um esperado vazio nega
 /// tudo — sem servidor de pé não há segredo que autorize ninguém.
-fn mesmo_sigilo(esperado: &[u8], pedido: &[u8]) -> bool {
+///
+/// É `pub(crate)` porque a ponte do motor local (`ai/ponte.rs`) cobra o mesmo
+/// cabeçalho no mesmo endereço: duas implementações de uma comparação de segredo
+/// é como se ganha uma que esquece o caso vazio.
+pub(crate) fn mesmo_sigilo(esperado: &[u8], pedido: &[u8]) -> bool {
     if esperado.is_empty() || esperado.len() != pedido.len() {
         return false;
     }
@@ -640,6 +648,7 @@ mod tests {
             )),
             Arc::new(raiz.join("bancos.json")),
             Arc::new(raiz.join("resultados")),
+            crate::registro::Registro::em_memoria().expect("registro de teste"),
         );
         (Publicador::novo(execucao), raiz, receber, guarda)
     }
@@ -846,6 +855,14 @@ mod tests {
         assert!(nomes.contains(&"ler_arquivo"), "{nomes:?}");
         assert!(nomes.contains(&"executar_comando"), "{nomes:?}");
         assert!(nomes.contains(&"bancos_listar"), "{nomes:?}");
+        assert!(
+            nomes.contains(&"acoes_recentes"),
+            "quem conecta de fora também tem de poder perguntar o que foi feito"
+        );
+        assert!(
+            nomes.contains(&"acoes_verificar"),
+            "a folha sem a conferência é só uma lista"
+        );
         assert!(
             !nomes.contains(&super::FERRAMENTA),
             "publicar o servidor dentro dele mesmo não é anúncio"

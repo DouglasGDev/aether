@@ -40,6 +40,9 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower-service = "0.3"
 http-body-util = "0.1"
+# O traço `Body` e o `Frame` que a ponte escreve chunk a chunk vêm daqui, não do
+# `-util`: a versão que o projeto usa expõe os combinadores, não o tipo do corpo.
+http-body = "1"
 bytes = "1"
 # O cancelador do laço de aceitação: fechar o servidor é mandar o laço sair e
 # esperar a tarefa, não abandonar a porta aberta com um token solto por aí.
@@ -58,6 +61,23 @@ minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 reqwest = { version = "0.13", features = ["stream"] }
 futures-util = "0.3"
 encoding_rs = "0.8"
+# A busca da IDE aceita expressão regular de verdade, do mesmo jeito que o
+# `Ctrl+Shift+F` de qualquer IDE. O crate já estava na árvore de dependências
+# (transitivo do `tokenizers`); declará-lo aqui é o que torna o uso dele uma
+# escolha do projeto, e não um acidente de versão do vizinho.
+regex = "1"
+# O vigia de disco da IDE: `notify` é o que escuta o `ReadDirectoryChangesW` do
+# Windows (e o inotify/FSEvents nos outros lados) para uma mudança de outra mão
+# chegar à tela sem reabrir a aba. Até aqui ele não estava no manifesto — a
+# mudança externa só aparecia no instante em que este editor tentava escrever.
+# `crossbeam-channel` é declarado porque o laço do vigia é dono de um `Receiver`
+# próprio e acorda por `recv_timeout` — e o recurso em `notify` é o que faz o
+# `Sender` desse canal ser um tratador de eventos válido (`notify` só implementa
+# `EventHandler` para `crossbeam_channel::Sender` com ele ligado); sem o recurso
+# declarado, o tipo que o nosso código nomeia viria de um default herdado do
+# vizinho, não de uma escolha desta casa.
+notify = { version = "6.1", features = ["crossbeam-channel"] }
+crossbeam-channel = "0.5"
 cpal = "0.18.2"
 ringbuf = "0.6.0"
 libloading = "0.9.1"
@@ -95,6 +115,7 @@ base64 = "0.22"
 # A captura de tela é entregue ao cartão como PNG: os pixels saem da GDI em BGRA
 # cru, e o navegador do WebView2 só desenha um formato que ele conhece.
 png = "0.17"
+portable-pty = "0.9.0"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
@@ -119,6 +140,15 @@ windows = { version = "0.62", features = [
     # sem runtime de janela no meio do caminho do aviso.
     "UI_Notifications",
     "Data_Xml_Dom",
+    # A atuação de PC (`local/controle.rs`): o mixer do endpoint de renderização, o
+    # DDC/CI do monitor, o SMTC e o bloqueio de sessão. São as APIs do próprio
+    # Windows — nada de teclado sintético, que cairia no aplicativo em foco.
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_Display",
+    "Win32_System_Com",
+    "Win32_System_Shutdown",
+    "Media_Control",
 ] }
 # Os tipos assíncronos do WinRT (`IAsyncOperation` e o seu handler de conclusão)
 # moram aqui no 0.62, e a espera bloqueante do reconhecedor óptico os usa direto.

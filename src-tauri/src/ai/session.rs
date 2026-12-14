@@ -443,6 +443,43 @@ fn veredito_da_rodada(
     None
 }
 
+/// Um eco de resposta: o modelo escreveu de novo, com só alguns caracteres de
+/// diferença, algo que a conversa já tem. É a forma que o laço assume quando ele
+/// para de ler o pedido e continua o padrão que o histórico mostrou — medido
+/// numa conversa de 400 mensagens, em que `ROTAGRATIS`, `ROTAGRATIS2`,
+/// `ROTAGRATIS3` e `ROTAGRATIS4` vieram depois de um pedido sem nada de repetido
+/// nele.
+///
+/// A guarda existe por causa do que o eco **gravado** faz: cada repetição que
+/// entra no histórico é um exemplo novo para o turno seguinte, e o turno seguinte
+/// escreve mais uma. É por isso que a resposta travada não fica travada — ela
+/// fixa. Por isso o veredito vem antes de qualquer linha entrar no histórico,
+/// pela mesma razão do veredito de chamada repetida.
+///
+/// Os dois números foram medidos no histórico do dono da máquina: 4.095 pares de
+/// respostas de assistente. Com o teto em 120 caracteres e o prefixo em 8, a
+/// regra acerta os seis pares da cadeia travada e não dispara uma vez nos outros
+/// 4.089. A fração é contra o **maior** dos dois porque só a comparação com o
+/// menor acusaria de eco duas frases diferentes que começavam igual; o teto é
+/// para não chamar de laço uma resposta longa que retoma o assunto.
+const ECO_TETO: usize = 120;
+const ECO_PREFIXO: usize = 8;
+
+/// Quantos caracteres os dois textos têm em comum desde o começo.
+fn prefixo_comum(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
+}
+
+/// `true` quando `texto` é um eco de alguma resposta que a conversa já tem.
+fn eco(texto: &str, anteriores: &[String]) -> bool {
+    let novo = texto.chars().count();
+    anteriores.iter().any(|antiga| {
+        let tam = antiga.chars().count();
+        let comum = prefixo_comum(texto, antiga);
+        novo.max(tam) <= ECO_TETO && comum >= ECO_PREFIXO && comum * 4 >= novo.max(tam) * 3
+    })
+}
+
 /// Alguns modelos abrem o marcador XML e já respondem com um JSON completo.
 /// Nessa forma híbrida, a leitura XML reivindica o bloco e impede o JSON de ser
 /// lido. Só a abertura redundante é removida, e apenas quando o JSON contém uma
@@ -503,6 +540,19 @@ fn chamada_pendente(texto: &str, nomes: &[&str]) -> Option<String> {
     chamada_pendente_bruta(&normalizado, nomes).map(|_| texto.to_string())
 }
 
+/// Emenda o pedaço de uma resposta cortada no limite de tokens.
+///
+/// A tira-final apara as pontas de cada pedaço, e o espaço que o modelo escreveu
+/// antes da continuação é justamente o que separava «é» de «42»: sem ele as duas
+/// metades chegam soldadas na tela. A emenda devolve o espaço quando o pedaço
+/// cru começava em branco — e não devolve quando começava no meio de uma
+/// palavra, que é o outro corte possível e ali espaço seria letra inventada.
+fn emendar(anterior: &str, bruto: &str, texto: &str) -> String {
+    let abre_espaco = bruto.chars().next().is_some_and(|c| c.is_whitespace());
+    let solda = !anterior.is_empty() && abre_espaco && !anterior.ends_with(char::is_whitespace);
+    format!("{anterior}{}{texto}", if solda { " " } else { "" })
+}
+
 fn assistente_da_chamada(answer: &str, calls: &[ToolCall], nomes: &[&str]) -> ChatMessage {
     let mut assistente = ChatMessage::new("assistant", strip_tool_calls(answer, nomes).trim());
     assistente.tool_calls = Some(calls.to_vec());
@@ -556,29 +606,57 @@ fn texto_para_modelo(derrame: Option<&PathBuf>, ok: bool, texto: String) -> Stri
 /// mexer, e só então vêm as mensagens. Sem bloco, a lista é a mesma que veio —
 /// clonar um histórico inteiro por turno custaria tokens de cópia para não mudar
 /// nada.
+///
+/// A memória é a exceção, e por desempenho: ela muda a cada pedido (é a busca do
+/// RAG sobre o texto novo). Posta no topo, ela mudava os primeiros tokens do
+/// prompt a cada turno, e o cache de prefixo da placa (`passo_com_prefixo`)
+/// deixava de valer logo depois do prompt de sistema — o histórico inteiro era
+/// prefilado de novo em cada mensagem, e o turno ficava mais lento quanto mais
+/// longa a conversa. Por isso ela entra colada no último pedido do usuário: o que
+/// vem antes dele é idêntico ao turno anterior e sai do cache. Colada no texto do
+/// pedido, e não como `system` no meio da conversa, porque vários templates
+/// (Gemma, alguns Qwen) recusam ou deslocam um `system` fora da primeira posição.
+/// Isso é só o prompt renderizado: o histórico gravado não muda.
 fn com_estado(
     history: &[ChatMessage],
     objetivo: Option<&str>,
     memoria: Option<&str>,
     pastas: Option<&str>,
 ) -> Vec<ChatMessage> {
-    let mut blocos: Vec<&str> = Vec::with_capacity(3);
-    for bloco in [objetivo, memoria, pastas].into_iter().flatten() {
-        if !bloco.trim().is_empty() {
-            blocos.push(bloco);
-        }
-    }
-    let Some((primeiro, resto)) = blocos.split_first() else {
+    let blocos: Vec<&str> = [objetivo, pastas]
+        .into_iter()
+        .flatten()
+        .filter(|b| !b.trim().is_empty())
+        .collect();
+    let memoria = memoria.filter(|m| !m.trim().is_empty());
+    let ultimo_pedido = history.iter().rposition(|m| m.role == "user");
+    // Sem pedido do usuário para colar, a memória volta para o topo: perder o
+    // cache é melhor do que perder a lembrança.
+    let memoria_no_topo = memoria.filter(|_| ultimo_pedido.is_none());
+    if blocos.is_empty() && memoria.is_none() {
         return history.to_vec();
-    };
+    }
     let depois_do_prompt = usize::from(history.first().map(|m| m.role == "system").unwrap_or(false));
-    let mut prompt = Vec::with_capacity(history.len() + blocos.len());
+    let mut prompt = Vec::with_capacity(history.len() + blocos.len() + 1);
     prompt.extend_from_slice(&history[..depois_do_prompt]);
-    prompt.push(ChatMessage::new("system", (*primeiro).to_string()));
-    for bloco in resto {
+    for bloco in objetivo
+        .filter(|b| !b.trim().is_empty())
+        .into_iter()
+        .chain(memoria_no_topo)
+        .chain(pastas.filter(|b| !b.trim().is_empty()))
+    {
         prompt.push(ChatMessage::new("system", bloco.to_string()));
     }
-    prompt.extend_from_slice(&history[depois_do_prompt..]);
+    for (i, mensagem) in history.iter().enumerate().skip(depois_do_prompt) {
+        match (memoria, ultimo_pedido) {
+            (Some(lembranca), Some(alvo)) if i == alvo => {
+                let mut pedido = mensagem.clone();
+                pedido.content = format!("{lembranca}\n\n{}", mensagem.content);
+                prompt.push(pedido);
+            }
+            _ => prompt.push(mensagem.clone()),
+        }
+    }
     prompt
 }
 
@@ -1250,6 +1328,7 @@ pub fn run_turn(
         // Cabe, continua; não cabe, roda com o que tem e a ferramenta diz o que
         // faltou, em vez de calar.
         if !sintese_sem_ferramentas
+            && gerador.aceita_prefixo()
             && generation.stop == StopReason::MaxTokens
             && retomada_cabe(
                 generation.prompt_tokens,
@@ -1299,7 +1378,7 @@ pub fn run_turn(
             // continua vazio. Uma vez, e só uma, a saída em prosa é fechada e
             // ele recomeça de dentro da chamada — o caminho e o corpo continuam
             // sendo os dele, e a aprovação continua sendo de quem assiste.
-            if !cabeceira_usada && rounds == 0 {
+            if !cabeceira_usada && rounds == 0 && gerador.aceita_prefixo() {
                 if let Some(cabeca) = cabeca_de_chamada(&answer, config.tools) {
                     cabeceira_usada = true;
                     emit(SessionEventKind::Replace { text: String::new() });
@@ -1320,13 +1399,24 @@ pub fn run_turn(
                 && chamada_pendente(&raw, &nomes).is_none()
                 && !trecho.trim().is_empty()
             {
-                resposta_parcial.push_str(&trecho);
+                resposta_parcial = emendar(&resposta_parcial, &answer, &trecho);
                 continuacoes_resposta += 1;
                 continue;
             }
-            let text = format!("{resposta_parcial}{trecho}").trim().to_string();
+            let text = emendar(&resposta_parcial, &answer, &trecho).trim().to_string();
             if text.is_empty() {
                 bail!(tr("erros.respostaFinalVazia", &[]));
+            }
+            // Contra o histórico da rodada, não contra o disco: o que trava é o
+            // que o modelo está lendo agora, e é de lá que o eco tira exemplo.
+            let anteriores: Vec<String> = conversa
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .map(|m| m.content.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if eco(&text, &anteriores) {
+                bail!(tr("erros.respostaEco", &[]));
             }
             let texto_historico = if sintese_sem_ferramentas || !resposta_parcial.is_empty() {
                 text.clone()
@@ -1593,28 +1683,34 @@ mod tests {
         messages.iter().map(|m| (m.role.as_str(), m.content.as_str())).collect()
     }
 
+    /// A memória vai colada no último pedido, e o que vem antes dele fica igual ao
+    /// turno anterior: é isso que deixa o cache de prefixo da placa valer.
     #[test]
-    fn memoria_entra_depois_do_prompt_e_antes_dos_turnos() {
+    fn memoria_entra_no_ultimo_pedido_e_preserva_o_prefixo() {
         let history = vec![
             ChatMessage::new("system", "prompt"),
-            ChatMessage::new("user", "pergunta"),
+            ChatMessage::new("user", "antiga"),
             ChatMessage::new("assistant", "resposta"),
+            ChatMessage::new("user", "pergunta"),
         ];
         let com = com_estado(&history, None, Some("trechos recuperados"), None);
         assert_eq!(
             papel_e_texto(&com),
             vec![
                 ("system", "prompt"),
-                ("system", "trechos recuperados"),
-                ("user", "pergunta"),
+                ("user", "antiga"),
                 ("assistant", "resposta"),
+                ("user", "trechos recuperados\n\npergunta"),
             ]
         );
+        // Outra memória no turno seguinte não muda nada antes do pedido novo.
+        let outra = com_estado(&history, None, Some("outros trechos"), None);
+        assert_eq!(papel_e_texto(&com)[..3], papel_e_texto(&outra)[..3]);
     }
 
     /// O caso que a medição do app real pegou: sem as pastas no prompt, o modelo
-    /// inventa o caminho e a contenção recusa. O bloco tem de chegar junto da
-    /// memória, e os dois antes do primeiro turno.
+    /// inventa o caminho e a contenção recusa. As pastas são estáveis e ficam no
+    /// topo; a memória, que muda por pedido, vai no pedido.
     #[test]
     fn pastas_concedidas_entram_junto_da_memoria() {
         let history = vec![
@@ -1626,9 +1722,8 @@ mod tests {
             papel_e_texto(&com),
             vec![
                 ("system", "prompt"),
-                ("system", "trechos"),
                 ("system", "E:\\teste"),
-                ("user", "crie um arquivo"),
+                ("user", "trechos\n\ncrie um arquivo"),
             ]
         );
     }
@@ -1649,7 +1744,13 @@ mod tests {
         let history = vec![ChatMessage::new("user", "oi")];
         assert_eq!(
             papel_e_texto(&com_estado(&history, None, Some("trechos"), None)),
-            vec![("system", "trechos"), ("user", "oi")]
+            vec![("user", "trechos\n\noi")]
+        );
+        // Sem pedido nenhum, a memória ainda entra — no topo.
+        let so_resposta = vec![ChatMessage::new("assistant", "oi")];
+        assert_eq!(
+            papel_e_texto(&com_estado(&so_resposta, None, Some("trechos"), None)),
+            vec![("system", "trechos"), ("assistant", "oi")]
         );
     }
 
@@ -1673,9 +1774,8 @@ mod tests {
             vec![
                 ("system", "prompt"),
                 ("system", "objetivo: varrer os logs"),
-                ("system", "trechos"),
                 ("system", "E:\\logs"),
-                ("user", "continue"),
+                ("user", "trechos\n\ncontinue"),
             ]
         );
     }
@@ -2579,6 +2679,42 @@ mod tests {
         );
     }
 
+    /// A cadeia medida no histórico do dono: cada elo da resposta travada é um
+    /// eco do anterior. É o que o turno vê quando o modelo volta com um dígito a
+    /// mais do que já disse, depois de um pedido em que não havia nada de repetido.
+    #[test]
+    fn a_cadeia_que_trava_o_modelo_e_um_eco() {
+        let anteriores = vec![
+            "ROTAGRATIS".to_string(),
+            "ROTAGRATIS2".to_string(),
+            "ROTAGRATIS3".to_string(),
+        ];
+        assert!(eco("ROTAGRATIS4", &anteriores));
+        assert!(eco("ROTAGRATIS3", &anteriores));
+        assert!(!eco("ROTAGRATIS", &[]), "sem nada anterior não há o que ecoar");
+    }
+
+    /// Os dois lados do limiar, e o par da primeira asserção é o que prova a
+    /// escolha da fração. "O arquivo foi criado" (20) contra "O arquivo foi criado
+    /// em E:\teste" (31) têm prefixo comum 20: contra o **menor** comprimento,
+    /// `20 × 4 = 80` contra `20 × 3 = 60` acusaria de eco uma resposta que só
+    /// completou a anterior; contra o **maior**, `80 >= 93` não acusa. O teto é o
+    /// que separa um eco de uma resposta longa que retoma o assunto — idêntica a
+    /// si mesma e acima dele, não é eco. Nos 4.095 pares do histórico do dono é
+    /// assim que os seis ecos saem e os outros 4.089 ficam de fora.
+    #[test]
+    fn o_limiar_separa_o_eco_da_resposta_que_so_completa_a_anterior() {
+        assert!(
+            !eco(
+                "O arquivo foi criado",
+                &["O arquivo foi criado em E:\\teste".to_string()]
+            ),
+            "a resposta que completou a anterior não é eco"
+        );
+        let longa = "O menu do mobile ainda não foi resolvido. ".repeat(5);
+        assert!(!eco(&longa, &[longa.clone()]), "resposta longa não é eco");
+    }
+
     struct GeradorDeTeste {
         saidas: std::collections::VecDeque<String>,
         paradas: std::collections::VecDeque<StopReason>,
@@ -2681,6 +2817,82 @@ mod tests {
             &[("texto", "O resultado é")],
         )));
         assert_eq!(history.lock().unwrap().last().unwrap().content, outcome.text);
+    }
+
+    /// A resposta travada medida no histórico do dono, atravessando o turno
+    /// inteiro: o pedido é novo, o modelo devolve o que a conversa já disse com um
+    /// dígito a mais. O turno para com a frase do eco, e o eco **não** entra no
+    /// histórico — gravá-lo é o que faz a conversa fixar em vez de travar.
+    #[test]
+    fn o_turno_para_na_resposta_eco_e_nao_a_grava() {
+        let mut gerador = GeradorDeTeste {
+            saidas: ["ROTAGRATIS4".to_string()].into_iter().collect(),
+            paradas: [StopReason::Eos].into_iter().collect(),
+            prompts: Vec::new(),
+        };
+        let template = ChatTemplate::from_string(
+            "{{ messages | tojson }}\nTOOLS={{ tools | tojson }}{% if add_generation_prompt %}assistant{% endif %}",
+            "teste",
+        )
+        .unwrap();
+        let history = Mutex::new(vec![
+            ChatMessage::new("user", "Responda apenas a palavra: ROTAGRATIS"),
+            ChatMessage::new("assistant", "ROTAGRATIS"),
+            ChatMessage::new("user", "Responda apenas a palavra: ROTAGRATIS2"),
+            ChatMessage::new("assistant", "ROTAGRATIS2"),
+            ChatMessage::new("user", "no k perdeu efeito. e o menu do mobile"),
+        ]);
+        let params = SamplingParams::default();
+        let config = TurnConfig {
+            tools: &[],
+            params: &params,
+            enable_thinking: false,
+            max_rounds: 12,
+            resumo: None,
+            memoria: None,
+            objetivo: None,
+            pastas: None,
+            derrame: None,
+        };
+
+        let erro = run_turn(
+            &mut gerador,
+            &template,
+            &history,
+            &config,
+            1,
+            &AtomicBool::new(false),
+            &HashSet::new(),
+            |_| {},
+            |_| unreachable!("não havia ferramentas"),
+            |_, _| Ok(()),
+        )
+        .err()
+        .map(|e| e.to_string())
+        .expect("o turno tinha de parar no eco");
+
+        let esperado = tr("erros.respostaEco", &[]);
+        assert!(
+            erro.contains(&esperado),
+            "a frase do turno não é a do eco: {erro}"
+        );
+        let gravado = history.lock().unwrap();
+        assert_eq!(
+            gravado.len(),
+            5,
+            "o eco entrou no histórico: {:?}",
+            gravado.iter().map(|m| m.content.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    /// O outro lado da emenda: cortado no meio de uma palavra, o pedaço cru não
+    /// abre em branco, e um espaço ali seria letra inventada pelo aplicativo.
+    #[test]
+    fn a_emenda_soe_devolve_o_espaco_que_o_modelo_escreveu() {
+        assert_eq!(emendar("O resultado é", " 42.", "42."), "O resultado é 42.");
+        assert_eq!(emendar("O result", "ado é 42.", "ado é 42."), "O resultado é 42.");
+        assert_eq!(emendar("O resultado é ", " 42.", "42."), "O resultado é 42.");
+        assert_eq!(emendar("", "O resultado", "O resultado"), "O resultado");
     }
 
     fn chamada_de_teste(valor: usize) -> String {

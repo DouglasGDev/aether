@@ -138,13 +138,21 @@ fn canal() -> Result<Toast> {
 /// Recorta o corpo no teto e conta o que ficou de fora. Separado do envio porque
 /// o corte é um fato sobre o texto, e este é o único jeito de prová-lo sem
 /// escrever na tela da pessoa.
+///
+/// A rubrica acontece aqui, antes do corte, porque o toast é o único texto do
+/// aplicativo que aparece por cima das outras janelas: quem usa o Aether durante
+/// uma transmissão não manda a conversa para a câmera, mas um aviso com a chave de
+/// API no corpo vai embora no quadro. Fazer a limpeza antes do corte também é o
+/// que garante que o teto não fatia um segredo ao meio e deixava metade visível.
 pub fn preparar(titulo: &str, corpo: &str) -> Aviso {
+    let titulo = crate::ai::segredo::redigir(titulo);
+    let corpo = crate::ai::segredo::redigir(corpo);
     let caracteres = corpo.chars().count();
     if caracteres <= LIMITE_CORPO {
-        return Aviso { titulo: titulo.to_string(), corpo: corpo.to_string(), cortado: 0 };
+        return Aviso { titulo, corpo, cortado: 0 };
     }
     Aviso {
-        titulo: titulo.to_string(),
+        titulo,
         corpo: corpo.chars().take(LIMITE_CORPO).collect(),
         cortado: caracteres - LIMITE_CORPO,
     }
@@ -213,6 +221,7 @@ pub fn notificar(args: &Map<String, Value>) -> Result<Saida> {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::ai::segredo::MARCA;
     use std::sync::Mutex;
 
     /// Um canal que guarda o que recebeu. Não é o toast: é a prova de que o texto
@@ -298,6 +307,53 @@ mod testes {
         assert_eq!(aviso.corpo.chars().count(), LIMITE_CORPO);
         assert!(aviso.corpo.chars().all(|c| c == 'ç' || c == 'ã'));
         assert_eq!(aviso.cortado, 600 - LIMITE_CORPO);
+    }
+
+    /// O toast é o único texto do aplicativo que aparece por cima das outras
+    /// janelas — e portanto o único que uma transmissão pega sem que ninguém
+    /// tenha decidido mostrar. O segredo sai rubricado antes de chegar ao corte,
+    /// ao cartão e à central, e a contagem de caracteres é a da frase limpa.
+    #[test]
+    fn o_toast_nao_mostra_o_que_a_janela_esconde() {
+        let chave = "sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let aviso = preparar("Deploy", &format!("a chave é {chave} e terminou"));
+        assert_eq!(aviso.corpo, format!("a chave é {MARCA} e terminou"), "{}", aviso.corpo);
+        assert!(!aviso.corpo.contains(chave), "{}", aviso.corpo);
+        assert_eq!(aviso.cortado, 0);
+
+        let pouco = Poco::novo();
+        notificar_pelo(
+            &pouco,
+            &mapa(json!({ "aviso": "Deploy", "mensagem": format!("terminei com {chave}") })),
+        )
+        .expect("avisou");
+        let vistos = pouco.vistos();
+        let [(_, enviado)] = vistos.as_slice() else {
+            panic!("uma escrita só");
+        };
+        assert!(!enviado.contains(chave), "{enviado}");
+    }
+
+    /// Rubricar antes de cortar é o que impede o teto de partir uma chave ao meio:
+    /// cortado primeiro, o miolo de uma `sk-` que cai em 500 vira um corpo mais
+    /// curto que o piso da forma, escapa da rubrica e aparece inteiro no toast.
+    #[test]
+    fn a_rubrica_acontece_antes_do_corte() {
+        const ANTES: usize = 480;
+        const DEPOIS: usize = 200;
+        let chave = "sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let corpo = format!("{} {} {}", "x".repeat(ANTES), chave, "z".repeat(DEPOIS));
+        let aviso = preparar("t", &corpo);
+        assert!(!aviso.corpo.contains("sk-proj"), "{}", aviso.corpo);
+        assert_eq!(&aviso.corpo[ANTES + 1..ANTES + 1 + MARCA.len()], MARCA);
+        assert_eq!(aviso.corpo.chars().count(), LIMITE_CORPO);
+        // O que se perdeu é medido sobre o texto rubricado, que é o texto que o
+        // toast comportaria: a chave de 44 virou uma marca de 10 antes do corte.
+        assert_eq!(
+            aviso.cortado,
+            ANTES + 1 + MARCA.chars().count() + 1 + DEPOIS - LIMITE_CORPO
+        );
+        assert!(aviso.corpo.ends_with(&"z".repeat(LIMITE_CORPO - ANTES - MARCA.len() - 2)));
     }
 
     /// O texto vem do modelo e vira XML. Escapado errado, o `<` de um trecho de

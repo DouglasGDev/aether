@@ -7,9 +7,12 @@ use crate::ai::geracao;
 use crate::ai::memoria::{self, Custodio, Resposta};
 use crate::ai::router::{self, Choice, Request};
 use crate::ai::session::{self, SessionEventKind, TurnConfig, TurnOutcome};
+use crate::ai::chat::ChatTemplate;
+use crate::ai::provedores::Fonte;
 use crate::ai::{Alvo, ChatMessage, ToolCall, ToolSpec};
 use crate::connectors::Connector;
 use crate::conversas;
+use crate::ide::{arvore, busca};
 use crate::idiomas::{self, tr};
 use crate::ligacoes;
 use crate::local::{self, pastas::Pastas};
@@ -18,11 +21,14 @@ use crate::mcp::instalador::{self, ServidorEvent};
 use crate::mcp::manager::McpManager;
 use crate::mcp::{servidor, tool::ToolInfo};
 use crate::permissions::{AgentMode, ToolEffect};
+use crate::ai::engine::Gerador;
+use crate::ai::opencode;
+use crate::ai::ponte;
 use crate::runtime;
 use crate::state::{self, AiRuntime, AppState};
 use crate::voz::{self, Ajustes, EstadoVoz, VozEvento};
 use rmcp::model::CallToolResult;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -315,6 +321,27 @@ fn pasta_nomendada(raiz: &std::path::Path) -> String {
     }
 }
 
+/// O bloco de pastas do pedido, puro: as raízes entram já nomeadas como a barra
+/// as mostra, e a pasta da conversa é conferida contra elas antes de virar
+/// palavra. A ordem é a do pedido — primeiro onde se trabalha, depois o que mais
+/// está liberado — e `None` é o estado correto de quem não liberou nada: o modelo
+/// não recebe caminho nenhum para inventar que escreve ali.
+fn bloco_de_pastas(
+    nomes: &[String],
+    trabalho: Option<&std::path::Path>,
+    liberadas: &[std::path::PathBuf],
+) -> Option<String> {
+    // A pasta só entra se ainda estiver liberada: mandar escrever num lugar que o
+    // dono revogou é trocar de lugar a parede no meio do turno.
+    let trabalho = trabalho
+        .filter(|p| liberadas.iter().any(|r| p.starts_with(r)))
+        .map(|p| tr("conversa.pastaDeTrabalho", &[("pasta", &pasta_nomendada(p))]));
+    let lista = (!nomes.is_empty())
+        .then(|| tr("conversa.pastasConcedidas", &[("lista", &nomes.join(", "))]));
+    let bloco = trabalho.into_iter().chain(lista).collect::<Vec<_>>().join("\n");
+    (!bloco.is_empty()).then_some(bloco)
+}
+
 #[tauri::command]
 pub fn granted_folders(state: State<'_, AppState>) -> Vec<PastaView> {
     vista_pastas(&crate::state::trava_leitura(&state.pastas))
@@ -551,6 +578,371 @@ pub fn mcp_servidor_token(state: State<'_, AppState>) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Ponte: o motor local na forma da OpenAI, publicado na placa de retorno.
+// ---------------------------------------------------------------------------
+
+/// Onde a porta está de pé, qual modelo ela serve e quantas recusas de estado ela
+/// devolveu. O endereço é leitura; nada aqui levanta nada.
+#[tauri::command]
+pub fn ponte_estado(state: State<'_, AppState>) -> ponte::Estado {
+    state.ponte.estado()
+}
+
+/// Levantar a porta é o mesmo caminho de publicar o servidor MCP: um ato registrado
+/// na folha, com o endereço no lugar do corpo.
+#[tauri::command]
+pub async fn ponte_publicar(state: State<'_, AppState>) -> Result<ponte::Estado, String> {
+    state.ponte.abrir().await.map(|(estado, _)| estado).map_err(report)
+}
+
+#[tauri::command]
+pub async fn ponte_fechar(state: State<'_, AppState>) -> Result<bool, String> {
+    state.ponte.fechar().await.map_err(report)
+}
+
+/// O token se copia, não se escreve na tela — o mesmo acordo do servidor MCP. É ele
+/// que a rota externa recebe no cabeçalho, e sem esta leitura ninguém apontaria um
+/// cliente para a porta.
+#[tauri::command]
+pub fn ponte_token(state: State<'_, AppState>) -> Option<String> {
+    state.ponte.token()
+}
+
+// ---------------------------------------------------------------------------
+// Rota opencode: o agente de fora gerando na placa do Aether.
+// ---------------------------------------------------------------------------
+
+/// Onde a rota está: ausente, quebrado ou pronto, com o binário que ela usaria.
+/// A descoberta abre um processo por candidato, por isto é chamada pela tela — não a
+/// cada pintura dela.
+#[tauri::command]
+pub async fn opencode_estado(state: State<'_, AppState>) -> Result<opencode::Descoberta, String> {
+    Ok(state.opencode.descobrir().await)
+}
+
+/// O servidor filho de pé, se houver. Leitura barata: é o estado do processo que a
+/// rota levantou, não uma pergunta ao processo.
+#[tauri::command]
+pub fn opencode_servindo(state: State<'_, AppState>) -> Option<opencode::Servindo> {
+    state.opencode.servindo()
+}
+
+/// O que a rota guarda para si: qual braço responde, qual modelo grátis ficou e se há um
+/// executável apontado. Nenhum segredo aqui — é escolha, e escolha pode aparecer na tela.
+#[tauri::command]
+pub fn opencode_preferencias(state: State<'_, AppState>) -> opencode::Preferencias {
+    state.opencode.preferencias()
+}
+
+/// Escolhe o braço que responde pelos pedidos do `opencode`.
+///
+/// Grava e responde o estado inteiro, sem levantar nada: trocar de braço é uma decisão,
+/// e o filho que atende a ela é levantado pela cadeia — não por um clique que pode
+/// demorar o tempo de um modelo de fora responder.
+#[tauri::command]
+pub fn opencode_braco_escolher(
+    state: State<'_, AppState>,
+    braco: String,
+) -> Result<opencode::Preferencias, String> {
+    let Some(escolhido) = opencode::Braco::de_palavra(&braco) else {
+        return Err(report(anyhow::anyhow!(tr(
+            "erros.opencodeBracoDesconhecido",
+            &[("braco", &braco)]
+        ))));
+    };
+    state.opencode.escolher_braco(escolhido).map_err(report)
+}
+
+/// Conta o que o binário anuncia como modelo. Não manda nada para fora: `models
+/// --verbose` é o catálogo que o pacote carrega.
+#[tauri::command]
+pub async fn opencode_catalogar(state: State<'_, AppState>) -> Result<opencode::Censo, String> {
+    state.opencode.catalogar().await.map_err(report)
+}
+
+/// Sonda os gratuitos anunciados e guarda o primeiro que respondeu. É o clique que prova o
+/// braço grátis em vez de apostar nele.
+#[tauri::command]
+pub async fn opencode_provar(state: State<'_, AppState>) -> Result<opencode::Prova, String> {
+    let janela = state
+        .ai
+        .janela()
+        .unwrap_or_else(|| state.ai.ajustes().contexto as usize);
+    state.opencode.provar(janela).await.map_err(report)
+}
+
+/// Aponta um `opencode` que já existe na máquina. A validação é por versão: a alternativa
+/// a um executável que responde é baixar o pacote inteiro.
+#[tauri::command]
+pub async fn opencode_binario_apontar(
+    state: State<'_, AppState>,
+    caminho: String,
+) -> Result<opencode::Descoberta, String> {
+    state.opencode.apontar_binario(&caminho).await.map_err(report)
+}
+
+/// A cadeia automática: descobrir, levantar o filho e, no braço grátis, achar um modelo
+/// que responda. O único passo que fica de fora é instalar — esse a pessoa pede.
+#[tauri::command]
+pub async fn opencode_cadeia(state: State<'_, AppState>) -> Result<opencode::Cadeia, String> {
+    let ajustes = state.ai.ajustes();
+    let janela = state
+        .ai
+        .janela()
+        .unwrap_or_else(|| ajustes.contexto as usize);
+    state
+        .opencode
+        .erguer(
+            &state.ponte,
+            ajustes.contexto as usize,
+            ajustes.max_tokens as usize,
+            janela,
+        )
+        .await
+        .map_err(report)
+}
+
+/// Instala o pacote na pasta do aplicativo e devolve o que a procura achou depois.
+/// As linhas do npm saem em `opencode-event` para a barra de trabalho da tela.
+#[tauri::command]
+pub async fn opencode_instalar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<opencode::Descoberta, String> {
+    let Some(cancel) = state.instalacoes.iniciar("opencode") else {
+        return Err(report(anyhow::anyhow!(tr("erros.opencodeJaRodando", &[]))));
+    };
+    let maquina = Arc::clone(&state.opencode);
+    let instalado = tauri::async_runtime::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| anyhow::anyhow!(e))?;
+        runtime.block_on(maquina.instalar(&cancel, {
+            let app = app.clone();
+            move |linha| {
+                let _ = app.emit("opencode-event", linha);
+            }
+        }))
+    })
+    .await
+    .map_err(|e| report(anyhow::anyhow!(e)))?;
+    state.instalacoes.encerrar("opencode");
+    instalado.map_err(report)
+}
+
+/// Levanta o `opencode serve` apontado para a ponte, abrindo a ponte antes.
+#[tauri::command]
+pub async fn opencode_abrir(
+    state: State<'_, AppState>,
+) -> Result<opencode::Servindo, String> {
+    let contexto = state.ai.ajustes().contexto as usize;
+    let saida = state.ai.ajustes().max_tokens as usize;
+    state
+        .opencode
+        .abrir(&state.ponte, contexto, saida)
+        .await
+        .map_err(report)
+}
+
+#[tauri::command]
+pub async fn opencode_fechar(state: State<'_, AppState>) -> Result<bool, String> {
+    state.opencode.fechar().await.map_err(report)
+}
+
+/// As últimas linhas que o filho do `opencode` escreveu. É o que a tela mostra quando
+/// a rota para: sem isto um processo de fora morre calado e o erro do turno é a única
+/// pista — o que nunca bastou para saber por que ele caiu.
+#[tauri::command]
+pub fn opencode_saida(state: State<'_, AppState>) -> Vec<String> {
+    state.opencode.linhas()
+}
+
+/// Um turno de verdade pela rota, devolvendo o que o servidor foi dizendo. Existe
+/// para a pessoa conferir a cadeia inteira — `opencode` → ponte → placa — sem ter de
+/// trocar a conversa do aplicativo de roteador.
+#[tauri::command]
+pub async fn opencode_perguntar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    texto: String,
+) -> Result<String, String> {
+    let janela = state
+        .ai
+        .janela()
+        .unwrap_or_else(|| state.ai.ajustes().contexto as usize);
+    let ai_ajustes = state.ai.ajustes();
+    let mut rota = state.opencode.rota(janela).map_err(report)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let pedindo = texto.clone();
+    let vozes = app.clone();
+    let rodado = tauri::async_runtime::spawn_blocking(move || {
+        let prompt = crate::ai::engine::Prompt { texto: pedindo, ids: Vec::new() };
+        // As escalas do dono, lidas de `geracao.json`. A rota não tem campo por
+        // turno para elas — está dito no módulo —, mas um pedido fabricado com
+        // números inventados seria pior que um pedido que ao menos nomeia os reais.
+        let params = ai_ajustes.amostragem();
+        let mut acumulado = String::new();
+        let gerada = rota.gerar(
+            &prompt,
+            &params,
+            &[],
+            &cancel,
+            &mut |emissao| match emissao {
+                crate::ai::engine::Emission::Delta(novo) => {
+                    acumulado.push_str(&novo);
+                    let _ = vozes.emit("opencode-delta", &novo);
+                }
+                crate::ai::engine::Emission::Replace(novo) => {
+                    acumulado = novo.clone();
+                    let _ = vozes.emit("opencode-troca", &novo);
+                }
+            },
+        )?;
+        Ok::<String, anyhow::Error>(if gerada.text.is_empty() { acumulado } else { gerada.text })
+    })
+    .await
+    .map_err(|e| report(anyhow::anyhow!(e)))?;
+    rodado.map_err(report)
+}
+
+// ---------------------------------------------------------------------------
+// Quem responde: o seletor que decide a fonte do turno
+// ---------------------------------------------------------------------------
+
+/// O painel das fontes: as que o turno sabe servir, os cadastrados e a escolha
+/// gravada. Nenhum campo leva chave — `ProvedorView` é o que pode cruzar o IPC.
+#[tauri::command]
+pub fn fonte_painel(state: State<'_, AppState>) -> Result<crate::ai::provedores::Painel, String> {
+    let caminho = crate::ai::provedores::arquivo().map_err(report)?;
+    Ok(crate::ai::provedores::painel(&caminho, state.ai.ajustes().max_tokens as usize))
+}
+
+/// O que a tela manda para cadastrar ou editar um serviço com chave de API.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FonteCadastro {
+    /// Vazio cria; um id existente edita.
+    #[serde(default)]
+    pub id: String,
+    pub nome: String,
+    pub base: String,
+    pub modelo: String,
+    pub contexto: usize,
+    /// `auto` / `completions` / `chat` / `anthropic`.
+    #[serde(default)]
+    pub formato: String,
+    /// A chave digitada agora. Vazia ao editar mantém a gravada.
+    #[serde(default)]
+    pub chave: Option<String>,
+    /// Passar a responder por ele logo depois de salvar.
+    #[serde(default)]
+    pub escolher: bool,
+}
+
+/// Cadastra (ou edita) um serviço de IA com chave de API — OpenAI, Claude,
+/// Gemini, Groq, OpenRouter, um servidor local — e devolve o painel.
+///
+/// A chave é cifrada (DPAPI) antes de tocar o disco, e nunca volta pela IPC: a
+/// tela só fica sabendo que existe uma (`temChave`).
+#[tauri::command]
+pub fn fonte_salvar(
+    state: State<'_, AppState>,
+    cadastro: FonteCadastro,
+) -> Result<crate::ai::provedores::Painel, String> {
+    use crate::ai::provedores::{self, Formato, Provedor};
+    let caminho = provedores::arquivo().map_err(report)?;
+    let formato = Formato::de_palavra(&cadastro.formato)
+        .ok_or_else(|| tr("erros.provedorFormato", &[("formato", &cadastro.formato)]))?;
+    let (ajustes, _) = provedores::carregar(&caminho);
+    let anterior = (!cadastro.id.is_empty())
+        .then(|| ajustes.encontrado(&cadastro.id).cloned())
+        .flatten();
+    let mut provedor =
+        Provedor::novo(&cadastro.nome, &cadastro.base, &cadastro.modelo, cadastro.contexto);
+    provedor.formato = formato;
+    match &anterior {
+        Some(velho) => {
+            provedor.id = velho.id.clone();
+            provedor.template = velho.template.clone();
+            provedor.chave_cifrada = velho.chave_cifrada.clone();
+        }
+        None if !cadastro.id.is_empty() => {
+            return Err(tr("erros.provedorIdAusente", &[("id", &cadastro.id)]));
+        }
+        None => {}
+    }
+    if let Some(chave) = cadastro.chave.filter(|c| !c.trim().is_empty()) {
+        provedor.chave_clara = Some(chave.trim().to_string());
+    }
+    provedores::upsert(&caminho, provedor, cadastro.escolher).map_err(report)?;
+    Ok(provedores::painel(&caminho, state.ai.ajustes().max_tokens as usize))
+}
+
+/// Apaga um serviço cadastrado. Se era ele quem respondia, a placa volta a
+/// responder.
+#[tauri::command]
+pub fn fonte_remover(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::ai::provedores::Painel, String> {
+    let caminho = crate::ai::provedores::arquivo().map_err(report)?;
+    crate::ai::provedores::remover(&caminho, &id).map_err(report)?;
+    Ok(crate::ai::provedores::painel(&caminho, state.ai.ajustes().max_tokens as usize))
+}
+
+/// Escolhe quem responde o turno e grava a escolha.
+///
+/// É ato, e não preferência de tela: depois daqui os pedidos saem por outra porta.
+/// A folha registra as duas pontas — o antes e o depois — porque a pergunta que
+/// alguém faz meses depois é justamente «para onde foram as conversas daquele dia».
+///
+/// Escolhendo o `opencode`, a cadeia roda em seguida: descobrir, levantar o filho e, no
+/// braço grátis, achar um modelo que responda. A escolha fica gravada mesmo se a cadeia
+/// falhar — o que a tela mostra depois é o estado real da rota, e o turno seguinte tem
+/// de poder funcionar sem alguém ter de escolher de novo.
+#[tauri::command]
+pub async fn fonte_escolher(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::ai::provedores::Painel, String> {
+    let caminho = crate::ai::provedores::arquivo().map_err(report)?;
+    let resposta = state.ai.ajustes().max_tokens as usize;
+    let antes = crate::ai::provedores::painel(&caminho, resposta).ativo;
+    let inicio = Instant::now();
+    let escolhido = crate::ai::provedores::escolher(&caminho, &id).map_err(report)?;
+    let mut argumentos = serde_json::Map::new();
+    argumentos.insert("antes".into(), serde_json::Value::String(antes));
+    argumentos.insert("depois".into(), serde_json::Value::String(escolhido.ativo.clone()));
+    let mut entrada = crate::registro::Entrada::abrir(
+        "aether",
+        "quem_responde",
+        ToolEffect::Mutating,
+        AgentMode::Default,
+        crate::registro::Veredicto::Aprovada,
+        None,
+        &argumentos,
+    );
+    entrada.fechar(inicio.elapsed().as_millis() as u64, true, None);
+    let _ = state.manager.registro().registrar(&entrada);
+    if escolhido.ativo == crate::ai::provedores::OPENCODE {
+        // O resultado da cadeia não é devolvido aqui de propósito: a tela o lê pelas
+        // leituras de sempre (`opencode_estado`, `opencode_servindo`), e um erro de filho
+        // não pode fazer a escolha gravada parecer recusada.
+        let ajustes = state.ai.ajustes();
+        let janela = state
+            .ai
+            .janela()
+            .unwrap_or_else(|| ajustes.contexto as usize);
+        let _ = state
+            .opencode
+            .erguer(&state.ponte, ajustes.contexto as usize, resposta, janela)
+            .await;
+    }
+    Ok(crate::ai::provedores::painel(&caminho, resposta))
+}
+
+// ---------------------------------------------------------------------------
 // Bancos de dados: o cadastro que a tela edita e o que as ferramentas cobram.
 // ---------------------------------------------------------------------------
 
@@ -711,6 +1103,10 @@ pub struct AiStatus {
     /// O runtime nativo: sem ele o modelo baixa e não carrega. A tela mostra o
     /// que falta em vez de deixar o usuário descobrir no erro do motor.
     pub runtime: Vec<runtime::EstadoPacote>,
+    /// Quem responde o turno: `local`, `opencode` ou o id do cadastrado escolhido.
+    /// É o mesmo cadastro que o turno lê — a tela não anuncia um caminho que o
+    /// pedido não segue.
+    pub fonte: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -755,6 +1151,9 @@ pub fn model_library_set(
 #[tauri::command]
 pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
     let ai = &state.ai;
+    let cadastro = crate::ai::provedores::arquivo()
+        .map(|c| crate::ai::provedores::carregar(&c).0)
+        .unwrap_or_default();
     AiStatus {
         models: catalog::all_status(&ai.models_root),
         vision_model: catalog::status(&ai.models_root, catalog::find_visao()),
@@ -766,6 +1165,7 @@ pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
         turns: session::trava_historico(&ai.history).len(),
         downloading: ai.downloading(),
         runtime: runtime::estado(&ai.dlls),
+        fonte: cadastro.escolha().id().to_string(),
     }
 }
 
@@ -1235,6 +1635,8 @@ pub async fn chat_send(
         Arc::clone(&state.conversas),
         state.derrame_path.clone(),
         state.compactacoes_path.clone(),
+        Arc::clone(&state.ponte),
+        Arc::clone(&state.opencode),
         id,
         text,
         reserva,
@@ -1383,6 +1785,8 @@ pub(crate) fn lancar_turno(
     conversas: Arc<conversas::Conversas>,
     derrame: std::path::PathBuf,
     compactacoes: std::path::PathBuf,
+    ponte: Arc<crate::ai::ponte::Ponte>,
+    opencode: Arc<crate::ai::opencode::Maquina>,
     id: String,
     text: String,
     reserva: crate::state::ReservaDona,
@@ -1400,8 +1804,8 @@ pub(crate) fn lancar_turno(
         let token = reserva.token();
         let registro = RegistroTurnoMcp::novo(Arc::clone(&manager), turn_id, token.clone());
         let resultado = run_chat_turn(
-            &app, &ai, &manager, &memoria, &pastas, &conversas, &derrame, &compactacoes, &id,
-            &text, turn_id, &cancel, &token,
+            &app, &ai, &manager, &memoria, &pastas, &conversas, &derrame, &compactacoes, &ponte,
+            &opencode, &id, &text, turn_id, &cancel, &token,
         );
         // Grava mesmo quando o turno falhou: o que o modelo já disse e as
         // ferramentas que já rodaram aconteceram, e a conversa é o registro
@@ -1456,6 +1860,8 @@ pub fn turno_agendado(app: &AppHandle, tarefa: &str, pedido: &str) -> Result<(),
         Arc::clone(&state.conversas),
         state.derrame_path.clone(),
         state.compactacoes_path.clone(),
+        Arc::clone(&state.ponte),
+        Arc::clone(&state.opencode),
         id.clone(),
         text,
         reserva,
@@ -1509,6 +1915,147 @@ pub fn agenda_cancelar(id: String) -> Result<crate::agenda::Painel, String> {
     crate::agenda::desmarcar(&caminho, &id).map_err(report)
 }
 
+/// A folha de ações como a tela a lê: as linhas, o total da tabela e a conferência da
+/// corrente numa chamada só. Separar em duas leituras daria ao selo um instante
+/// diferente do da lista que ele descreve — a corrente contaria linhas que ainda não
+/// estavam na tela.
+///
+/// A porta da janela não passa pelo gate: é o dono do arquivo olhando o que foi feito
+/// nele, e uma consulta sua não é um ato do assistente. O recorte, esse é o mesmo da
+/// ferramenta — mesmo teto, mesma recusa de veredicto que não existe — para que a
+/// pergunta «o que ele fez?» tenha uma só resposta possível.
+///
+/// `async` com `spawn_blocking` porque a conferência percorre a tabela toda
+/// recomputando cada hash: são dezenas de milhões de bytes de sha256 no pior caso, e
+/// a tela relê a folha enquanto está aberta. Na thread da janela isso seria um
+/// travamento periódico causado por uma pergunta que só quer informar.
+#[tauri::command]
+pub async fn acoes_painel(
+    state: State<'_, AppState>,
+    conector: Option<String>,
+    ferramenta: Option<String>,
+    veredicto: Option<String>,
+    minutos: Option<usize>,
+    limite: Option<usize>,
+) -> Result<crate::registro::Painel, String> {
+    let filtro = crate::registro::recorte(
+        conector,
+        ferramenta,
+        veredicto.as_deref(),
+        minutos,
+        limite,
+    )
+    .map_err(report)?;
+    let registro = state.manager.registro();
+    tauri::async_runtime::spawn_blocking(move || registro.painel_filtrado(&filtro).map_err(report))
+        .await
+        .map_err(|e| report(anyhow::anyhow!("{e}")))?
+}
+
+/// Quem responde ao pedido, e com que gramática.
+///
+/// Os dois saem juntos de uma mão só porque o laço precisa do gerador mutável e do
+/// template imutável na mesma chamada — dois métodos, um `&mut self` e um `&self`, é
+/// a mesma mão nos dois bolsos.
+enum Respondente<'a> {
+    /// A placa nesta thread. O guard é o motor na mão, e ele segura até o último
+    /// token: dois turnos sobre o mesmo motor não são dois turnos mais rápidos, são
+    /// os tokens de um pedido misturados com os do outro.
+    Motor(std::sync::MutexGuard<'a, Option<state::LoadedModel>>),
+    /// A volta pelo `opencode`. Sem motor na mão de propósito: quem o pega é a ponte,
+    /// no pedido de volta, e um guard desta thread a prenderia do lado errado de um
+    /// mutex. O template é o clone dos pesos que acabaram de entrar — a rota não tem
+    /// gramática própria, e é por isso que a chamada de ferramenta que ela escreve é
+    /// a que estes pesos aprenderam.
+    ///
+    /// `_rota_viva` não se lê: ele é o slot que diz à ponte que a chamada de volta
+    /// é a chegada do próprio turno, e fecha por `Drop` quando este valor morre —
+    /// inclusive no caminho de erro e no panic.
+    Rota {
+        rota: opencode::Rota,
+        template: ChatTemplate,
+        _rota_viva: crate::state::RotaAberta<'a>,
+    },
+    /// Um serviço cadastrado (chave de API), pela rede. O template é o da forma
+    /// que o serviço fala: JSON para as APIs de chat, ChatML ou o do cadastro
+    /// para o prompt cru.
+    Remoto {
+        remoto: crate::ai::provedores::Remoto,
+        template: ChatTemplate,
+    },
+}
+
+/// O template que o turno usa com um serviço cadastrado.
+fn template_do_remoto(
+    provedor: &crate::ai::provedores::Provedor,
+    dialeto: crate::ai::provedores::Dialeto,
+) -> anyhow::Result<ChatTemplate> {
+    if dialeto.por_mensagens() {
+        return ChatTemplate::from_string(crate::ai::api_chat::TEMPLATE_JSON, "api-chat");
+    }
+    match &provedor.template {
+        crate::ai::provedores::Template::Jinja { fonte } => {
+            ChatTemplate::from_string(fonte, &provedor.nome)
+        }
+        crate::ai::provedores::Template::Chatml => {
+            ChatTemplate::from_string(crate::ai::api_chat::TEMPLATE_CHATML, "chatml")
+        }
+    }
+}
+
+impl Respondente<'_> {
+    fn ponta(&mut self) -> (&mut dyn Gerador, &ChatTemplate) {
+        match self {
+            Respondente::Motor(guard) => {
+                let loaded = guard.as_mut().expect("o turno não solta o motor no meio");
+                (&mut loaded.engine, &loaded.template)
+            }
+            Respondente::Rota { rota, template, .. } => (rota, template),
+            Respondente::Remoto { remoto, template } => (remoto, template),
+        }
+    }
+}
+
+/// A rota do turno: o filho de pé, se estiver; levantado agora se o dono escolheu
+/// responder por ele. Instalar o pacote continua sendo ato de tela — um pedido de
+/// chat não pode gastar minutos de npm para responder uma frase.
+///
+/// `abrir` é chamado em todo turno e não só quando falta servidor: é ele que testa a
+/// vida do filho e levanta outro no lugar do que morreu. O slot preenchido não é prova
+/// de porta aberta, e um turno herdando a porta morta erraria sempre no mesmo lugar.
+fn rota_do_turno(
+    opencode: &opencode::Maquina,
+    ponte: &crate::ai::ponte::Ponte,
+    runtime: &tokio::runtime::Handle,
+    ajustes: &geracao::Ajustes,
+    janela: usize,
+) -> anyhow::Result<opencode::Rota> {
+    runtime.block_on(opencode.abrir(
+        ponte,
+        ajustes.contexto as usize,
+        ajustes.max_tokens as usize,
+    ))?;
+    opencode.rota(janela)
+}
+
+/// O nome e o motivo que a folha do turno mostra.
+///
+/// A folha nomeia quem respondeu, não o que está carregado na placa. Os três casos são
+/// os três que a tela pode ter: o braço de fora responde por um par que nenhuma
+/// etiqueta da placa nomeia; o braço da placa responde pela ponte servindo o modelo
+/// fixado — aí o nome do modelo continua sendo a verdade, mas o motivo diz que foi de
+/// fora que ele foi chamado; e sem rota o turno é da placa sozinha.
+fn etiqueta_da_folha(rota: Option<opencode::Alvo>, motor: &str) -> (String, String) {
+    match rota {
+        Some(alvo) if alvo != opencode::Alvo::placa() => (
+            format!("{}/{}", alvo.provedor, alvo.modelo),
+            tr("roteador.opencodeGratis", &[]),
+        ),
+        Some(_) => (motor.to_string(), tr("roteador.opencodePlaca", &[])),
+        None => (motor.to_string(), tr("roteador.fixado", &[("nome", motor)])),
+    }
+}
+
 fn run_chat_turn(
     app: &AppHandle,
     ai: &AiRuntime,
@@ -1525,6 +2072,10 @@ fn run_chat_turn(
     // abertura, e uma dobra escrita em outro lugar seria um segundo arquivo que
     // ninguém procura.
     compactacoes: &std::path::Path,
+    // Os dois lados da rota: a máquina que tem o filho de pé e a porta que ele
+    // chama de volta. Só a fonte `opencode` os usa; os outros braços nem olham.
+    ponte: &crate::ai::ponte::Ponte,
+    opencode: &opencode::Maquina,
     conversa: &str,
     text: &str,
     turn_id: u64,
@@ -1539,6 +2090,37 @@ fn run_chat_turn(
         let _ = app.emit("chat-event", &event);
     };
 
+    // Quem responde é decisão do cadastro de fontes, lida antes de qualquer peso
+    // entrar na placa: uma fonte que o turno não sabe servir tem de dizer isso na
+    // hora, e não depois de trinta segundos de carregamento.
+    let cadastro = crate::ai::provedores::arquivo()
+        .map(|c| crate::ai::provedores::carregar(&c).0)
+        .unwrap_or_default();
+    let fonte = cadastro.escolha();
+    // Um serviço cadastrado responde pela rede: nenhum peso entra na placa. O
+    // cliente abre aqui, antes de o histórico mudar — uma chave errada ou um
+    // endereço que não atende é dito agora, e não no meio do turno.
+    let remoto_pronto = match fonte {
+        Fonte::Remoto(provedor) => {
+            emit(SessionEventKind::Loading { model: provedor.nome.clone() });
+            let remoto =
+                crate::ai::provedores::Remoto::novo(provedor.clone()).map_err(report)?;
+            let template = template_do_remoto(provedor, remoto.dialeto()).map_err(report)?;
+            let rotulo = format!("{} · {}", provedor.nome, provedor.modelo);
+            emit(SessionEventKind::Choice {
+                choice: Choice {
+                    model_id: provedor.modelo.clone(),
+                    display: rotulo.clone(),
+                    complexity: router::Complexity::Media,
+                    reason: tr("roteador.remoto", &[("nome", &provedor.nome)]),
+                    signals: Vec::new(),
+                },
+            });
+            Some((remoto, template, rotulo))
+        }
+        _ => None,
+    };
+
     // Só as ferramentas realmente conectadas entram no prompt. Um bloco de
     // ferramentas vazio custa tokens e não oferece nada ao modelo.
     //
@@ -1547,8 +2129,12 @@ fn run_chat_turn(
     // uma fila paralela que ninguém vê na tela, e o teto de vivos perderia o
     // sentido.
     let de_agente = crate::agentes::e_da_conversa(conversa);
-    let tools: Vec<ToolInfo> = manager
-        .connected_ids()
+    // Ordem fixa: os ids saem de um `HashMap`, e a ordem dele muda quando um
+    // servidor reconecta. O bloco de ferramentas abre o prompt, então qualquer
+    // troca de ordem ali invalida o cache de prefixo da conversa inteira.
+    let mut conectados = manager.connected_ids();
+    conectados.sort();
+    let tools: Vec<ToolInfo> = conectados
         .iter()
         .flat_map(|id| manager.tools(id))
         .filter(|t| {
@@ -1587,7 +2173,7 @@ fn run_chat_turn(
         .iter()
         .filter(|m| catalog::status(&ai.models_root, m).complete)
         .collect();
-    if available.is_empty() {
+    if available.is_empty() && remoto_pronto.is_none() {
         return Err(tr("erros.semModelo", &[]));
     }
 
@@ -1601,15 +2187,12 @@ fn run_chat_turn(
     // histórico, então revogar uma pasta muda o prompt no turno seguinte.
     // Cada uma entra com o nome ao lado do caminho porque a barra de pedido
     // oferece o nome: `@Documentos` tem de ser algo que ele leu aqui.
-    let raizes: Vec<String> = crate::state::trava_leitura(pastas)
-        .raizes
-        .iter()
-        .map(|r| pasta_nomendada(r))
-        .collect();
-    let bloco_pastas = if raizes.is_empty() {
-        None
-    } else {
-        Some(tr("conversa.pastasConcedidas", &[("lista", &raizes.join(", "))]))
+    let bloco_pastas = {
+        let liberadas = crate::state::trava_leitura(pastas);
+        let nomes: Vec<String> =
+            liberadas.raizes.iter().map(|r| pasta_nomendada(r)).collect();
+        let trabalho = conversas.pasta_da(conversa);
+        bloco_de_pastas(&nomes, trabalho.as_deref(), &liberadas.raizes)
     };
 
     // A memória entra antes do primeiro token, e antes de o modelo de conversa
@@ -1656,6 +2239,10 @@ fn run_chat_turn(
         None
     };
 
+    // O motor local só carrega quando é ele (ou a rota do opencode) que responde.
+    let guard_local = if remoto_pronto.is_some() {
+        None
+    } else {
     // Fixado pelo usuário: o roteador não passa na frente de uma escolha. O
     // pedido ainda é classificado — os sinais são reais e continuam visíveis —
     // mas o motivo diz quem escolheu.
@@ -1664,18 +2251,29 @@ fn run_chat_turn(
         // O menor modelo completo é o ponto de partida: é preciso um tokenizer
         // real para contar os tokens do pedido, e o motivo exibido cita essa
         // contagem.
-        let starter = *available
-            .iter()
-            .min_by_key(|m| m.weights_bytes)
-            .expect("available não é vazio");
-        emit(SessionEventKind::Loading { model: starter.display.to_string() });
-        let mut guard = ai.acquire(starter).map_err(report)?;
-        let prompt_tokens = guard
-            .as_mut()
-            .expect("acquire acabou de carregar")
-            .engine
-            .count_tokens(text)
-            .map_err(report)?;
+        //
+        // Mas só quando nada está carregado: com um modelo já na memória, o
+        // tokenizer dele conta o pedido sem trocar os pesos. Carregar o menor a
+        // cada turno, com outro modelo escolhido depois, eram duas cargas por
+        // mensagem e o cache de prefixo perdido — a lentidão que aparecia assim
+        // que havia mais de um modelo baixado.
+        let prompt_tokens = match ai.contar_com_carregado(text) {
+            Some(contagem) => contagem.map_err(report)?,
+            None => {
+                let starter = *available
+                    .iter()
+                    .min_by_key(|m| m.weights_bytes)
+                    .expect("available não é vazio");
+                emit(SessionEventKind::Loading { model: starter.display.to_string() });
+                let mut guard = ai.acquire(starter).map_err(report)?;
+                guard
+                    .as_mut()
+                    .expect("acquire acabou de carregar")
+                    .engine
+                    .count_tokens(text)
+                    .map_err(report)?
+            }
+        };
         let request = Request {
             text: text.to_string(),
             prompt_tokens,
@@ -1689,6 +2287,30 @@ fn run_chat_turn(
         let candidatos = ai.candidatos(&available);
         let escolha = router::choose(&request, hardware, &candidatos)
             .ok_or_else(|| tr("erros.semModeloParaPedido", &[]))?;
+        // Aderência ao modelo carregado. A placa é medida com ele ainda dentro,
+        // então no turno seguinte ele "não cabe" e o roteador alternava entre
+        // modelos a cada mensagem; e um "oi" depois de uma pergunta difícil
+        // trocava o modelo pesado pelo leve. Cada troca é uma recarga de pesos e
+        // o cache de prefixo perdido. O carregado fica enquanto servir ao nível
+        // pedido: só um pedido que exige o pesado tira o leve do lugar.
+        let escolha = match ai
+            .loaded_id()
+            .and_then(|id| available.iter().copied().find(|m| m.id == id))
+        {
+            Some(carregado)
+                if carregado.id != escolha.model_id
+                    && (carregado.tier == catalog::Tier::Pesado
+                        || matches!(escolha.complexity, router::Complexity::Trivial | router::Complexity::Media)) =>
+            {
+                Choice {
+                    model_id: carregado.id.to_string(),
+                    display: carregado.display.to_string(),
+                    reason: tr("roteador.mantido", &[("nome", carregado.display)]),
+                    ..escolha
+                }
+            }
+            _ => escolha,
+        };
         emit(SessionEventKind::Choice { choice: escolha.clone() });
         let spec = catalog::find(&escolha.model_id).ok_or_else(|| {
             tr("erros.modeloForaDoCatalogo", &[("modelo", &escolha.model_id)])
@@ -1728,16 +2350,20 @@ fn run_chat_turn(
             janela: ajustes.contexto as usize,
         };
         let (complexidade, signals) = router::classify(&pedido);
+        let rota = matches!(fonte, Fonte::Opencode).then(|| opencode.alvo().ok()).flatten();
+        let (display, motivo) = etiqueta_da_folha(rota, &spec.display);
         emit(SessionEventKind::Choice {
             choice: Choice {
-                model_id: spec.id.to_string(),
-                display: spec.display.to_string(),
+                model_id: display.clone(),
+                display,
                 complexity: complexidade,
-                reason: tr("roteador.fixado", &[("nome", spec.display)]),
+                reason: motivo,
                 signals,
             },
         });
     }
+    Some(guard)
+    };
     let params = ajustes.amostragem();
     let resumo = session::trava_resumo(&ai.resumo).clone();
     let config = TurnConfig {
@@ -1778,8 +2404,39 @@ fn run_chat_turn(
         }
         Ok(session::ToolOutcome { text, vista: result.structured_content.clone() })
     };
-    let janela = loaded.engine.context();
-    let modelo = loaded.spec.id.to_string();
+    // Quem responde, decidido uma vez aqui. `Local` segura o motor na mão até o
+    // último token; a rota devolve o motor de propósito, porque quem o pega é a
+    // ponte quando o agente de fora chama de volta; o remoto nem toca no motor.
+    let (mut respondente, janela, modelo) = if let Some((remoto, template, rotulo)) = remoto_pronto
+    {
+        let janela = Gerador::janela(&remoto);
+        (Respondente::Remoto { remoto, template }, janela, rotulo)
+    } else {
+        let mut guard = guard_local.expect("sem fonte remota o motor foi carregado");
+        let loaded = guard.as_mut().expect("acquire acabou de carregar");
+        let janela = loaded.engine.context();
+        let modelo = loaded.spec.id.to_string();
+        let respondente = match fonte {
+            Fonte::Opencode => {
+                let template = loaded.template.clone();
+                drop(guard);
+                let rota = rota_do_turno(opencode, ponte, &runtime, &ajustes, janela)
+                    .map_err(report)?;
+                // O turno só empresta a placa para a volta que ele mesmo abriu: o
+                // sigilo é o do filho que está de pé, e a reserva continua do dono.
+                let viva = ai
+                    .abrir_rota(turn_id, rota.sigilo_da_ponte())
+                    .ok_or_else(|| tr("erros.pedidoCancelado", &[]))?;
+                Respondente::Rota {
+                    rota,
+                    template,
+                    _rota_viva: viva,
+                }
+            }
+            _ => Respondente::Motor(guard),
+        };
+        (respondente, janela, modelo)
+    };
     let mut persistir_resumo =
         |novo: &crate::ai::compactacao::Resumo, feito: &session::FeitoDeDobra| -> anyhow::Result<()>
             {
@@ -1811,9 +2468,10 @@ fn run_chat_turn(
                 Ok(())
             };
 
+    let (gerador, template) = respondente.ponta();
     let turno = session::run_turn(
-        &mut loaded.engine,
-        &loaded.template,
+        gerador,
+        template,
         &ai.history,
         &config,
         turn_id,
@@ -2804,6 +3462,598 @@ pub fn sistema_processos() -> Vec<crate::system_utils::ProcessoInfo> {
     crate::system_utils::lista_processos()
 }
 
+// ---------------------------------------------------------------------------
+// O IDE: o projeto aberto, a árvore, o editor e a busca da tela
+//
+// Nada aqui decide alcance de disco: os caminhos passam todos por
+// `Pastas::resolver`, a mesma porta por onde o agente entra. Abrir um projeto é
+// conceder a pasta dele — e quando a pasta já está dentro de uma concedida, não
+// há concessão nova a pedir.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecenteView {
+    pub caminho: String,
+    pub nome: String,
+    pub aberto: u64,
+}
+
+/// O que a janela pergunta ao abrir: onde o dono estava, e onde ele esteve.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeEstado {
+    pub raiz: Option<String>,
+    pub nome: Option<String>,
+    pub abertas: Vec<String>,
+    pub ativa: Option<String>,
+    pub recentes: Vec<RecenteView>,
+}
+
+fn estado_de(projeto: &crate::ide::Projeto) -> IdeEstado {
+    IdeEstado {
+        raiz: projeto.raiz.as_ref().map(|p| p.display().to_string()),
+        nome: projeto.nome(),
+        abertas: projeto.abertas.iter().map(|p| p.display().to_string()).collect(),
+        ativa: projeto.ativa.as_ref().map(|p| p.display().to_string()),
+        recentes: projeto
+            .recentes
+            .iter()
+            .map(|r| RecenteView {
+                caminho: r.caminho.display().to_string(),
+                nome: r
+                    .caminho
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| r.caminho.display().to_string()),
+                aberto: r.aberto,
+            })
+            .collect(),
+    }
+}
+
+/// A raiz do projeto aberto, dita em texto para os comandos que varrem o
+/// projeto. Sem projeto não há varredura: a recusa é a mesma de `semPastas`,
+/// porque a causa é a mesma — o aplicativo não tem onde procurar.
+fn raiz_do_projeto(state: &AppState) -> Result<String, String> {
+    let projeto = crate::state::trava_leitura(&state.projeto);
+    projeto
+        .raiz
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .ok_or_else(|| tr("erros.semPastas", &[]))
+}
+
+#[tauri::command]
+pub fn ide_estado(state: State<'_, AppState>) -> IdeEstado {
+    estado_de(&crate::state::trava_leitura(&state.projeto))
+}
+
+/// Quem manda abrir uma pasta, e com que direito.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Abertura {
+    /// Um pedido do dono na tela da IDE. Abrir é conceder: a pasta entra em
+    /// `pastas.json` e os conectores locais reataam nela, para o agente enxergar
+    /// o mesmo alcance que a janela.
+    Pedida,
+    /// A IDE indo atrás da conversa que abriu na tela. Não concede nada: uma
+    /// pasta que o dono revogou na tela de pastas não volta a estar liberada
+    /// porque um arquivo de conversa lembra do caminho dela.
+    Seguindo,
+}
+
+/// As duas cercas antes de abrir um projeto, ditas antes de qualquer escrita.
+///
+/// A raiz do aplicativo entra como parâmetro porque ela é o checkout deste
+/// disco: numa instalação de pacote não há checkout nenhum (`None`) e a guarda se
+/// desliga sozinha, e um teste que dependesse do executável estar onde a
+/// developing está não provaria a regra, provaria a máquina.
+fn recusa_da_abertura(
+    real: &std::path::Path,
+    fonte: Option<&std::path::Path>,
+    concedida: bool,
+    modo: Abertura,
+) -> Option<String> {
+    // O fonte do aplicativo não é projeto. A guarda antiga deixava abrir e
+    // marcava cada aba como somente-leitura — o resultado medido foi a janela
+    // inteira caindo no checkout de onde o Aether roda, um editor em que nada se
+    // edita. Ler o fonte continua livre (as ferramentas de arquivo e a busca não
+    // pedem projeto); o que passou a ser recusado é ele ser a raiz da IDE.
+    if fonte.is_some_and(|fonte| crate::local::proprio::contida(fonte, real)) {
+        return Some(report(anyhow::anyhow!(tr(
+            "ide.raizEFonte",
+            &[("caminho", &real.display().to_string())]
+        ))));
+    }
+    // A IDE indo atrás da conversa não concede nada: o dono pode ter revogado a
+    // pasta na tela de pastas, e um arquivo de conversa não anula uma revogação.
+    if !concedida && modo == Abertura::Seguindo {
+        return Some(report(anyhow::anyhow!(tr(
+            "erros.foraDasPastas",
+            &[("caminho", &real.display().to_string())]
+        ))));
+    }
+    None
+}
+
+/// O caminho de uma pasta para o projeto da IDE, e a conversa que o acompanha.
+///
+/// Uma função só porque são uma coisa só: o projeto aberto é o da conversa que
+/// está na tela, e a conversa na tela é a dona do projeto aberto. Os dois comandos
+/// abaixo diferem apenas na `Abertura`.
+async fn abrir_pasta(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    pedido: &str,
+    modo: Abertura,
+) -> Result<IdeEstado, String> {
+    let real = Pastas::real(pedido).map_err(report)?;
+    let concedida = {
+        let pastas = crate::state::trava_leitura(&state.pastas);
+        pastas.raizes.iter().any(|r| real.starts_with(r))
+    };
+    if let Some(recusa) =
+        recusa_da_abertura(&real, crate::local::proprio::raiz(), concedida, modo)
+    {
+        return Err(recusa);
+    }
+    if !concedida {
+        {
+            let mut pastas = crate::state::trava_escrita(&state.pastas);
+            pastas.conceder(&real.display().to_string()).map_err(report)?;
+            pastas.salvar(&state.pastas_path).map_err(report)?;
+        }
+        reacoplar_pastas(app, &Arc::clone(&state.manager)).await;
+    }
+    // A conversa primeiro, o projeto depois: se apontar a pasta falhar, nada da
+    // janela mudou e a recusa é verdadeira. Na ordem inversa ficaria um projeto
+    // aberto que nenhuma conversa reconhece.
+    let ativa = state.conversas.estado().ativa;
+    if let Some(id) = ativa.as_deref() {
+        state.conversas.definir_pasta(id, Some(real.clone())).map_err(report)?;
+    }
+    let saida = {
+        let mut projeto = crate::state::trava_escrita(&state.projeto);
+        projeto.abrir(real);
+        projeto.salvar(&state.projeto_path).map_err(report)?;
+        estado_de(&projeto)
+    };
+    Ok(saida)
+}
+
+/// Abre um projeto e o adota como pasta da conversa ativa.
+#[tauri::command]
+pub async fn ide_abrir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    caminho: String,
+) -> Result<IdeEstado, String> {
+    abrir_pasta(&app, &state, &caminho, Abertura::Pedida).await
+}
+
+/// A IDE acompanhando a conversa: abre a pasta dela sem conceder nada de novo.
+/// Recusa dizendo o motivo — a tela mostra a recusa em vez de deixar o editor
+/// mudo apontando para o projeto de outra conversa.
+#[tauri::command]
+pub async fn ide_seguir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    caminho: String,
+) -> Result<IdeEstado, String> {
+    abrir_pasta(&app, &state, &caminho, Abertura::Seguindo).await
+}
+
+/// Fecha o projeto. As pastas concedidas ficam onde o dono as deixou: fechar a
+/// janela não é revogar a permissão que ele deu — revogar é botao da tela de
+/// pastas, e tem o comando próprio dele.
+#[tauri::command]
+pub fn ide_fechar(state: State<'_, AppState>) -> Result<IdeEstado, String> {
+    let (saida, raiz) = {
+        let mut projeto = crate::state::trava_escrita(&state.projeto);
+        let raiz = projeto.raiz.clone();
+        projeto.fechar();
+        projeto.salvar(&state.projeto_path).map_err(report)?;
+        (estado_de(&projeto), raiz)
+    };
+    // Fechado o projeto, fechada a escuta: um vigia da raiz que não está mais na
+    // tela é uma thread lendo disco por uma janela que já desistiu dele. As pastas
+    // concedidas continuam de pé — o que acaba é a vigilância.
+    crate::ide::vigia::desligar(&state.vigia, raiz.as_deref());
+    Ok(saida)
+}
+
+/// A sessão de abas, gravada quando a tela muda. O texto vai inteiro porque a
+/// ordem das abas é do dono, e reordenar aba é uma escolha que sobrevive à janela.
+#[tauri::command]
+pub fn ide_abas(
+    state: State<'_, AppState>,
+    abertas: Vec<String>,
+    ativa: Option<String>,
+) -> Result<IdeEstado, String> {
+    let mut projeto = crate::state::trava_escrita(&state.projeto);
+    projeto.abertas = abertas.into_iter().map(std::path::PathBuf::from).collect();
+    projeto.ativa = ativa.map(std::path::PathBuf::from);
+    projeto.salvar(&state.projeto_path).map_err(report)?;
+    Ok(estado_de(&projeto))
+}
+
+#[tauri::command]
+pub fn arvore_filhos(
+    state: State<'_, AppState>,
+    caminho: String,
+    mostrar_ignoradas: bool,
+) -> Result<arvore::Folha, String> {
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    arvore::filhos(&pastas, &caminho, mostrar_ignoradas).map_err(report)
+}
+
+#[tauri::command]
+pub fn arquivo_abrir(state: State<'_, AppState>, caminho: String) -> Result<arvore::Texto, String> {
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    arvore::ler(&pastas, &caminho).map_err(report)
+}
+
+/// Grava o texto do editor. `esperado` é o carimbo com que o arquivo foi lido:
+/// trocado por outra mão no meio tempo, a gravação recusa em vez de passar por
+/// cima do agente ou do git.
+#[tauri::command]
+pub fn arquivo_gravar(
+    state: State<'_, AppState>,
+    caminho: String,
+    conteudo: String,
+    esperado: Option<u64>,
+) -> Result<arvore::Gravado, String> {
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    // A invalidação do cache de busca acontece dentro de `escrever_atomico`, no
+    // ponto exato do rename: é por isso que a tela grava por aquela função e
+    // não por um `fs::write` próprio.
+    arvore::gravar(&pastas, &caminho, &conteudo, esperado).map_err(report)
+}
+
+#[tauri::command]
+pub fn arquivo_criar(
+    state: State<'_, AppState>,
+    pasta: String,
+    nome: String,
+    conteudo: Option<String>,
+) -> Result<arvore::Gravado, String> {
+    let pedido = arvore::Novo { pasta, nome };
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    arvore::criar(&pastas, &pedido, conteudo.as_deref()).map_err(report)
+}
+
+#[tauri::command]
+pub fn arquivo_renomear(
+    state: State<'_, AppState>,
+    caminho: String,
+    nome: String,
+) -> Result<arvore::Gravado, String> {
+    let saida = {
+        let mut projeto = crate::state::trava_escrita(&state.projeto);
+        let antes = std::path::PathBuf::from(&caminho);
+        let pastas = crate::state::trava_leitura(&state.pastas);
+        let gravado = arvore::renomear(&pastas, &caminho, &nome).map_err(report)?;
+        // A aba acompanha o nome: fechar e reabrir por causa de um F2 faria o
+        // dono perder o ponto do texto em que estava.
+        projeto.trocar_aba(&antes, std::path::PathBuf::from(&gravado.caminho));
+        let _ = projeto.salvar(&state.projeto_path);
+        gravado
+    };
+    Ok(saida)
+}
+
+#[tauri::command]
+pub fn arquivo_apagar(
+    state: State<'_, AppState>,
+    caminho: String,
+    recursivo: bool,
+) -> Result<String, String> {
+    let alvo = {
+        let pastas = crate::state::trava_leitura(&state.pastas);
+        arvore::apagar(&pastas, &caminho, recursivo).map_err(report)?
+    };
+    {
+        let mut projeto = crate::state::trava_escrita(&state.projeto);
+        let apagado = std::path::Path::new(&alvo);
+        let restantes: Vec<std::path::PathBuf> = projeto
+            .abertas
+            .iter()
+            .filter(|aba| !aba.starts_with(apagado))
+            .cloned()
+            .collect();
+        projeto.abertas = restantes;
+        if projeto.ativa.as_ref().is_some_and(|a| a.starts_with(apagado)) {
+            projeto.ativa = projeto.abertas.last().cloned();
+        }
+        let _ = projeto.salvar(&state.projeto_path);
+    }
+    Ok(alvo)
+}
+
+/// O `Ctrl+P`: o dono digita parte do nome e a lista aparece.
+#[tauri::command]
+pub fn arquivos_por_nome(
+    state: State<'_, AppState>,
+    termo: String,
+) -> Result<arvore::NomesEncontrados, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    arvore::procurar_nomes(&pastas, &raiz, &termo).map_err(report)
+}
+
+#[tauri::command]
+pub fn busca_no_projeto(
+    state: State<'_, AppState>,
+    pedido: busca::Pedido,
+) -> Result<busca::Resultado, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    busca::procurar(&pastas, &raiz, &pedido).map_err(report)
+}
+
+#[tauri::command]
+pub fn busca_substituir(
+    state: State<'_, AppState>,
+    pedido: busca::Pedido,
+    por: String,
+) -> Result<busca::Troca, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let pastas = crate::state::trava_leitura(&state.pastas);
+    busca::substituir(&pastas, &raiz, &pedido, &por).map_err(report)
+}
+
+/// O terminal da IDE: uma casca real por aba, com os bytes indo e vindo por
+/// evento. A sessão vive no estado do aplicativo e morre com ele.
+#[tauri::command]
+pub fn terminal_abrir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    colunas: u16,
+    linhas: u16,
+) -> Result<crate::ide::terminal::Abertura, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    crate::ide::terminal::abrir(&app, &state.terminal, std::path::Path::new(&raiz), colunas, linhas)
+        .map_err(report)
+}
+
+#[tauri::command]
+pub fn terminal_escrever(
+    state: State<'_, AppState>,
+    sessao: String,
+    dados: String,
+) -> Result<(), String> {
+    // O front manda os bytes que a pessoa digitou em base64: um Enter é um
+    // byte, e um acento são dois — nenhum dos dois cabe num `char`.
+    use base64::Engine as _;
+    let crus = base64::engine::general_purpose::STANDARD
+        .decode(dados.as_bytes())
+        .map_err(|e| report(anyhow::anyhow!("o terminal recebeu bytes que não são base64: {e}")))?;
+    crate::ide::terminal::escrever(&state.terminal, &sessao, &crus).map_err(report)
+}
+
+#[tauri::command]
+pub fn terminal_redimensionar(
+    state: State<'_, AppState>,
+    sessao: String,
+    colunas: u16,
+    linhas: u16,
+) -> Result<(), String> {
+    crate::ide::terminal::redimensionar(&state.terminal, &sessao, colunas, linhas).map_err(report)
+}
+
+#[tauri::command]
+pub fn terminal_fechar(state: State<'_, AppState>, sessao: String) -> bool {
+    crate::ide::terminal::fechar(&state.terminal, &sessao)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessaoDeTerminal {
+    pub sessao: String,
+    pub pid: Option<u32>,
+    pub viva: bool,
+}
+
+#[tauri::command]
+pub fn terminal_listar(state: State<'_, AppState>) -> Vec<SessaoDeTerminal> {
+    crate::ide::terminal::listar(&state.terminal)
+        .into_iter()
+        .map(|(sessao, pid, viva)| SessaoDeTerminal { sessao, pid, viva })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// O git da IDE
+//
+// A CLI do sistema é quem responde: o `.gitconfig`, o credential helper e os
+// hooks do dono continuam valendo. Os caminhos são todos relativos à raiz e
+// passam por `dentro_do_projeto` antes de virar argumento.
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn git_estado(state: State<'_, AppState>) -> Result<crate::ide::git::EstadoGit, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    crate::ide::git::estado(std::path::Path::new(&raiz)).map_err(report)
+}
+
+#[tauri::command]
+pub fn git_filas(state: State<'_, AppState>) -> Result<Vec<crate::ide::git::Fila>, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    crate::ide::git::filas(std::path::Path::new(&raiz)).map_err(report)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PedidoDeDiff {
+    pub caminho: String,
+    #[serde(default)]
+    pub encenado: bool,
+}
+
+#[tauri::command]
+pub fn git_diff(
+    state: State<'_, AppState>,
+    pedido: PedidoDeDiff,
+) -> Result<crate::ide::git::Diff, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let base = std::path::Path::new(&raiz);
+    let dentro = crate::ide::git::dentro_do_projeto(base, &pedido.caminho).map_err(report)?;
+    crate::ide::git::diff(base, &dentro, pedido.encenado).map_err(report)
+}
+
+/// A ação que a tela pede, em forma de texto. Uma enum fechada: não há comando
+/// livre vindo do front, e é isso que impede a janela de chamar um `clean -fdx`.
+#[derive(Deserialize)]
+#[serde(tag = "tipo", rename_all = "lowercase")]
+pub enum PedidoDeAcao {
+    Encenar { caminhos: Vec<String> },
+    Desencenar { caminhos: Vec<String> },
+    Comitar { mensagem: String },
+    Descartar { caminhos: Vec<String> },
+    Trocar { nome: String, #[serde(default)] criar: bool },
+    Trazer,
+    Puxar,
+    Empurrar,
+}
+
+/// O lado de lá do diff: o mesmo caminho que `git_diff` recebe, mas devolvido
+/// inteiro, porque a aba de duas colunas compara documentos, não hunks. A base é
+/// nomeada e não um `encenado`: o `git diff` da linha suja compara índice e
+/// trabalho, o `--cached` da linha encenada compara cabeça e índice.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PedidoDeOriginal {
+    pub caminho: String,
+    pub base: BaseDoOriginal,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BaseDoOriginal {
+    Cabeca,
+    Indice,
+}
+
+#[tauri::command]
+pub fn git_original(
+    state: State<'_, AppState>,
+    pedido: PedidoDeOriginal,
+) -> Result<crate::ide::git::Original, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let base = std::path::Path::new(&raiz);
+    let dentro = crate::ide::git::dentro_do_projeto(base, &pedido.caminho).map_err(report)?;
+    let origem = match pedido.base {
+        BaseDoOriginal::Cabeca => crate::ide::git::Base::Cabeca,
+        BaseDoOriginal::Indice => crate::ide::git::Base::Indice,
+    };
+    crate::ide::git::original(base, &dentro, origem).map_err(report)
+}
+
+#[tauri::command]
+pub fn git_acao(state: State<'_, AppState>, acao: PedidoDeAcao) -> Result<String, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let base = std::path::Path::new(&raiz);
+    let contido = |lista: Vec<String>| -> Result<Vec<String>, String> {
+        lista
+            .iter()
+            .map(|c| crate::ide::git::dentro_do_projeto(base, c).map_err(report))
+            .collect()
+    };
+    let pedida = match acao {
+        PedidoDeAcao::Encenar { caminhos } => crate::ide::git::Acao::Encenapar(contido(caminhos)?),
+        PedidoDeAcao::Desencenar { caminhos } => {
+            crate::ide::git::Acao::Desencenapar(contido(caminhos)?)
+        }
+        PedidoDeAcao::Comitar { mensagem } => {
+            if mensagem.trim().is_empty() {
+                return Err(report(anyhow::anyhow!("o commit precisa de uma mensagem")));
+            }
+            crate::ide::git::Acao::Comitar { mensagem }
+        }
+        PedidoDeAcao::Descartar { caminhos } => crate::ide::git::Acao::Descartar(contido(caminhos)?),
+        PedidoDeAcao::Trocar { nome, criar } => {
+            if nome.trim().is_empty() {
+                return Err(report(anyhow::anyhow!("o ramo precisa de um nome")));
+            }
+            crate::ide::git::Acao::Trocar { nome, criar }
+        }
+        PedidoDeAcao::Trazer => crate::ide::git::Acao::Trazer,
+        PedidoDeAcao::Puxar => crate::ide::git::Acao::Puxar,
+        PedidoDeAcao::Empurrar => crate::ide::git::Acao::Empurrar,
+    };
+    // `fetch`, `pull` e `push` falam com a máquina de outra gente: são lentos, e
+    // rodar na thread do comando não trava a janela — os outros comandos da IDE
+    // seguem respondendo enquanto a rede trabalha.
+    crate::ide::git::agir(base, &pedida).map_err(report)
+}
+
+#[tauri::command]
+pub fn problemas_portador(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    Ok(crate::ide::problemas::Portador::detectar(std::path::Path::new(&raiz))
+        .map(|p| p.chave().to_string()))
+}
+
+#[tauri::command]
+pub fn problemas_rodar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    portador: Option<String>,
+) -> Result<String, String> {
+    use crate::ide::problemas::Portador;
+    let raiz = raiz_do_projeto(&state)?;
+    let base = std::path::Path::new(&raiz);
+    let escolhido = match portador.as_deref() {
+        Some("cargo") => Portador::Cargo,
+        Some("clippy") => Portador::Clippy,
+        Some("tsc") => Portador::Tsc,
+        Some(outro) => {
+            return Err(report(anyhow::anyhow!("não há portador chamado `{outro}`")));
+        }
+        None => Portador::detectar(base)
+            .ok_or_else(|| report(anyhow::anyhow!("a raiz não tem Cargo.toml nem package.json")))?,
+    };
+    crate::ide::problemas::rodar(&app, base, escolhido).map_err(report)?;
+    Ok(escolhido.chave().to_string())
+}
+
+/// O vigia de disco da IDE: liga a escuta da raiz do projeto, recursiva, com um
+/// watcher por raiz.
+///
+/// Vigiar é ler, então o caminho passa pelo portão de `Pastas::resolver` antes de
+/// o `notify` encostar em qualquer diretório: a janela não pode escutar uma pasta
+/// que o dono não concedeu — nem descobrir, pelo evento, o que a árvore esconde.
+#[tauri::command]
+pub fn ide_vigia_ligar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::ide::vigia::Situacao, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    let pedida = {
+        let pastas = crate::state::trava_leitura(&state.pastas);
+        pastas.resolver(&raiz).map_err(report)?
+    };
+    crate::ide::vigia::ligar(&app, &state.vigia, &pedida).map_err(report)
+}
+
+/// Desliga a escuta da raiz do projeto. Parar é devolver ao sistema o handle de
+/// vigilância e derrubar a thread do laço: feito pela metade, o vigia continua
+/// acordado depois que a tela desistiu dele.
+#[tauri::command]
+pub fn ide_vigia_desligar(state: State<'_, AppState>) -> Result<crate::ide::vigia::Situacao, String> {
+    let raiz = raiz_do_projeto(&state)?;
+    Ok(crate::ide::vigia::desligar(&state.vigia, Some(std::path::Path::new(&raiz))))
+}
+
+/// O estado que a tela mostra: há vigia ligado nesta raiz, e quais raízes estão
+/// vigiadas. É a resposta à pergunta que o botão precisa fazer antes de dizer se
+/// está ligado ou desligado — e a que o encerramento confirma.
+#[tauri::command]
+pub fn ide_vigia_estado(state: State<'_, AppState>) -> crate::ide::vigia::Situacao {
+    let raiz = raiz_do_projeto(&state).ok();
+    crate::ide::vigia::situacao(&state.vigia, raiz.as_ref().map(std::path::Path::new))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2863,5 +4113,141 @@ mod tests {
         let raiz = std::path::Path::new("/");
         assert_eq!(nome_da_raiz(raiz), raiz.display().to_string());
         assert_eq!(pasta_nomendada(raiz), raiz.display().to_string());
+    }
+
+    /// A conversa diz ao modelo onde ela mora, e diz antes da lista. Com dez
+    /// raízes concedidas e nenhuma ordem, "onde eu crio isto?" fica sem resposta
+    /// — e a pergunta já foi respondida pela tela ao abrir o projeto.
+    #[test]
+    fn a_pasta_da_conversa_abre_o_bloco_e_a_lista_vem_depois() {
+        let liberadas = vec![std::path::PathBuf::from(r"C:\projetos\landing")];
+        let nomes: Vec<String> = liberadas.iter().map(|r| pasta_nomendada(r)).collect();
+        let trabalho = std::path::Path::new(r"C:\projetos\landing\site");
+        let bloco = bloco_de_pastas(&nomes, Some(trabalho), &liberadas).unwrap();
+
+        let linha_de_trabalho =
+            tr("conversa.pastaDeTrabalho", &[("pasta", &pasta_nomendada(trabalho))]);
+        let linha_da_lista = tr("conversa.pastasConcedidas", &[("lista", &nomes.join(", "))]);
+        assert!(
+            bloco.starts_with(&linha_de_trabalho),
+            "o diretório de trabalho não abriu o bloco: {bloco}"
+        );
+        assert!(bloco.ends_with(&linha_da_lista), "a lista não fechou o bloco: {bloco}");
+        assert_eq!(bloco.lines().count(), 2);
+        // O nome que a barra oferece tem de estar na linha, senão `@landing` é
+        // uma palavra que o modelo nunca viu.
+        assert!(linha_de_trabalho.contains("landing"), "{linha_de_trabalho}");
+    }
+
+    /// Revogar a pasta na tela de pastas tem de sumir do prompt do turno seguinte.
+    /// Um caminho que ainda aparece como diretório de trabalho é o modelo mandado
+    /// escrever num lugar que o dono acabou de fechar.
+    #[test]
+    fn a_pasta_revogada_nao_vira_diretorio_de_trabalho() {
+        let liberadas = vec![std::path::PathBuf::from(r"C:\projetos\outro")];
+        let nomes: Vec<String> = liberadas.iter().map(|r| pasta_nomendada(r)).collect();
+        let revogada = std::path::Path::new(r"C:\projetos\landing");
+        let bloco = bloco_de_pastas(&nomes, Some(revogada), &liberadas).unwrap();
+
+        assert_eq!(bloco.lines().count(), 1, "as duas linhas voltaram: {bloco}");
+        assert!(!bloco.contains("landing"), "a revogada ainda entra no prompt: {bloco}");
+        assert!(bloco.contains(&tr("conversa.pastasConcedidas", &[("lista", "")])[..12]));
+    }
+
+    /// Nada liberado é nada dito: sem pasta nenhuma o bloco é `None`, e o turno
+    /// não recebe caminho nenhum para fingir que escreve ali.
+    #[test]
+    fn sem_pasta_liberada_nao_ha_bloco_de_disco() {
+        assert_eq!(bloco_de_pastas(&[], None, &[]), None);
+        // A conversa lembra de uma pasta que ninguém liberou mais.
+        assert_eq!(
+            bloco_de_pastas(&[], Some(std::path::Path::new(r"C:\projetos\landing")), &[]),
+            None
+        );
+    }
+
+    /// A folha nomeia quem respondeu. Um turno pago pela placa e um turno pago por um
+    /// modelo de fora não podem sair com a mesma etiqueta: é ela que diz de onde veio a
+    /// resposta que a pessoa está lendo.
+    #[test]
+    fn a_folha_nomeia_o_brasco_que_respondeu() {
+        let placa = etiqueta_da_folha(Some(opencode::Alvo::placa()), "Ornith 1.5 9B");
+        assert_eq!(placa.0, "Ornith 1.5 9B");
+        assert_eq!(placa.1, tr("roteador.opencodePlaca", &[]));
+
+        let fora = etiqueta_da_folha(
+            Some(opencode::Alvo {
+                provedor: "openrouter".into(),
+                modelo: "openrouter/auto".into(),
+            }),
+            "Ornith 1.5 9B",
+        );
+        assert_eq!(fora.0, "openrouter/openrouter/auto");
+        assert_eq!(fora.1, tr("roteador.opencodeGratis", &[]));
+
+        let sem_rota = etiqueta_da_folha(None, "Ornith 1.5 9B");
+        assert_eq!(sem_rota.0, "Ornith 1.5 9B");
+        assert_eq!(
+            sem_rota.1,
+            tr("roteador.fixado", &[("nome", "Ornith 1.5 9B")])
+        );
+    }
+
+    /// As duas cercas de uma abertura de projeto, provadas sem janela nem disco.
+    /// O fonte do aplicativo nunca é raiz — foi assim que a IDE caiu no checkout
+    /// do próprio Aether, onde nenhuma aba é editável — e a IDE que acompanha a
+    /// conversa não reabre o que o dono revogou.
+    #[test]
+    fn abrir_pasta_nunca_e_o_fonte_do_aplicativo() {
+        let fonte = std::path::Path::new(r"C:\Aether AI");
+
+        let dentro = recusa_da_abertura(
+            std::path::Path::new(r"C:\Aether AI\src-tauri\src\lib.rs"),
+            Some(fonte),
+            true,
+            Abertura::Pedida,
+        );
+        assert!(dentro.is_some(), "o próprio fonte não vira projeto, nem pedido");
+
+        // A pasta que só leva o mesmo nome não é o checkout, e a IDE dela é a
+        // mesma de sempre: a recusa é por componente, não por texto.
+        let vizinha = recusa_da_abertura(
+            std::path::Path::new(r"C:\Aether AI 2"),
+            Some(fonte),
+            true,
+            Abertura::Pedida,
+        );
+        assert_eq!(vizinha, None);
+
+        // Numa instalação de pacote não há checkout: a guarda se desliga sozinha.
+        let sem_checkout =
+            recusa_da_abertura(fonte, None, true, Abertura::Pedida);
+        assert_eq!(sem_checkout, None);
+    }
+
+    /// Conceder é ato do dono, não efeito colateral de abrir um projeto.
+    #[test]
+    fn a_ide_que_segue_a_conversa_nao_reconcede_nada() {
+        let fora = std::path::Path::new(r"E:\cliente");
+
+        // O botão "Abrir pasta" da tela concede: é o pedido explícito dele.
+        assert_eq!(
+            recusa_da_abertura(fora, None, false, Abertura::Pedida),
+            None,
+            "abrir pedido libera a pasta"
+        );
+        // Trocar de conversa não libera nada: a revogação da tela de pastas vale
+        // sobre a memória de uma conversa.
+        let seguindo = recusa_da_abertura(fora, None, false, Abertura::Seguindo);
+        assert!(seguindo.is_some(), "a conversa não reabre pasta revogada");
+        assert!(
+            seguindo.unwrap().contains("fora das pastas"),
+            "a recusa diz o motivo"
+        );
+        // E quando já está liberada, os dois modos abrem igual.
+        assert_eq!(
+            recusa_da_abertura(fora, None, true, Abertura::Seguindo),
+            None
+        );
     }
 }

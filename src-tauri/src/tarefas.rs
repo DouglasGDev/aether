@@ -145,6 +145,7 @@ pub fn instalar(app: &tauri::AppHandle) {
     let conversas = Arc::clone(&state.conversas);
     let derrame = state.derrame_path.clone();
     let compactacoes = state.compactacoes_path.clone();
+    let (ponte, opencode) = (Arc::clone(&state.ponte), Arc::clone(&state.opencode));
     drop(state);
     let eventos = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -188,6 +189,8 @@ pub fn instalar(app: &tauri::AppHandle) {
                         Arc::clone(&conversas),
                         derrame.clone(),
                         compactacoes.clone(),
+                        Arc::clone(&ponte),
+                        Arc::clone(&opencode),
                         id.clone(),
                         tarefa.texto.clone(),
                         reserva,

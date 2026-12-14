@@ -275,7 +275,12 @@ fn linha_do_npm(node: &Path, cli: &Path, argumentos: &[String]) -> Vec<std::ffi:
 }
 
 /// Roda `npm` e entrega cada linha que sai, cancelando pelo sinal do usuário.
-async fn rodar_npm(
+///
+/// `pub(crate)` porque a rota do opencode (`ai::opencode.rs`) instala por aqui
+/// também: o despejo de stderr lido em paralelo e o cancelamento com teto são a
+/// parte difícil deste código, e uma segunda cópia dela é onde um `npm` calado
+/// prende a janela inteira.
+pub(crate) async fn rodar_npm(
     node: &Path,
     cli: &Path,
     argumentos: &[String],

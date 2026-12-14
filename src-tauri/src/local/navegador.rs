@@ -703,6 +703,12 @@ pub fn ler_com_parada(args: &Map<String, Value>, rede: &Rede, parada: Option<Par
         bail!("{}", tr("erros.redeDesligada", &[]));
     }
     let endereco = obrigatorio(args, "endereco")?;
+    // A outra porta de saída, e a mais larga: aqui o endereço inteiro vem do
+    // modelo. Uma chave num parâmetro de query ou num caminho vai junto na
+    // requisição e fica no log de quem atende, então o corte acontece antes de
+    // existir URL — o endereço que não passa é recusado como inválido, que é a
+    // verdade sobre ele: não é um endereço que este aplicativo abre.
+    let endereco = crate::ai::segredo::redigir(&endereco);
     let maximo = inteiro(args, "maximoCaracteres")
         .unwrap_or(MAX_CARACTERES)
         .clamp(500, MAX_CARACTERES);
@@ -1007,6 +1013,21 @@ mod testes {
         let mapa = args.as_object().unwrap().clone();
         let erro = ler_com(&mapa, &Rede { ativa: true }).unwrap_err().to_string();
         assert!(erro.contains("invalido"), "{erro}");
+    }
+
+    /// Uma chave dentro do endereço é a forma mais fácil de publicar uma chave: o
+    /// host recebe o parâmetro, anota no log de acesso, e a pessoa nunca vê a URL
+    /// que saiu. A rubrica acontece antes de parsear, então o que a rede recebe é
+    /// um endereço sem segredo — e o que a ferramenta devolve é a recusa de sempre.
+    #[test]
+    fn um_endereco_com_chave_nao_sai_da_maquina() {
+        let chave = "sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let args =
+            serde_json::json!({ "endereco": format!("https://exemplo.org/buscar?k={chave}") });
+        let mapa = args.as_object().unwrap().clone();
+        let erro = ler_com(&mapa, &Rede { ativa: true }).unwrap_err().to_string();
+        assert!(!erro.contains(chave), "a recusa devolveu a chave: {erro}");
+        assert!(!erro.contains("Ab3dEfGh"), "metade da chave saiu: {erro}");
     }
 
     #[test]

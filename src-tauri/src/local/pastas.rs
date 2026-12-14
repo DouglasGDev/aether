@@ -18,7 +18,7 @@ pub struct Pastas {
 /// O Windows devolve `\\?\C:\...` de canonicalize; esse prefixo desliga a
 /// normalização da API e não compare com um caminho comum. Tiramos dos dois
 /// lados para que a comparação de contenção seja entre caminhos iguais.
-fn sem_verbatim(caminho: PathBuf) -> PathBuf {
+pub(crate) fn sem_verbatim(caminho: PathBuf) -> PathBuf {
     let texto = caminho.to_string_lossy().into_owned();
     if let Some(resto) = texto.strip_prefix(r"\\?\") {
         if let Some(unc) = resto.strip_prefix(r"UNC\") {
@@ -114,6 +114,25 @@ impl Pastas {
         self.raizes.push(real.clone());
         self.raizes.sort();
         Ok(real)
+    }
+
+    /// O caminho real de uma pasta que existe, sem conceder nada.
+    ///
+    /// É o degrau que a IDE precisa: abrir um projeto que já mora dentro de
+    /// uma pasta concedida não é um pedido de permissão novo, e chamar
+    /// `conceder` nesse caso devolveria a recusa de sobreposição. A comparação
+    /// de contenção é feita sobre o caminho canônico, então o `real` daqui é o
+    /// mesmo texto que `resolver` produziria.
+    pub(crate) fn real(pedido: &str) -> Result<PathBuf> {
+        let texto = pedido.trim();
+        if texto.is_empty() {
+            bail!(tr("erros.caminhoVazio", &[]));
+        }
+        let bruto = Path::new(texto);
+        if !bruto.is_dir() {
+            bail!(tr("erros.naoEPasta", &[("caminho", texto)]));
+        }
+        canonico(bruto)
     }
 
     pub fn revogar(&mut self, raiz: &str) -> bool {

@@ -456,13 +456,17 @@ fn texto_para_busca(caminho: &Path) -> Option<String> {
 /// Esquece o texto de um arquivo. Chamada em toda escrita desta módulo: o
 /// renomear apaga a origem e publica o destino, o apagar tira o alvo e a
 /// árvore inteira dele.
-fn descartar_texto(caminho: &Path) {
+///
+/// `pub(crate)` pela mesma razão de `escrever_atomico`: a IDE apaga e
+/// renomeia arquivos por conta própria, e um cache de busca que ainda tem o
+/// caminho morto devolve linha de arquivo que não existe.
+pub(crate) fn descartar_texto(caminho: &Path) {
     crate::state::trava_estado(textos()).remove(caminho);
 }
 
 /// Esquece tudo que mora sob uma pasta: é o que um `mover` ou um `apagar` de
 /// árvore muda de uma vez, sem percorrer o cache arquivo por arquivo.
-fn descartar_textos_sob(pasta: &Path) {
+pub(crate) fn descartar_textos_sob(pasta: &Path) {
     let mut cache = crate::state::trava_estado(textos());
     cache.retain(|caminho, _| !caminho.starts_with(pasta));
 }
@@ -516,6 +520,11 @@ pub fn textos_em_cache() -> usize {
 /// chamam a mesma ferramenta. É o que separa os temporários delas.
 static ESCRITAS: AtomicU64 = AtomicU64::new(0);
 
+/// A marca do temporário da casa, dita uma vez. O vigia de disco da IDE filtra
+/// pelo mesmo texto: copiá-lo lá seria um cinto que quebra quando este nome
+/// mudar — e o que quebraria é justamente o salvamento, fingindo mudança de fora.
+pub(crate) const MARCA_TEMPORARIA: &str = "aether-tmp";
+
 /// Nome do temporário que vira o alvo: o nome inteiro do alvo, para um
 /// `aether-tmp` perdido na pasta dizer de que arquivo ele era, mais um sufixo
 /// único por escrita. Sem o sufixo, `LEIA-ME.md` e `LEIA-ME.txt` caem no mesmo
@@ -523,12 +532,22 @@ static ESCRITAS: AtomicU64 = AtomicU64::new(0);
 fn temporario_de(alvo: &Path) -> PathBuf {
     let nome = alvo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let vez = ESCRITAS.fetch_add(1, Ordering::Relaxed);
-    alvo.with_file_name(format!("{nome}.aether-tmp.{}.{}", std::process::id(), vez))
+    alvo.with_file_name(format!("{nome}.{MARCA_TEMPORARIA}.{}.{}", std::process::id(), vez))
 }
 
 /// Escreve por arquivo temporário e renomeia: uma queda no meio não deixa o
 /// arquivo original pela metade.
-fn escrever_atomico(alvo: &Path, conteudo: &str) -> Result<()> {
+///
+/// `pub(crate)` porque a IDE grava pelo mesmo caminho: um editor
+/// que escrevesse por conta própria teria de repetir, e esquecer um dos cintos
+/// aqui — o temporário único ou o `descartar_texto` — é a busca e o agente
+/// voltando a ler conteúdo velho.
+pub(crate) fn escrever_atomico(alvo: &Path, conteudo: &str) -> Result<()> {
+    // A escrita do Aether sobre o próprio projeto está cortada aqui, e não nos
+    // chamadores: pela IDE, pelo agente ou pelo substituir da busca, toda
+    // gravação de conteúdo passa por esta função, e um cinto repetido em três
+    // telas é um cinto que alguém esquece de pôr na quarta.
+    super::proprio::recusar(alvo)?;
     if let Some(pai) = alvo.parent() {
         fs::create_dir_all(pai).map_err(|e| {
             anyhow!(tr(
@@ -671,6 +690,7 @@ pub fn editar(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
 
 pub fn criar_pasta(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
     let alvo = caminho(args, pastas)?;
+    super::proprio::recusar(&alvo)?;
     fs::create_dir_all(&alvo).map_err(|e| {
         anyhow!(tr(
             "erros.falhaCriarPasta",
@@ -695,7 +715,12 @@ pub fn mover(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
             &[("caminho", &origem.display().to_string())]
         ));
     }
+    super::proprio::recusar(&origem)?;
     let destino = pastas.resolver(&obrigatorio(args, "destino")?)?;
+    // Os dois lados, e a origem primeiro: tirar um arquivo do próprio projeto é
+    // uma edição dele, trazer um para dentro é outra. Pela ordem, um `mover` que
+    // sai do Aether ouve o motivo certo em vez da reclamação do destino.
+    super::proprio::recusar(&destino)?;
     if !origem.exists() {
         bail!(tr("erros.caminhoNaoExiste", &[("caminho", &origem.display().to_string())]));
     }
@@ -736,6 +761,7 @@ pub fn apagar(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
             &[("caminho", &alvo.display().to_string())]
         ));
     }
+    super::proprio::recusar(&alvo)?;
     if !alvo.exists() {
         bail!(tr("erros.caminhoNaoExiste", &[("caminho", &alvo.display().to_string())]));
     }
@@ -1281,6 +1307,76 @@ mod tests {
         assert!(!destino.exists());
         limpar(&raiz);
         limpar(&destino);
+    }
+
+    /// O checkout de onde este processo roda, com as próprias pastas concedidas
+    /// só na memória do teste. `None` é o pacote instalado: sem checkout acima
+    /// do executável não há o que proteger, e a política em si fica provada nas
+    /// fixture de `proprio.rs`, que montam um checkout de verdade.
+    fn checkout_do_aplicativo() -> Option<(PathBuf, Pastas)> {
+        let repo = super::super::proprio::raiz()?.to_path_buf();
+        let mut pastas = Pastas::default();
+        pastas.conceder(&repo.to_string_lossy()).ok()?;
+        Some((repo, pastas))
+    }
+
+    fn recusa_de(caminho: &Path) -> String {
+        tr("erros.raizDoAplicativo", &[("caminho", &caminho.display().to_string())])
+    }
+
+    #[test]
+    fn nenhuma_ferramenta_de_escrita_mexe_no_proprio_projeto() {
+        let Some((repo, pastas)) = checkout_do_aplicativo() else { return };
+        // `src-tauri/target` é onde o build já amontoa lixo que o git ignora: se
+        // uma guarda fosse arrancada, o estrago cai ali e não no fonte.
+        let obras = repo.join("src-tauri").join("target");
+        let alvo = obras.join("aether-guarda.txt");
+        let destino = obras.join("aether-guarda-fora.txt");
+        let pasta = obras.join("aether-guarda-pasta");
+        fs::remove_file(&alvo).ok();
+        fs::remove_file(&destino).ok();
+        let texto = alvo.to_string_lossy().into_owned();
+        let recusa = recusa_de(&alvo);
+
+        // Escrever e editar caem na mesma escrita atômica que a IDE usa.
+        let erro = escrever(&args(json!({"caminho": &texto, "conteudo": "x"})), &pastas)
+            .expect_err("escrever no próprio projeto tem de recusar");
+        assert_eq!(erro.to_string(), recusa);
+        assert!(!alvo.exists(), "a recusa tem de chegar antes do byte no disco");
+
+        // Um arquivo real, escrito pela mão do teste, para a edição ter o que
+        // casar: sem ele a recusa viria da leitura e não provaria a guarda.
+        fs::write(&alvo, "marca-unica-da-guarda\n").unwrap();
+        let editado = editar(
+            &args(json!({"caminho": &texto, "trocas": [{"de": "marca-unica-da-guarda", "para": "trocada"}]})),
+            &pastas,
+        )
+        .expect_err("editar o próprio fonte tem de recusar");
+        assert_eq!(editado.to_string(), recusa);
+        assert_eq!(
+            fs::read_to_string(&alvo).unwrap(),
+            "marca-unica-da-guarda\n",
+            "a recusa não pode ter riscado o arquivo"
+        );
+
+        let movido = mover(&args(json!({"origem": &texto, "destino": destino})), &pastas)
+            .expect_err("tirar um arquivo do próprio projeto tem de recusar");
+        assert_eq!(movido.to_string(), recusa, "a origem responde antes do destino");
+        assert!(alvo.is_file() && !destino.exists(), "o mover não pode ter saído do lugar");
+
+        let nova = criar_pasta(&args(json!({"caminho": pasta})), &pastas)
+            .expect_err("criar pasta dentro do próprio projeto tem de recusar");
+        assert_eq!(nova.to_string(), recusa_de(&pasta));
+        assert!(!pasta.is_dir());
+
+        let sumido = apagar(&args(json!({"caminho": &texto})), &pastas)
+            .expect_err("apagar o próprio fonte tem de recusar");
+        assert_eq!(sumido.to_string(), recusa);
+        assert!(alvo.is_file(), "a recusa tem de deixar o arquivo onde estava");
+
+        fs::remove_file(&alvo).ok();
+        fs::remove_file(&destino).ok();
+        fs::remove_dir_all(&pasta).ok();
     }
 
     #[test]

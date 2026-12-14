@@ -129,6 +129,38 @@ pub struct AgenteCartao {
     pub ordens: usize,
 }
 
+/// Uma ação registrada como a tela a vê. `efeito`, `modo` e `veredicto` são palavra
+/// de máquina — "somente-leitura", "destructivo", "padrao", "negada-card" — pela mesma
+/// razão do `acao` da agenda: o rótulo legível sai do idioma na tela, e um cartão que
+/// embutisse texto traduzido congelaria a língua do arquivo para todos os idiomas.
+///
+/// Não há corpo de argumento aqui, e é de propósito: o cartão traz o esqueleto
+/// (chaves e valores curtos, com o segredo redigido) e o tamanho em bytes do que foi
+/// enviado. Quem precisa do texto integral é o dono do arquivo, não a janela.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcaoCartao {
+    /// A posição na corrente, que é a chave primária do histórico.
+    pub seq: i64,
+    /// Milissegundos desde a época, crus: a data sai do idioma na tela.
+    pub ts: i64,
+    pub conector: String,
+    pub ferramenta: String,
+    pub efeito: String,
+    pub modo: String,
+    pub veredicto: String,
+    /// `None` é chamada manual, fora de turno de conversa.
+    pub turno: Option<i64>,
+    pub duracao_ms: i64,
+    pub ok: bool,
+    /// O esqueleto dos argumentos, sem segredo nenhum.
+    pub alvo: String,
+    /// As classes de segredo que houve nos argumentos — nunca o byte.
+    pub segredos: Vec<String>,
+    /// Bytes do argumento integral, medida honesta do que passou por ali.
+    pub bytes: i64,
+}
+
 /// Uma fonte exposta e a política de cada ato nela. Os quatro flags são o que a
 /// tela de configuração mostra e o que a chamada conferiu de fato.
 #[derive(Debug, Clone, Serialize)]
@@ -353,6 +385,37 @@ pub enum Vista {
         texto_ocr: String,
         linhas_ocr: usize,
         duracao_ms: u64,
+    },
+    /// O histórico de ações que o assistente praticou. Variante própria porque o que a
+    /// tela ordena é uma linha de auditoria — decisão, efeito, duração, tamanho — e
+    /// nenhum cartão de arquivo conta isso. `corrente` é a palavra de máquina do estado
+    /// da corrente no momento da consulta, para a tela pintar o selo sem uma segunda
+    /// chamada; `falhas` são os acréscimos que o banco recusou, o único indício de que
+    /// existe um buraco onde a corrente continua parecendo fechar.
+    Acoes {
+        itens: Vec<AcaoCartao>,
+        /// Linhas na tabela toda, não só as mostradas: o recorte pode caber e o
+        /// histórico não.
+        total: i64,
+        corrente: String,
+        falhas: u64,
+    },
+    /// A conferência da corrente, sem as linhas. É a resposta de `acoes_verificar` e o
+    /// que o selo da tela lê.
+    Corrente {
+        estado: String,
+        linhas: i64,
+        /// Linhas que a poda retirou do começo do histórico.
+        podadas: i64,
+        /// A linha onde o defeito apareceu; `None` quando não há defeito.
+        seq: Option<i64>,
+        /// "elo" (a linha não nasce da anterior) ou "conteudo" (ela não bate consigo
+        /// mesma). Os dois são buracos diferentes e pedem frases diferentes.
+        motivo: Option<String>,
+        falhas: u64,
+        /// O arquivo posto de lado, quando um banco ilegível foi isolado para este
+        /// abrir limpo.
+        quarentena: Option<String>,
     },
 }
 

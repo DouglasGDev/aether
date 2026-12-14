@@ -16,6 +16,7 @@ use crate::connectors::Registry;
 use crate::idiomas::tr;
 use crate::local::{self, pastas::Pastas};
 use crate::permissions::{Decision, PendingApproval, PermissionGate, ToolEffect};
+use crate::registro::{self, Entrada, Registro, Veredicto};
 use crate::state::{trava_estado, trava_leitura};
 use anyhow::{Result, anyhow, bail};
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -48,7 +49,64 @@ pub struct Execucao {
     /// daqui que `ler_resultado` a recebe: o corpo que o modelo lê foi guardado
     /// pelo laço de conversa, e ler por fora do laço é ler a mesma pasta.
     derrame: Arc<PathBuf>,
+    /// Onde cada decisão deste portão deixa linha. Uma só instância, partilhada com
+    /// a tela e com as ferramentas de leitura: dois registros abertos fariam duas
+    /// correntes sobre a mesma pergunta «o que ele fez?».
+    registro: Arc<Registro>,
 }
+
+/// O que o gate respondeu, com a linha aberta para o registro fechar mais tarde.
+///
+/// A entrada nasce aqui e não na chamada: o `ts` é o instante em que o pedido
+/// chegou, e a duração que sai em [`Entrada::fechar`] cobre a espera do card. Uma
+/// entrada reaberta depois da aprovação contaria o card como zero segundos e
+/// deixaria exatamente o número que alguém consulta quando quer saber quanto o
+/// assistente ficou parado na sua frente.
+pub struct Decisao {
+    pub veredicto: Veredicto,
+    pub entrada: Entrada,
+    inicio: Instant,
+}
+
+impl Decisao {
+    /// Fecha a linha com o resultado da ferramenta e a grava. Uma chamada por
+    /// linha: quem registra a recusa é [`Execucao::aprovar_cancelavel`], e quem
+    /// registra a execução é este método — nenhum dos dois vê a linha do outro.
+    ///
+    /// O erro do acréscimo é entregue ao contador do próprio registro, e não à
+    /// conversa: uma linha que não entrou não muda o que a ferramenta fez, e um
+    /// histórico que falha por não conseguir falar de si mesmo tiraria do ar o
+    /// ato que deveria estar gravado.
+    pub fn registrar(self, registro: &Registro, falha: Option<&str>) {
+        let mut entrada = self.entrada;
+        entrada.fechar(self.inicio.elapsed().as_millis() as u64, falha.is_none(), falha);
+        let _ = registro.registrar(&entrada);
+    }
+}
+
+/// Uma chamada que o portão não deixou rodar. Carrega o motivo de máquina além da
+/// frase traduzida: a pessoa lê `erros.acaoNegada`, a tabela grava `negada-card`,
+/// e uma recusa que só soubesse a própria string congelaria o idioma do arquivo
+/// — ou, pior, deixaria de existir.
+#[derive(Debug)]
+pub struct Recusa {
+    pub veredicto: Veredicto,
+    mensagem: String,
+}
+
+impl Recusa {
+    fn nova(veredicto: Veredicto, mensagem: String) -> Self {
+        Self { veredicto, mensagem }
+    }
+}
+
+impl std::fmt::Display for Recusa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.mensagem.fmt(f)
+    }
+}
+
+impl std::error::Error for Recusa {}
 
 impl Execucao {
     pub fn nova(
@@ -59,6 +117,7 @@ impl Execucao {
         memoria: Arc<Custodio>,
         bancos_path: Arc<PathBuf>,
         derrame: Arc<PathBuf>,
+        registro: Arc<Registro>,
     ) -> Arc<Self> {
         Self::nova_com_aprovacoes(
             gate,
@@ -69,6 +128,7 @@ impl Execucao {
             memoria,
             bancos_path,
             derrame,
+            registro,
         )
     }
 
@@ -81,6 +141,7 @@ impl Execucao {
         memoria: Arc<Custodio>,
         bancos_path: Arc<PathBuf>,
         derrame: Arc<PathBuf>,
+        registro: Arc<Registro>,
     ) -> Arc<Self> {
         Self {
             gate,
@@ -92,12 +153,28 @@ impl Execucao {
             memoria,
             bancos_path,
             derrame,
+            registro,
         }
         .into()
     }
 
     pub fn aprovacoes(&self) -> Arc<ApprovalBroker> {
         Arc::clone(&self.approvals)
+    }
+
+    /// O mesmo registro que este portão escreve. A tela lê daqui, e não de um
+    /// segundo `Registro::abrir` sobre o mesmo arquivo: é o contador de acréscimos
+    /// recusados e a nota de quarentena deste processo que a conferência mostra.
+    pub fn registro(&self) -> Arc<Registro> {
+        Arc::clone(&self.registro)
+    }
+
+    /// Fecha a linha de uma decisão aprovada cujo trabalho aconteceu fora do
+    /// portão — publicar o servidor MCP, chamar um servidor remoto. São as duas
+    /// chamadas que o gate decide e `ferramenta_cancelavel` não roda; sem esta porta
+    /// elas teriam recusa na folha e sucesso em lugar nenhum.
+    pub fn gravar(&self, decisao: Decisao, falha: Option<&str>) {
+        decisao.registrar(&self.registro, falha);
     }
 
     pub fn gate(&self) -> Arc<Mutex<PermissionGate>> {
@@ -137,24 +214,10 @@ impl Execucao {
     /// `connector_id` é o dono do pedido: é por ele que a aprovação pergunta e é
     /// por ele que uma concessão de sessão vale. `efeito` vem da tabela do
     /// próprio aplicativo, não de uma anotação de servidor de terceiros.
-    pub async fn aprovar(
-        &self,
-        connector_id: &str,
-        ferramenta: &str,
-        efeito: ToolEffect,
-        argumentos: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<()> {
-        self.aprovar_cancelavel(
-            connector_id,
-            ferramenta,
-            efeito,
-            argumentos,
-            None,
-            &CancellationToken::new(),
-        )
-        .await
-    }
-
+    ///
+    /// A porta sem turno existe uma vez: [`Execucao::ferramenta_cancelavel`] é o
+    /// único caminho que roda uma ferramenta local, e uma segunda assinatura que
+    /// aprovasse sem registrar seria o buraco que este módulo veio fechar.
     pub async fn aprovar_cancelavel(
         &self,
         connector_id: &str,
@@ -163,18 +226,23 @@ impl Execucao {
         argumentos: &serde_json::Map<String, serde_json::Value>,
         turn_id: Option<u64>,
         cancel: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<Decisao, Recusa> {
+        let (inicio, mut entrada) = self.abrir(connector_id, ferramenta, efeito, turn_id, argumentos);
         if cancel.is_cancelled() {
-            bail!(tr("erros.pedidoCancelado", &[]));
+            return Err(self.recusa(&mut entrada, inicio, Veredicto::Cancelada, tr("erros.pedidoCancelado", &[])));
         }
         let compound = argumentos_contem_composto(argumentos);
         let decision = trava_estado(&self.gate).decide(connector_id, efeito, compound);
-
-        match decision {
+        let aprovou_card = match decision {
             Decision::Deny => {
-                bail!(tr("erros.negadaPeloModo", &[("nome", ferramenta)]))
+                return Err(self.recusa(
+                    &mut entrada,
+                    inicio,
+                    Veredicto::NegadaPeloModo,
+                    tr("erros.negadaPeloModo", &[("nome", ferramenta)]),
+                ));
             }
-            Decision::Allow => {}
+            Decision::Allow => false,
             Decision::Ask => {
                 let request = ApprovalRequest {
                     id: format!("apr-{}", self.next_id.fetch_add(1, Ordering::Relaxed)),
@@ -213,21 +281,83 @@ impl Execucao {
                     approved: outcome.is_approved(),
                 });
                 if cancel.is_cancelled() {
-                    bail!(tr("erros.pedidoCancelado", &[]));
+                    return Err(self.recusa(
+                        &mut entrada,
+                        inicio,
+                        Veredicto::Cancelada,
+                        tr("erros.pedidoCancelado", &[]),
+                    ));
                 }
                 match outcome {
-                    ApprovalOutcome::Approved => {}
-                    ApprovalOutcome::Denied => bail!(tr("erros.acaoNegada", &[])),
+                    ApprovalOutcome::Approved => true,
+                    ApprovalOutcome::Denied => {
+                        return Err(self.recusa(
+                            &mut entrada,
+                            inicio,
+                            Veredicto::NegadaNaAprovacao,
+                            tr("erros.acaoNegada", &[]),
+                        ));
+                    }
                     ApprovalOutcome::Cancelled => {
-                        bail!(tr("erros.servidorCaiuNaAprovacao", &[]))
+                        return Err(self.recusa(
+                            &mut entrada,
+                            inicio,
+                            Veredicto::CaiuNaAprovacao,
+                            tr("erros.servidorCaiuNaAprovacao", &[]),
+                        ));
                     }
                 }
             }
-        }
+        };
         if cancel.is_cancelled() {
-            bail!(tr("erros.pedidoCancelado", &[]));
+            return Err(self.recusa(&mut entrada, inicio, Veredicto::Cancelada, tr("erros.pedidoCancelado", &[])));
         }
-        Ok(())
+        let veredicto = if aprovou_card { Veredicto::Aprovada } else { Veredicto::Permitida };
+        entrada.veredicto = veredicto;
+        Ok(Decisao { veredicto, entrada, inicio })
+    }
+
+    /// A linha do registro nascendo no instante em que o pedido chegou, com o modo
+    /// de agora. O veredicto do [`Entrada::abrir`] é lugar-comum: toda saída desta
+    /// função — [`Execucao::recusa`] ou o [`Decisao`] devolvido — escreve o de
+    /// verdade antes de a linha ser gravada.
+    fn abrir(
+        &self,
+        connector_id: &str,
+        ferramenta: &str,
+        efeito: ToolEffect,
+        turn_id: Option<u64>,
+        argumentos: &serde_json::Map<String, serde_json::Value>,
+    ) -> (Instant, Entrada) {
+        let inicio = Instant::now();
+        let modo = trava_estado(&self.gate).mode();
+        (
+            inicio,
+            Entrada::abrir(
+                connector_id,
+                ferramenta,
+                efeito,
+                modo,
+                Veredicto::Permitida,
+                turn_id,
+                argumentos,
+            ),
+        )
+    }
+
+    /// Grava a recusa e devolve o erro que a conversa lê. Os dois, e nesta ordem:
+    /// a folha que só anota o que deu certo não responde «o que ele tentou?».
+    fn recusa(
+        &self,
+        entrada: &mut Entrada,
+        inicio: Instant,
+        veredicto: Veredicto,
+        mensagem: String,
+    ) -> Recusa {
+        entrada.veredicto = veredicto;
+        entrada.fechar(inicio.elapsed().as_millis() as u64, false, Some(&mensagem));
+        let _ = self.registro.registrar(entrada);
+        Recusa::nova(veredicto, mensagem)
     }
 
     /// Roda uma ferramenta local depois de o gate decidir sobre ela. Ferramentas
@@ -260,17 +390,36 @@ impl Execucao {
         turn_id: Option<u64>,
         cancel: &CancellationToken,
     ) -> Result<local::Saida> {
-        if cancel.is_cancelled() {
-            bail!(tr("erros.pedidoCancelado", &[]));
-        }
         let args = match argumentos {
             serde_json::Value::Object(map) => map,
+            // Um corpo que não é objeto nunca chegou ao portão: não há decisão a
+            // registrar, e inventar um veredicto para uma chamada que o gate não
+            // viu seria escrever na folha um ato que não aconteceu.
             _ => bail!(tr("erros.argumentosInvalidos", &[])),
         };
-        self.aprovar_cancelavel(connector_id, ferramenta, efeito, &args, turn_id, cancel)
-            .await?;
+        // O Parar conferido aqui é o mesmo conferido pela porta de decisão, e é ela
+        // que grava a recusa: duas conferências dariam duas linhas para um ato.
+        let decisao = match self
+            .aprovar_cancelavel(connector_id, ferramenta, efeito, &args, turn_id, cancel)
+            .await
+        {
+            Ok(decisao) => decisao,
+            Err(recusa) => return Err(recusa.into()),
+        };
         if cancel.is_cancelled() {
-            bail!(tr("erros.pedidoCancelado", &[]));
+            let motivo = tr("erros.pedidoCancelado", &[]);
+            decisao.registrar(&self.registro, Some(&motivo));
+            return Err(anyhow!(motivo));
+        }
+
+        if registro::e_ferramenta(ferramenta) {
+            let registro = Arc::clone(&self.registro);
+            let nome = ferramenta.to_string();
+            let saida = bloqueante_cancelavel(cancel, move || {
+                registro::executar(&nome, serde_json::Value::Object(args), &registro)
+            })
+            .await;
+            return self.concluir(decisao, saida);
         }
 
         if bancos::ferramentas::e_ferramenta(ferramenta) {
@@ -281,7 +430,7 @@ impl Execucao {
             // laço do motor, não só na espera dele.
             let do_turno = cancel.clone();
             let parada: bancos::motor::Parada = Arc::new(move || do_turno.is_cancelled());
-            return bloqueante_cancelavel(cancel, move || {
+            let saida = bloqueante_cancelavel(cancel, move || {
                 bancos::ferramentas::executar_com_parada(
                     &nome,
                     serde_json::Value::Object(args),
@@ -290,6 +439,7 @@ impl Execucao {
                 )
             })
             .await;
+            return self.concluir(decisao, saida);
         }
 
         // Uma cópia das pastas, nunca o lock atravessando o await: a concessão de
@@ -303,7 +453,7 @@ impl Execucao {
         // de o Parar ter devolvido a conversa.
         let do_turno = cancel.clone();
         let parada: local::Parada = Arc::new(move || do_turno.is_cancelled());
-        bloqueante_cancelavel(cancel, move || {
+        let saida = bloqueante_cancelavel(cancel, move || {
             local::executar(
                 &nome,
                 serde_json::Value::Object(args),
@@ -313,7 +463,22 @@ impl Execucao {
                 Some(parada),
             )
         })
-        .await
+        .await;
+        self.concluir(decisao, saida)
+    }
+
+    /// A linha do que a ferramenta devolveu, escrita antes de o resultado seguir
+    /// para a conversa. O erro dito ao modelo é o mesmo texto que fica na folha,
+    /// rubricado e cortado pelo próprio registro.
+    fn concluir(&self, decisao: Decisao, saida: Result<local::Saida>) -> Result<local::Saida> {
+        match &saida {
+            // Uma ferramenta que respondeu com cartão de erro devolve `Ok`: o ato
+            // aconteceu e falhou, que é outra coisa de o portão ter negado.
+            Ok(saida) if saida.erro => decisao.registrar(&self.registro, Some(&saida.texto)),
+            Ok(_) => decisao.registrar(&self.registro, None),
+            Err(e) => decisao.registrar(&self.registro, Some(&e.to_string())),
+        }
+        saida
     }
 }
 
@@ -486,6 +651,10 @@ mod tests {
             )),
             Arc::new(raiz.join("bancos.json")),
             Arc::new(raiz.join("resultados")),
+            // Na memória: uma suíte que escrevesse `acoes.sqlite` na pasta de dados
+            // de quem corre os testes falsificaria justamente a folha que ela
+            // deveria estar conferindo.
+            Registro::em_memoria().expect("registro de teste"),
         );
         (execucao, raiz, receber, guarda)
     }
@@ -869,5 +1038,282 @@ mod tests {
         // marca estaria escrita.
         tokio::time::sleep(Duration::from_millis(1_600)).await;
         assert!(!marca.exists(), "o comando sobreviveu ao Parar e escreveu a marca");
+    }
+
+    // -----------------------------------------------------------------------
+    // A folha
+    // -----------------------------------------------------------------------
+    //
+    // Os testes abaixo não conferem a tabela — isso é do módulo `registro` — e sim
+    // a costura: que cada porta deste portão deixa exatamente uma linha, com o
+    // veredicto que ele de fato deu. Uma folha que só ganha linha quando a
+    // ferramenta roda é marketing, e nada neste arquivo prova o contrário tão
+    // barato quanto contar as linhas depois de uma recusa.
+
+    /// A última linha da folha, lida pelo mesmo `recentes` que a ferramenta usa. Um
+    /// `SELECT` próprio no teste provaria o `SELECT`, e não o registro.
+    fn ultima(execucao: &Execucao) -> crate::registro::Acao {
+        execucao
+            .registro()
+            .recentes(&crate::registro::Filtro::default())
+            .expect("a folha lê")
+            .into_iter()
+            .next()
+            .expect("havia linha para conferir")
+    }
+
+    async fn primeiro_card(eventos: &mut broadcast::Receiver<McpEvent>) -> ApprovalRequest {
+        let McpEvent::ApprovalRequested { request } =
+            tokio::time::timeout(Duration::from_secs(1), eventos.recv())
+                .await
+                .expect("card chega")
+                .expect("canal de eventos aberto")
+        else {
+            panic!("o primeiro evento era um pedido de aprovação");
+        };
+        request
+    }
+
+    #[tokio::test]
+    async fn o_que_rodou_deixa_uma_linha_e_nao_duas() {
+        let (execucao, raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let alvo = raiz.join("folha.txt");
+        execucao
+            .ferramenta(
+                local::CONECTOR,
+                "escrever_arquivo",
+                ToolEffect::Mutating,
+                json!({ "caminho": alvo.to_string_lossy(), "conteudo": "x" }),
+            )
+            .await
+            .expect("FullAccess escreve");
+        let linha = ultima(&execucao);
+        assert_eq!(linha.ferramenta, "escrever_arquivo", "{linha:?}");
+        assert_eq!(linha.conector, local::CONECTOR, "{linha:?}");
+        assert_eq!(linha.veredicto, "permitida", "{linha:?}");
+        assert_eq!(linha.efeito, "mutating", "{linha:?}");
+        assert_eq!(linha.modo, "full-access", "{linha:?}");
+        assert!(linha.ok, "o que rodou não é uma falha: {linha:?}");
+        assert!(
+            linha.alvo.contains("folha.txt"),
+            "o esqueleto do argumento tem de estar na folha: {:?}",
+            linha.alvo
+        );
+        assert_eq!(
+            execucao.registro().total().expect("conta"),
+            1,
+            "uma chamada, uma linha"
+        );
+    }
+
+    /// A recusa do modo é a linha que uma folha de marketing apagaria, e é justamente
+    /// a que alguém procura depois. O arquivo não existe e a linha existe: as duas
+    /// metades do mesmo fato.
+    #[tokio::test]
+    async fn o_modo_que_negara_deixa_a_recusa_escrita() {
+        let (execucao, raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::Plan, cadastro(None));
+        let alvo = raiz.join("folha-proibida.txt");
+        let erro = execucao
+            .ferramenta(
+                local::CONECTOR,
+                "escrever_arquivo",
+                ToolEffect::Mutating,
+                json!({ "caminho": alvo.to_string_lossy(), "conteudo": "x" }),
+            )
+            .await
+            .expect_err("Plan não escreve");
+        assert!(!alvo.exists(), "negada é não escrita");
+        let linha = ultima(&execucao);
+        assert_eq!(linha.veredicto, "negada-modo", "{linha:?}");
+        assert_eq!(linha.modo, "plan", "{linha:?}");
+        assert!(!linha.ok, "recusa não é sucesso: {linha:?}");
+        assert!(
+            linha.alvo.contains(&erro.to_string()),
+            "a folha diz outra coisa além do que a conversa leu: {:?}",
+            linha.alvo
+        );
+    }
+
+    #[tokio::test]
+    async fn o_card_negado_deixa_a_recusa_e_o_turno() {
+        let (execucao, raiz, mut eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
+        let cancel = CancellationToken::new();
+        let alvo = raiz.join("folha-negada.txt");
+        let args = json!({ "caminho": alvo.to_string_lossy(), "conteudo": "x" });
+        let tarefa = {
+            let execucao = Arc::clone(&execucao);
+            let cancel_tarefa = cancel.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "escrever_arquivo",
+                        ToolEffect::Mutating,
+                        args,
+                        Some(3),
+                        &cancel_tarefa,
+                    )
+                    .await
+            })
+        };
+        let request = primeiro_card(&mut eventos).await;
+        assert!(execucao.aprovacoes().resolve(&request.id, false));
+        tarefa.await.expect("a tarefa do turno conclui").expect_err("negada");
+        assert!(!alvo.exists(), "negada no card não escreve");
+        let linha = ultima(&execucao);
+        assert_eq!(linha.veredicto, "negada-card", "{linha:?}");
+        assert_eq!(linha.turno, Some(3), "o turno de quem pediu fica na linha");
+        assert!(!linha.ok, "{linha:?}");
+    }
+
+    /// O Parar durante a espera é uma recusa com motivo próprio, e não um card
+    /// negado: quem apertou Parar não disse «não faça», disse «parei de esperar».
+    #[tokio::test]
+    async fn o_parar_na_espera_deixa_linha_de_cancelamento() {
+        let (execucao, raiz, mut eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
+        let cancel = CancellationToken::new();
+        let alvo = raiz.join("folha-cancelada.txt");
+        let args = json!({ "caminho": alvo.to_string_lossy(), "conteudo": "x" });
+        let tarefa = {
+            let execucao = Arc::clone(&execucao);
+            let cancel_tarefa = cancel.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "escrever_arquivo",
+                        ToolEffect::Mutating,
+                        args,
+                        None,
+                        &cancel_tarefa,
+                    )
+                    .await
+            })
+        };
+        let request = primeiro_card(&mut eventos).await;
+        cancel.cancel();
+        tarefa.await.expect("a tarefa do turno conclui").expect_err("cancelada");
+        assert!(!alvo.exists(), "cancelada não escreve");
+        assert!(
+            !execucao.aprovacoes().resolve(&request.id, true),
+            "o Parar fecha o card, e uma resposta tardia não o reabre"
+        );
+        let linha = ultima(&execucao);
+        assert_eq!(linha.veredicto, "cancelada", "{linha:?}");
+        assert!(!linha.ok, "{linha:?}");
+    }
+
+    /// Um segredo que passa pelo portão não pode ficar na folha, e não basta o
+    /// módulo conferir a própria redação: é aqui que o argumento chega cru, antes de
+    /// virar esqueleto. O caso é o de um arquivo escrito com uma chave JSON dentro —
+    /// o formato que a redação por rótulo já viu e ainda assim deixava passar.
+    #[tokio::test]
+    async fn a_folha_nao_fica_com_a_chave_da_chamada() {
+        let (execucao, raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let chave = "sk-proj-Abc123Xyz999Qqq";
+        let alvo = raiz.join("folha-chave.txt");
+        let corpo = format!(r#"{{"api_key": "{chave}"}}"#);
+        let _ = execucao
+            .ferramenta(
+                local::CONECTOR,
+                "escrever_arquivo",
+                ToolEffect::Mutating,
+                json!({ "caminho": alvo.to_string_lossy(), "conteudo": corpo }),
+            )
+            .await;
+        let linha = ultima(&execucao);
+        let json = serde_json::to_string(&linha).expect("a linha serializa");
+        assert!(!json.contains(chave), "a chave atravessou a folha: {json}");
+        assert!(
+            !linha.alvo.contains("Abc123Xyz999"),
+            "o miúdo da chave ficou no esqueleto: {}",
+            linha.alvo
+        );
+        assert!(
+            linha.segredos.iter().any(|f| f == "chave-provedor"),
+            "a classe do segredo tem de aparecer: {json}"
+        );
+        assert!(linha.bytes > 0, "o tamanho real da chamada é um número: {json}");
+    }
+
+    /// A ferramenta de ler a folha é uma chamada como outra qualquer e passa pelo
+    /// portão: se ela não rotear, «o que você fez?» vira erro de ferramenta
+    /// inexistente na frente do modelo. E ela mesma deixa linha — a consulta também
+    /// é um ato sobre a máquina.
+    #[tokio::test]
+    async fn a_folha_se_lee_pela_porta_de_ferramenta() {
+        let (execucao, raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let alvo = raiz.join("folha-lida.txt");
+        execucao
+            .ferramenta(
+                local::CONECTOR,
+                "escrever_arquivo",
+                ToolEffect::Mutating,
+                json!({ "caminho": alvo.to_string_lossy(), "conteudo": "x" }),
+            )
+            .await
+            .expect("escreve");
+        let saida = execucao
+            .ferramenta(
+                local::CONECTOR,
+                "acoes_recentes",
+                ToolEffect::ReadOnly,
+                json!({ "limite": 5 }),
+            )
+            .await
+            .expect("ler a folha é leitura");
+        assert!(!saida.erro, "{}", saida.texto);
+        assert!(
+            saida.texto.contains("escrever_arquivo"),
+            "a consulta não mostrou a chamada feita: {}",
+            saida.texto
+        );
+        // A própria leitura ainda não está na resposta que ela devolveu: a linha do
+        // ato de ler é escrita depois de a leitura acontecer.
+        assert!(
+            !saida.texto.contains("acoes_recentes"),
+            "a consulta registrou a si mesma antes de responder: {}",
+            saida.texto
+        );
+        let lida = &ultima(&execucao);
+        assert_eq!(lida.ferramenta, "acoes_recentes", "{lida:?}");
+        assert_eq!(lida.veredicto, "permitida", "{lida:?}");
+        assert_eq!(
+            execucao.registro().total().expect("conta"),
+            2,
+            "a leitura não se registra duas vezes"
+        );
+    }
+
+    /// A corrente tem de fechar depois de uma série real de decisões — permitida,
+    /// negada, cancelada, falha — e não só das linhas fabricadas do módulo. É o
+    /// custo de verdade: dois `BEGIN IMMEDIATE` por chamada, e a cauda que eles
+    /// deixam atrás.
+    #[tokio::test]
+    async fn uma_serie_de_decisoes_deixa_a_corrente_fechada() {
+        let (execucao, raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let ausencia = raiz.join("nao-existe.txt");
+        for _ in 0..6 {
+            let _ = execucao
+                .ferramenta(
+                    local::CONECTOR,
+                    "ler_arquivo",
+                    ToolEffect::ReadOnly,
+                    json!({ "caminho": ausencia.to_string_lossy() }),
+                )
+                .await;
+        }
+        let corrente = execucao.registro().verificar().expect("conferência lê");
+        assert_eq!(execucao.registro().total().expect("conta"), 6);
+        assert_eq!(corrente.estado, crate::registro::Estado::Integra, "{corrente:?}");
+        assert_eq!(corrente.falhas, 0, "{corrente:?}");
+        assert_eq!(execucao.registro().falhas(), 0, "a folha não recusou acréscimo");
     }
 }

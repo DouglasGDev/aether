@@ -156,11 +156,24 @@ pub struct Segredos {
 
 impl Segredos {
     pub fn guardar(&self, chave: &str, valor: &str) {
+        // Todo valor que entra aqui é segredo de verdade: o token sorteado do
+        // servidor publicado, a chave de um fornecedor no `env` de um conector.
+        // Anotá-lo no cofre de reconhecimento é o que faz o valor deixar de
+        // aparecer num toast, numa consulta de rede ou num registro sem que cada
+        // chamada precise lembrar de pedir — o mesmo motivo de cifrar em vez de
+        // confiar em quem chama.
+        crate::ai::segredo::registrar_valor(valor);
         trava_estado(&self.valores).insert(chave.to_string(), valor.to_string());
     }
 
     pub fn esquecer(&self, chave: &str) {
-        trava_estado(&self.valores).remove(chave);
+        let mut valores = trava_estado(&self.valores);
+        // Rubricar um valor que deixou de existir é o defeito inverso do vazar: o
+        // texto voltaria para o modelo com um buraco no lugar de uma string que o
+        // dono já trocou, e ninguém entenderia por que a saída mudou de forma.
+        if let Some(valor) = valores.remove(chave) {
+            crate::ai::segredo::esquecer_valor(&valor);
+        }
     }
 
     pub fn obter(&self, chave: &str) -> Option<String> {
@@ -439,5 +452,28 @@ mod tests {
         );
         segredos.guardar("OUTRA", "valor");
         assert_eq!(segredos.obter("OUTRA").as_deref(), Some("valor"));
+    }
+
+    /// O mapa de segredos é a única porta do token sorteado do servidor publicado
+    /// e das chaves que um conector recebe por `${VAR}`. Anotar aqui é o que faz
+    /// esses valores deixarem de precisar de formato conhecido para não sair da
+    /// máquina — e esquecer tem de desfazer a anotação, ou uma chave revogada
+    /// continuaria virando `[redigido]` num texto que hoje é só texto.
+    #[test]
+    fn um_segredo_do_mapa_deixa_de_ser_texto_comum_enquanto_vive() {
+        let segredos = Segredos::default();
+        let token = "a3f19c09b7d24e5f8c1a6b0d4e7f2a91c3b5d7e9f1a3b5c7";
+        assert!(!crate::ai::segredo::parece_segredo(token), "o sorteio já estava rubricado");
+        segredos.guardar("AETHER_MCP_TOKEN", token);
+        assert!(
+            crate::ai::segredo::parece_segredo(&format!("Bearer {token}")),
+            "o token do servidor publicado passou reto num texto"
+        );
+        assert_eq!(crate::ai::segredo::redigir(&format!("Bearer {token}")), "Bearer [redigido]");
+        segredos.esquecer("AETHER_MCP_TOKEN");
+        assert!(
+            !crate::ai::segredo::parece_segredo(&format!("Bearer {token}")),
+            "esquecido o segredo, a rubrica ficou para sempre"
+        );
     }
 }

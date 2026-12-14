@@ -62,7 +62,16 @@ textarea {
 .card-code::-webkit-scrollbar,
 .card-out::-webkit-scrollbar,
 .card-rows::-webkit-scrollbar,
-.card-diffs::-webkit-scrollbar {
+.card-diffs::-webkit-scrollbar,
+.ide-tree::-webkit-scrollbar,
+.ide-lista::-webkit-scrollbar,
+.ide-busca-lista::-webkit-scrollbar,
+.ide-pallete-lista::-webkit-scrollbar,
+.ide-git-filas::-webkit-scrollbar,
+.ide-diff-texto::-webkit-scrollbar,
+.ide-saida::-webkit-scrollbar,
+.ide-centro .cm-scroller::-webkit-scrollbar,
+.ide-terminal-corpo .xterm-viewport::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
@@ -74,7 +83,16 @@ textarea {
 .card-code::-webkit-scrollbar-thumb,
 .card-out::-webkit-scrollbar-thumb,
 .card-rows::-webkit-scrollbar-thumb,
-.card-diffs::-webkit-scrollbar-thumb {
+.card-diffs::-webkit-scrollbar-thumb,
+.ide-tree::-webkit-scrollbar-thumb,
+.ide-lista::-webkit-scrollbar-thumb,
+.ide-busca-lista::-webkit-scrollbar-thumb,
+.ide-pallete-lista::-webkit-scrollbar-thumb,
+.ide-git-filas::-webkit-scrollbar-thumb,
+.ide-diff-texto::-webkit-scrollbar-thumb,
+.ide-saida::-webkit-scrollbar-thumb,
+.ide-centro .cm-scroller::-webkit-scrollbar-thumb,
+.ide-terminal-corpo .xterm-viewport::-webkit-scrollbar-thumb {
   background: rgba(130, 160, 205, 0.22);
   border-radius: 8px;
 }
@@ -86,8 +104,31 @@ textarea {
 .card-code::-webkit-scrollbar-track,
 .card-out::-webkit-scrollbar-track,
 .card-rows::-webkit-scrollbar-track,
-.card-diffs::-webkit-scrollbar-track {
+.card-diffs::-webkit-scrollbar-track,
+.ide-tree::-webkit-scrollbar-track,
+.ide-lista::-webkit-scrollbar-track,
+.ide-busca-lista::-webkit-scrollbar-track,
+.ide-pallete-lista::-webkit-scrollbar-track,
+.ide-git-filas::-webkit-scrollbar-track,
+.ide-diff-texto::-webkit-scrollbar-track,
+.ide-saida::-webkit-scrollbar-track,
+.ide-centro .cm-scroller::-webkit-scrollbar-track,
+.ide-terminal-corpo .xterm-viewport::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* Rolar não pode mudar o tamanho de nada: sem a calha reservada, a barra de 8 px
+   entra e sai conforme o conteúdo cabe, e cada linha da árvore respira alguns
+   pixels para o lado no meio da leitura. A calha é fixa; a barra é que aparece. */
+.ide-tree,
+.ide-lista,
+.ide-busca-lista,
+.ide-pallete-lista,
+.ide-git-filas,
+.ide-saida,
+.ide-diff-texto,
+.ide-centro .cm-scroller {
+  scrollbar-gutter: stable;
 }
 
 button {
@@ -1842,10 +1883,98 @@ button.small {
   color: var(--text);
 }
 
+/* O cadastro de serviço com chave de API, dentro de «Quem responde». */
+.fonte-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.fonte-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.fonte-form input,
+.fonte-form select {
+  width: 100%;
+}
+
+.fonte-form-linha {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fonte-form-aviso {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.fonte-form-erro {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
 .server-chip.aviso {
   border-color: color-mix(in srgb, var(--write) 38%, transparent);
   background: color-mix(in srgb, var(--write) 18%, transparent);
   color: var(--text);
+}
+
+/* A cabeça da folha: o selo da corrente e a conta das linhas, antes da lista que
+   eles descrevem. Vai acima dos filtros porque um selo ruim muda o que a pessoa
+   faz com a lista inteira abaixo dele. */
+.registro-cabeca {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0 4px;
+}
+
+.registro-cabeca .server-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A linha da folha tem uma segunda banda: o esqueleto dos argumentos. Ele não caberia
+   no Título de um chip, e é a parte que responde «em quê?» — fica por baixo, cortado. */
+.server-row.registro-linha {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.registro-seq {
+  font-size: 11px;
+  color: #6f7c96;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.registro-alvo {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Os filtros da folha numa faixa só: são estado da leitura, não formulário de
+   criação, e não pedem o respiro que `.sheet-fields` dá a uma ficha. */
+.registro-filtros {
+  margin-top: 6px;
 }
 
 /* Enquanto o npm trabalha, a linha mostra a fase e o fim da fila de saída. O
@@ -1882,6 +2011,20 @@ button.small {
   overflow-wrap: anywhere;
 }
 
+/* A saída do filho na linha da rota: o anel do núcleo entrega as últimas linhas,
+   e é delas que a pessoa precisa quando o servidor caiu. */
+.server-eco {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.server-sub {
+  font-size: 11px;
+  color: #6f7c96;
+}
+
 .server-acoes {
   display: flex;
   align-items: center;
@@ -1890,6 +2033,29 @@ button.small {
 
 .server-acoes .icon-only {
   margin-left: auto;
+}
+
+/* Os dois braços lado a lado: um grupo que mostra qual respondeu, separado dos botões
+   de ação porque troca estado e não executa nada sozinho. */
+.server-bracos {
+  display: inline-flex;
+  gap: 5px;
+  padding-right: 8px;
+  border-right: 1px solid var(--line);
+}
+
+/* O caminho de um opencode que já existe na máquina, com o botão que o valida e o
+   que desfaz o apontamento. */
+.server-caminho {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.server-caminho input {
+  flex: 1;
+  min-width: 0;
 }
 
 .server-falha {
@@ -4450,6 +4616,34 @@ button.ligado {
   min-height: 0;
 }
 
+/* A IDE é uma janela de trabalho, não um cartão: ela ocupa a largura toda e
+   estica o miúdo, porque um editor com 1080 px de teto é uma coluna de texto.
+   Sem o `grid-template-rows` aqui o palco ficava na linha `auto` do `.stage` e
+   encolhia para a altura mínima do conteúdo — duzentos pixels para duas
+   colunas de diff. */
+.stage--ide {
+  grid-template-rows: auto minmax(0, 1fr) minmax(96px, 26vh) auto;
+  max-width: none;
+  gap: 8px;
+  padding: 10px 14px 12px;
+}
+
+.stage--ide .stage-core {
+  align-items: stretch;
+  min-height: 0;
+}
+
+.stage--ide .ide {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  /* O item de flex que é `0 1 auto` toma a largura do próprio conteúdo: a
+     janela inteira do IDE acompanhava a linha mais longa do arquivo aberto e
+     pulava de tamanho a cada aba. Aqui ele ocupa o palco, e só o palco. */
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 /* ─── Painel das escalas de geração ───────────────────────────────────────
    O mesmo contrato do cartão de conversa: um valor por linha, o número do
    lado do rótulo, e o que o motor aceitou é o que aparece. */
@@ -5272,6 +5466,21 @@ button.icon-only.falta {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A pasta da conversa na lista: é ela que a IDE abre, então a linha diz onde a
+   conversa mora antes de a pessoa clicar. */
+.chats-pasta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.chats-pasta .icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
 }
 
 .chats-acoes {
@@ -7210,4 +7419,1570 @@ textarea:focus-visible {
 
 .input-stats span {
   white-space: nowrap;
+}
+
+/* ==========================================================================
+   A IDE — o palco de código
+   ========================================================================== */
+
+.ide {
+  display: grid;
+  grid-template-columns: 44px auto 6px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* O botão de só ícone da IDE é um glifo que reage ao ponteiro, não a caixa que o
+   `color-scheme: dark` desenha por padrão: sem este reset, cada painel — árvore,
+   busca, git, abas — vinha pontilhado de botões crus do Windows, e com
+   `box-sizing: border-box` o recheio de 8 px esmagava o glifo dentro da caixa
+   de 18 px da aba. Quem quer caixa já a pede por seletor próprio e mais
+   específico (`.chats-acoes`, `.model-actions`). */
+.ide button.icon-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.ide button.icon-only:hover:not(:disabled) {
+  background: rgba(34, 44, 62, 0.6);
+}
+
+.ide-rail {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  border-right: 1px solid var(--line);
+  background: var(--glass-soft);
+}
+
+.ide-rail-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ide-rail-item:hover {
+  background: var(--glass);
+  color: var(--text);
+}
+
+.ide-rail-item.is-ativo {
+  color: var(--accent);
+  background: var(--glass);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.ide-rail-fim {
+  margin-top: auto;
+}
+
+.ide-lado {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+}
+
+.ide-divisor {
+  cursor: col-resize;
+  background: transparent;
+}
+
+.ide-divisor:hover {
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+.ide-divisor--chao {
+  grid-column: 3 / -1;
+  grid-row: 2;
+  grid-column: 1 / -1;
+  cursor: row-resize;
+  height: 6px;
+}
+
+.ide-centro {
+  grid-column: 4;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ide-abas {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--glass-soft);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ide-aba {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.ide-aba:hover {
+  color: var(--text);
+  background: var(--glass);
+}
+
+.ide-aba.is-ativa {
+  color: var(--text);
+  background: var(--glass);
+  border-color: var(--line);
+}
+
+.ide-aba-nome {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ide-aba-x {
+  width: 18px;
+  height: 18px;
+  padding: 2px;
+  border-radius: 5px;
+  opacity: 0;
+}
+
+.ide-aba-x .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.ide-aba:hover .ide-aba-x,
+.ide-aba.is-ativa .ide-aba-x {
+  opacity: 1;
+}
+
+.ide-aba-ponto {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--write);
+  flex: none;
+}
+
+/* O cadeado é o estado da aba, não uma legenda embaixo dela: abre para ler o
+   código de onde o próprio Aether roda, e só. */
+.ide-aba-cadeado {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.ide-aba-cadeado .icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* Uma aba de diff não é o arquivo: é o arquivo contra uma base. A aba diz isso
+   antes do nome, para a pessoa saber o que vai abrir sem ter de abrir. */
+.ide-aba-diff {
+  display: inline-flex;
+  align-items: center;
+  color: var(--egress);
+  flex: none;
+}
+
+.ide-aba-diff .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ide-abas-fim {
+  flex: 1;
+  min-width: 8px;
+}
+
+.ide-corpo {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ide-sem-aba {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  text-align: center;
+  padding: 24px;
+}
+
+.editor-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* A aba trancada mostra no cursor o estado que a etiqueta já disse: o texto
+   continua lido, selecionado e copiado, e a tecla que escreve é que some. */
+.editor-host.is-trancado .cm-cursor {
+  border-left-color: var(--muted);
+}
+
+.ide-rodape {
+  grid-column: 4;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+  background: var(--glass-soft);
+}
+
+.ide-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ide-panel-title {
+  flex: 1 1 auto;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* Os cabeçalhos dos painéis da IDE têm a mesma regra da árvore: um botão de
+   ação de painel é um glifo que reage, não uma caixa do Windows. */
+.ide-panel-head button.icon-only,
+.ide-painel-topo button.icon-only {
+  padding: 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+}
+
+.ide-panel-head button.icon-only:hover:not(:disabled),
+.ide-painel-topo button.icon-only:hover:not(:disabled) {
+  background: rgba(34, 44, 62, 0.6);
+  color: var(--text);
+}
+
+.ide-panel-head button.icon-only.is-ativo,
+.ide-painel-topo button.icon-only.is-ativo {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.ide-panel-head button.icon-only .icon,
+.ide-painel-topo button.icon-only .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ide-status {
+  grid-column: 1 / -1;
+  grid-row: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--glass);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ide-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+button.ide-status-item:hover {
+  background: var(--glass-soft);
+  color: var(--text);
+}
+
+/* O estado ligado de um botão do rodapé — hoje só a quebra suave. Sem isto o
+   chip diz "ligada" e se parece com qualquer outro, e a pessoa clica para
+   conferir. */
+button.ide-status-item.is-ativo {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* A porta do projeto: o chip do rodapé é a entrada para trocar de projeto, e o
+   menu nasce logo acima dele. Sem o `position: relative` o menu cairia no canto
+   da janela. */
+.ide-porta-situacao {
+  position: relative;
+  display: inline-flex;
+}
+
+.ide-menu-fundo {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+}
+
+.ide-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(340px, 70vw);
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+
+.ide-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ide-menu button:hover:not(:disabled) {
+  background: var(--glass-soft);
+}
+
+.ide-menu button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.ide-menu-recentes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.ide-menu-recentes button {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  column-gap: 7px;
+  align-items: center;
+}
+
+.ide-menu-recentes svg {
+  grid-row: 1 / span 2;
+}
+
+/* A recusa aparece onde a ação foi tentada: uma pasta revogada não pode fazer a
+   IDE trocar de projeto em silêncio. */
+.ide-status-item--erro {
+  color: var(--danger);
+  cursor: default;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Os painéis ------------------------------------------------------------ */
+
+.ide-painel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.ide-painel-topo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ide-titulo {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ide-nota {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ide-flex {
+  flex: 1;
+}
+
+.ide-lista {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 0 12px;
+}
+
+.ide-grupo {
+  margin-bottom: 4px;
+}
+
+.ide-grupo-titulo {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--glass-soft);
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ide-grupo-nome {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-contagem,
+.ide-contagens {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.ide-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ide-chip:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.ide-chip.ativo,
+.ide-chip.is-ativo {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ide-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ide-mini {
+  padding: 2px 6px;
+  font-size: 10.5px;
+}
+
+.ide-botao {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ide-botao:hover:not(:disabled) {
+  background: rgba(94, 234, 212, 0.12);
+}
+
+.ide-botao:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ide-flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ide-flag.ativo {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(94, 234, 212, 0.1);
+}
+
+.ide-vazio,
+.ide-tree-aviso {
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ide-erro,
+.ide-error {
+  margin: 6px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* --- A árvore -------------------------------------------------------------- */
+
+.ide-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* O nome corta com reticências, então nunca há o que rolar de lado: a barra
+     horizontal tiraria altura de uma linha a cada nome comprido. */
+  overflow-x: hidden;
+  padding: 4px 0 12px;
+}
+
+.ide-tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px;
+}
+
+.ide-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 1px 6px 1px 0;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.ide-tree-item:hover {
+  background: var(--glass);
+}
+
+.ide-tree-item.is-ativo {
+  background: var(--glass);
+  color: var(--accent);
+}
+
+.ide-tree-item.is-ignorado {
+  opacity: 0.55;
+}
+
+/* O galho tem duas marcas: a seta, que é o abrir/fechar, e o desenho, que é o
+   que existe. Uma só marca fazendo os dois papéis é o que fazia a árvore ler
+   como uma lista de botões em vez de uma hierarquia. */
+.ide-tree-mark {
+  display: inline-flex;
+  width: 12px;
+  justify-content: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.ide-tree-mark .icon {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.12s ease;
+}
+
+.ide-tree-mark:not(.is-aberto) .icon {
+  transform: rotate(-90deg);
+}
+
+.ide-tree-glyph {
+  display: inline-flex;
+  width: 14px;
+  justify-content: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.ide-tree-glyph .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ide-tree-item.is-ativo .ide-tree-glyph {
+  color: var(--accent);
+}
+
+.ide-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* A letra do git na árvore é um sinal, não um rótulo: o nome do arquivo é o
+   conteúdo da linha, e ela fica no resto que sobra depois dele. */
+.ide-tree-git {
+  flex: none;
+  margin-inline-start: 4px;
+}
+
+.ide-tree-size {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-family: ui-monospace, Consolas, monospace;
+  padding-right: 4px;
+}
+
+.ide-tree-fim {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+
+/* As três ações da linha não são o conteúdo dela. O mesmo acordo da lista de
+   conversas: quietas até a linha ser olhada ou percorrida pelo teclado, e sem
+   o fundo cru do botão do Windows, que transformava cada arquivo num cartão. */
+.ide-tree-acoes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.ide-tree-item:hover .ide-tree-acoes,
+.ide-tree-item:focus-within .ide-tree-acoes {
+  opacity: 1;
+}
+
+.ide-tree-acoes button.icon-only {
+  padding: 3px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+}
+
+.ide-tree-acoes button.icon-only:hover:not(:disabled) {
+  background: rgba(34, 44, 62, 0.6);
+  color: var(--text);
+}
+
+.ide-tree-acoes button.icon-only.is-perigo:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: #ffd7dd;
+}
+
+.ide-tree-acoes button.icon-only .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ide-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.ide-inline-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+/* --- A busca --------------------------------------------------------------- */
+
+.ide-busca {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ide-busca-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ide-busca-termo,
+.ide-busca-troca,
+.ide-busca-filtro,
+.ide-busca-escopo,
+.ide-pallete-campo {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.ide-busca-termo:focus,
+.ide-busca-troca:focus,
+.ide-pallete-campo:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ide-busca-cabeca {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ide-busca-conta {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.ide-busca-lista {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ide-busca-arquivo {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ide-busca-arquivo:hover {
+  background: var(--glass);
+}
+
+.ide-busca-nome {
+  font-weight: 600;
+}
+
+.ide-busca-relativo,
+.ide-pallete-relativo {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-busca-um {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 10px 3px 22px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ide-busca-um:hover {
+  background: var(--glass);
+}
+
+.ide-trecho-linha {
+  color: var(--muted);
+  flex: none;
+  min-width: 42px;
+  text-align: right;
+}
+
+.ide-trecho-texto {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.ide-busca-um mark,
+.ide-trecho-texto mark {
+  background: rgba(251, 191, 36, 0.35);
+  color: var(--text);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* --- O paletó (Ctrl+P) ----------------------------------------------------- */
+
+.ide-pallete {
+  position: absolute;
+  inset: 12% auto auto 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(560px, 82vw);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+
+.ide-pallete-lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.ide-pallete-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ide-pallete-item.is-marca {
+  background: rgba(94, 234, 212, 0.14);
+  color: var(--accent);
+}
+
+.ide-pallete-nome {
+  white-space: nowrap;
+}
+
+/* --- O git ----------------------------------------------------------------- */
+
+.ide-git {
+  position: relative;
+}
+
+.ide-git-ramo {
+  position: relative;
+}
+
+.ide-git-cabeca {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ide-git-filas {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 220px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+}
+
+.ide-git-fila {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ide-git-fila:hover {
+  background: var(--glass-soft);
+}
+
+.ide-git-fila.atual {
+  color: var(--accent);
+}
+
+.ide-git-mensagem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ide-git-mensagem textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.ide-git-mensagem textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ide-git-acoes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ide-git-linha {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+}
+
+.ide-git-linha:hover,
+.ide-git-linha.aberto {
+  background: var(--glass);
+}
+
+.ide-git-nome {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ide-git-codigo {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+}
+
+.ide-git-codigo.c-M {
+  color: var(--write);
+}
+
+.ide-git-codigo.c-A {
+  color: var(--read);
+}
+
+.ide-git-codigo.c-D {
+  color: var(--danger);
+}
+
+/* `c-?` é o código do git para não rastreado, e o seletor precisa da barra:
+   um `?` solto não é caractere de identificador CSS. A cor é a do trecho
+   somado porque é isso que o arquivo é: texto que o índice ainda não viu. */
+.ide-git-codigo.c-\? {
+  color: var(--read);
+}
+
+.ide-git-codigo.c-U {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.ide-git-codigo.c-R,
+.ide-git-codigo.c-C {
+  color: var(--egress);
+}
+
+.ide-git-arquivo {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-git-antigo {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+}
+
+.ide-diff-texto {
+  margin: 0;
+  flex: 1;
+  overflow: auto;
+  padding: 6px 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ide-diff-texto span {
+  display: block;
+  white-space: pre;
+  padding: 0 10px;
+}
+
+.linha-soma {
+  background: rgba(94, 234, 212, 0.1);
+  color: var(--read);
+}
+
+.linha-subtracao {
+  background: rgba(251, 113, 133, 0.1);
+  color: var(--danger);
+}
+
+.linha-fachada {
+  color: var(--egress);
+}
+
+.linha-neutra {
+  color: var(--muted);
+}
+
+.ide-soma {
+  color: var(--read);
+}
+
+.ide-subtracao {
+  color: var(--danger);
+}
+
+/* --- A aba de diff --------------------------------------------------------- */
+
+.ide-diff-aba {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ide-diff-topo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--glass-soft);
+  flex: none;
+}
+
+.ide-diff-nome {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+}
+
+/* O `overflow: hidden` vem do `.editor-host`, e a biblioteca já põe
+   `overflow-y: auto` no `.cm-mergeView`: aqui ele só recebe a altura, que é o
+   que transforma o crescimento natural das colunas em rolagem. */
+.ide-diff-corpo > .cm-mergeView {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ide-diff-corpo .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid var(--line);
+}
+
+/* A esquerda é a base (cabeça ou índice), a direita é o que está fora dela: o
+   que sumiu se pinta na primeira, o que nasceu na segunda. */
+.ide-diff-corpo .cm-merge-a .cm-changedLine,
+.ide-diff-corpo .cm-deletedChunk {
+  background: rgba(251, 113, 133, 0.08);
+}
+
+.ide-diff-corpo .cm-merge-b .cm-changedLine {
+  background: rgba(94, 234, 212, 0.08);
+}
+
+.ide-diff-corpo .cm-merge-a .cm-changedText {
+  background: linear-gradient(var(--danger), var(--danger)) bottom / 100% 2px no-repeat;
+}
+
+.ide-diff-corpo .cm-merge-b .cm-changedText {
+  background: linear-gradient(var(--read), var(--read)) bottom / 100% 2px no-repeat;
+}
+
+/* Dentro do filete apagado não há linha para sublinhar: o texto some, e o que
+   resta é o fundo do espaço que ele ocupava. */
+.ide-diff-corpo .cm-deletedText {
+  background: rgba(251, 113, 133, 0.22);
+}
+
+.ide-diff-corpo .cm-merge-a .cm-changedLineGutter,
+.ide-diff-corpo .cm-deletedLineGutter {
+  background: rgba(251, 113, 133, 0.6);
+}
+
+.ide-diff-corpo .cm-merge-b .cm-changedLineGutter {
+  background: rgba(94, 234, 212, 0.6);
+}
+
+.ide-diff-corpo .cm-changeGutter {
+  width: 4px;
+  padding-left: 0;
+}
+
+/* O filete que diz "aqui embaixo não mudou": clicável, e o texto dele é o
+   número de linhas escondidas — o widget da própria biblioteca. */
+.ide-diff-corpo .cm-collapsedLines {
+  color: var(--muted);
+  background: var(--glass-soft);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 2px 10px;
+}
+
+.ide-diff-corpo .cm-collapsedLines:hover {
+  color: var(--text);
+  background: var(--glass);
+}
+
+/* --- Os problemas ---------------------------------------------------------- */
+
+.ide-problema {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ide-problema:hover {
+  background: var(--glass);
+}
+
+.ide-problema.sev-error {
+  color: var(--danger);
+}
+
+.ide-problema.sev-warning {
+  color: var(--write);
+}
+
+.ide-problema-texto {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-codigo {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+}
+
+.ide-posicao,
+.ide-procedencia {
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+}
+
+.ide-rodando {
+  color: var(--accent);
+}
+
+.ide-saida {
+  margin: 0;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  max-height: 90px;
+  overflow: auto;
+}
+
+/* --- O terminal ------------------------------------------------------------ */
+
+.ide-terminal {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ide-terminal.oculto {
+  display: none;
+}
+
+.ide-terminal-topo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: var(--muted);
+}
+
+.ide-terminal-corpo {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 8px 8px;
+}
+
+.ide-terminal-corpo .xterm {
+  height: 100%;
+}
+
+/* --- O editor -------------------------------------------------------------- */
+
+.ide-centro .cm-editor {
+  height: 100%;
+  /* Mesmo contrato do host: um item de flex que encolhe até zero. Sem isto a
+     linha mais longa do arquivo empurra o `.editor-host` (que tem `overflow:
+     hidden`) e a coluna inteira do editor estoura a grade. */
+  flex: 1 1 0;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+}
+
+.ide-centro .cm-editor.cm-focused {
+  outline: none;
+}
+
+.ide-centro .cm-scroller {
+  font-family: ui-monospace, SFMono-Regular, Cascadia Mono, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.ide-centro .cm-gutters {
+  background: transparent;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.ide-centro .cm-activeLine,
+.ide-centro .cm-activeLineGutter {
+  background: rgba(120, 145, 190, 0.09);
+}
+
+.ide-centro .cm-cursor {
+  border-left-color: var(--accent);
+}
+
+.ide-centro .cm-selectionBackground,
+.ide-centro .cm-content ::selection {
+  background: rgba(94, 234, 212, 0.22) !important;
+}
+
+.ide-centro .cm-searchMatch {
+  background: rgba(251, 191, 36, 0.3);
+  outline: 1px solid rgba(251, 191, 36, 0.5);
+}
+
+.ide-centro .cm-panels {
+  background: var(--glass-soft);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.ide-centro .cm-tooltip {
+  background: var(--glass);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.ide-centro .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: rgba(94, 234, 212, 0.16);
+  color: var(--accent);
+}
+
+.cm-kw {
+  color: #c792ea;
+}
+
+.cm-kw2 {
+  color: #ff9d7d;
+}
+
+.cm-com {
+  color: #5c6b85;
+  font-style: italic;
+}
+
+.cm-str {
+  color: #9ce09c;
+}
+
+.cm-num {
+  color: #f5c76f;
+}
+
+.cm-fn {
+  color: #7dd3fc;
+}
+
+.cm-tipo {
+  color: #5eead4;
+}
+
+.cm-prop {
+  color: #d7e0f2;
+}
+
+.cm-op {
+  color: #8e9ab4;
+}
+
+.cm-var {
+  color: #e8edf7;
+}
+
+/* --- A porta (nenhum projeto aberto) --------------------------------------- */
+
+.ide-porta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 28px;
+  text-align: center;
+}
+
+.ide-porta-titulo {
+  font-size: 16px;
+  color: var(--text);
+}
+
+.ide-porta-form {
+  display: flex;
+  gap: 8px;
+  width: min(560px, 100%);
+}
+
+.ide-porta-caminho {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.ide-porta-caminho:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ide-porta-acoes {
+  display: flex;
+  gap: 6px;
+}
+
+.ide-recentes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(560px, 100%);
+}
+
+.ide-recentes button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ide-recentes button:hover {
+  border-color: var(--line-strong);
+  background: var(--glass);
+}
+
+.ide-recente-nome {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.ide-recente-caminho {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.ide-fitape {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.ide-fitape:hover {
+  color: var(--text);
+}
+
+.ide-fitape.is-ativo {
+  color: var(--accent);
 }

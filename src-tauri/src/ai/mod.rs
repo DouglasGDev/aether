@@ -1,4 +1,5 @@
 pub mod adaptadores;
+pub mod api_chat;
 pub mod alojamento;
 pub mod base;
 pub mod biblioteca;
@@ -13,8 +14,11 @@ pub mod geracao;
 pub mod ggml;
 pub mod granite;
 pub mod memoria;
+pub mod opencode;
+pub mod ponte;
 pub mod provedores;
 pub mod router;
+pub mod segredo;
 pub mod session;
 pub mod visao_local;
 

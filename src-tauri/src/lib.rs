@@ -9,11 +9,13 @@ pub mod config;
 pub mod connectors;
 pub mod contrato;
 pub mod conversas;
+pub mod ide;
 pub mod idiomas;
 pub mod ligacoes;
 pub mod local;
 pub mod mcp;
 pub mod permissions;
+pub mod registro;
 pub mod runtime;
 pub mod state;
 pub mod system_utils;
@@ -45,6 +47,24 @@ pub fn run() {
             let gate = Arc::new(Mutex::new(PermissionGate::new(AgentMode::Default)));
             let pastas_path = app.path().app_config_dir()?.join("pastas.json");
             let pastas = Arc::new(RwLock::new(Pastas::carregar(&pastas_path)?));
+            // A IDE lembra onde o dono estava: o projeto aberto e as abas que
+            // ficaram na tela. Não é uma segunda autorização de disco — a
+            // autorização é `pastas.json` —, é só a memória da janela.
+            let projeto_path = app.path().app_config_dir()?.join("ide.json");
+            let mut projeto = ide::Projeto::carregar(&projeto_path)?;
+            // O fonte do aplicativo não é projeto aberto. Um `ide.json` gravado
+            // por uma versão que ainda deixava acordaria a IDE na própria casa do
+            // Aether, onde toda aba nasce somente-leitura — a poda é no arranque
+            // porque é ela que regravaria o arquivo.
+            if ide::podar_proprio(&mut projeto) {
+                projeto.salvar(&projeto_path)?;
+            }
+            let projeto = Arc::new(RwLock::new(projeto));
+            let terminal = ide::terminal::mapa_vazio();
+            // O vigia de disco entra vazio e é a tela que liga: uma thread por
+            // raiz concedida, com o handle de vigilância do sistema na mão, não é
+            // coisa que se abra escondido no arranque.
+            let vigia = ide::vigia::mapa_vazio();
             // A rede é uma escolha gravada, não um estado de memória: lida antes
             // de o conector embutido se conectar, porque é ela que decide se
             // `buscar_na_web` entra no catálogo que o gerente publica. Arquivo
@@ -93,6 +113,30 @@ pub fn run() {
             // O depósito dos resultados longos de ferramenta. Fica no dado local,
             // ao lado dos modelos: é corpo de conversa, não escolha de configuração.
             let derrame_path = Arc::new(app.path().app_local_data_dir()?.join("resultados"));
+            // A folha do que passou pelo portão de permissões. O mesmo dado local dos
+            // resultados: é o registro do que a máquina fez, e não uma escolha de
+            // configuração que alguém edita. Abrir é capaz de falhar quando o arquivo
+            // é de um aplicativo mais novo, e o erro sobe: um Aether que começa sem
+            // folha seria um Aether prometendo uma que não está escrevendo.
+            let registro = Arc::new(crate::registro::Registro::abrir(
+                &app.path().app_local_data_dir()?.join(crate::registro::ARQUIVO),
+            )?);
+            // A ponte — o motor local na forma da OpenAI — nasce fechada: levantar a
+            // porta é ato que a tela decide, e o segredo dela vive só em memória,
+            // como o do servidor MCP.
+            let ponte = Arc::new(ai::ponte::Ponte::novo(
+                Arc::clone(&ai),
+                Arc::clone(&registro),
+            ));
+            let opencode_root = app.path().app_local_data_dir()?.join(ai::opencode::PASTA);
+            // As escolhas da rota — braço, modelo grátis, binário apontado — moram na
+            // pasta de configuração, junto das outras escolhas gravadas. A raiz é dada à
+            // máquina porque é ela, e não a tela, que levanta o filho no turno.
+            let opencode = Arc::new(ai::opencode::Maquina::novo(
+                Arc::clone(&registro),
+                opencode_root,
+                app.path().app_config_dir()?.join(ai::opencode::ARQUIVO),
+            ));
             // A memória tem pasta própria dentro de `models`: apagar um LLM de
             // conversa não leva o índice nem o codificador junto.
             let memoria = Arc::new(ai::memoria::Custodio::novo(
@@ -113,6 +157,7 @@ pub fn run() {
                 Arc::clone(&segredos),
                 Arc::clone(&bancos_path),
                 Arc::clone(&derrame_path),
+                Arc::clone(&registro),
             ));
             // Os modelos de voz têm pasta própria dentro de `models`: apagar um
             // LLM não leva o Kokoro junto, e vice-versa.
@@ -134,9 +179,15 @@ pub fn run() {
                 config_path,
                 segredos,
                 ai,
+                ponte,
+                opencode,
                 models_root_config_path,
                 pastas,
                 pastas_path,
+                projeto,
+                projeto_path,
+                terminal,
+                vigia,
                 rede_path,
                 base_path: base_path.clone(),
                 memoria,
@@ -261,6 +312,35 @@ pub fn run() {
             commands::granted_folders,
             commands::grant_folder,
             commands::revoke_folder,
+            commands::ide_estado,
+            commands::ide_abrir,
+            commands::ide_seguir,
+            commands::ide_fechar,
+            commands::ide_abas,
+            commands::arvore_filhos,
+            commands::arquivo_abrir,
+            commands::arquivo_gravar,
+            commands::arquivo_criar,
+            commands::arquivo_renomear,
+            commands::arquivo_apagar,
+            commands::arquivos_por_nome,
+            commands::busca_no_projeto,
+            commands::busca_substituir,
+            commands::terminal_abrir,
+            commands::terminal_escrever,
+            commands::terminal_redimensionar,
+            commands::terminal_fechar,
+            commands::terminal_listar,
+            commands::git_estado,
+            commands::git_filas,
+            commands::git_diff,
+            commands::git_original,
+            commands::git_acao,
+            commands::problemas_portador,
+            commands::problemas_rodar,
+            commands::ide_vigia_ligar,
+            commands::ide_vigia_desligar,
+            commands::ide_vigia_estado,
             commands::mcp_catalog,
             commands::mcp_install,
             commands::mcp_install_cancel,
@@ -269,6 +349,27 @@ pub fn run() {
             commands::mcp_servidor_publicar,
             commands::mcp_servidor_fechar,
             commands::mcp_servidor_token,
+            commands::ponte_estado,
+            commands::ponte_publicar,
+            commands::ponte_fechar,
+            commands::ponte_token,
+            commands::opencode_estado,
+            commands::opencode_servindo,
+            commands::opencode_preferencias,
+            commands::opencode_braco_escolher,
+            commands::opencode_catalogar,
+            commands::opencode_provar,
+            commands::opencode_binario_apontar,
+            commands::opencode_cadeia,
+            commands::opencode_instalar,
+            commands::opencode_abrir,
+            commands::opencode_fechar,
+            commands::opencode_saida,
+            commands::opencode_perguntar,
+            commands::fonte_painel,
+            commands::fonte_escolher,
+            commands::fonte_salvar,
+            commands::fonte_remover,
             commands::bancos_listar,
             commands::bancos_salvar,
             commands::bancos_remover,
@@ -304,6 +405,7 @@ pub fn run() {
             commands::agenda_listar,
             commands::agenda_criar,
             commands::agenda_cancelar,
+            commands::acoes_painel,
             commands::conversas_listar,
             commands::conversa_nova,
             commands::conversa_criar_em_fundo,
@@ -373,8 +475,25 @@ pub fn run() {
             // responde ao `shutdown` não pode segurar a saída da janela.
             if let tauri::RunEvent::Exit = event {
                 let manager = app.state::<AppState>().manager.clone();
+                let ponte = app.state::<AppState>().ponte.clone();
+                let state = app.state::<AppState>();
                 tauri::async_runtime::block_on(async {
                     let _ = tokio::time::timeout(PRAZO_DESLIGAR, manager.desligar()).await;
+                    // A ponte é a mesma espécie de resto: um endereço de escuta com
+                    // um segredo que ninguém mais conhece. Sair sem derrubá-la é
+                    // deixar o servidor de pé depois do aplicativo.
+                    // O filho `opencode` é o mesmo resto, em tamanho maior: 213
+                    // megabytes donos de uma porta e de uma senha que ninguém mais tem.
+                    let _ = tokio::time::timeout(PRAZO_DESLIGAR, state.opencode.fechar()).await;
+                    let _ = tokio::time::timeout(PRAZO_DESLIGAR, ponte.fechar()).await;
+                // As cascas de terminal são o último tipo de resto: uma `pwsh`
+                // aberta continua sendo um processo com o PATH e o histórico do
+                // dono, vivo depois da janela que o chamou.
+                ide::terminal::encerrar_tudo(&state.terminal);
+                // O vigia é o mesmo tipo de resto, em forma de thread: largado sem
+                // esta linha, o handle de vigilância do sistema sobrevive à janela
+                // que o abriu e o laço continua acordando para ninguém.
+                ide::vigia::encerrar_tudo(&state.vigia);
                 });
             }
         });

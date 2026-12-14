@@ -124,6 +124,128 @@ export interface ServidorCatalogo {
 }
 
 /** O servidor MCP que o próprio aplicativo publica, lido do `Publicador`. */
+/** O estado lido da tela: se a porta da placa está de pé, onde, qual modelo ela
+ * serve agora e quantas recusas de estado ela devolveu. O token não atravessa para
+ * cá — ele se copia, na conta do `mcpServidorToken`. */
+/** O estado da rota opencode: o que a descoberta achou nos caminhos que ela
+ * olha. `quebra` diz por que um executável encontrado não serve — a frase sai do
+ * idioma na tela, o código é o que o teste compara. */
+export interface DescobertaOpencode {
+  situacao: "ausente" | "quebrado" | "pronto";
+  caminho: string | null;
+  versao: string | null;
+  quebra: "nao-roda" | "pos-instalacao" | "sem-versao" | null;
+  raiz: string;
+}
+
+/** O servidor filho de pé: onde ele escuta, qual dos dois braços responde pelos
+ * pedidos dele e qual provedor ele viu na config que o Aether injetou. A senha do
+ * filho não atravessa para cá. */
+export interface ServindoOpencode {
+  url: string;
+  porta: number;
+  braco: Braco;
+  provedor: string;
+  modelo: string;
+}
+
+/** De onde vem a resposta quando o turno escolhe o opencode. Os dois braços existem
+ * na tela e nenhum cai no outro por conta própria. */
+export type Braco = "placa" | "gratis";
+
+/** As escolhas que a rota guarda em `opencode.json`: o braço, o modelo grátis que a
+ * sonda provou e o executável apontado pela pessoa. */
+export interface PreferenciasOpencode {
+  braco: Braco;
+  modelo: string;
+  binario: string;
+}
+
+/** A conta de `opencode models --verbose`. `escolha` é nula quando o censo não acha
+ * gratuito com que falar — e não um nome inventado. */
+export interface CensoOpencode {
+  vistos: number;
+  gratis: number;
+  uteis: number;
+  escolha: string | null;
+}
+
+/** O que um candidato respondeu à sonda. */
+export interface TentativaOpencode {
+  id: string;
+  ok: boolean;
+  motivo: string | null;
+}
+
+/** O veredito de sondar: qual ficou e o que foi tentado até lá. */
+export interface ProvaOpencode {
+  modelo: string | null;
+  tentativas: TentativaOpencode[];
+}
+
+/** A cadeia automática dita de uma vez: o binário, o filho, o censo e a sonda.
+ * `faltaInstalar` é o único passo que ainda é da pessoa. */
+export interface CadeiaOpencode {
+  descoberta: DescobertaOpencode;
+  servindo: ServindoOpencode | null;
+  censo: CensoOpencode | null;
+  prova: ProvaOpencode | null;
+  faltaInstalar: boolean;
+}
+
+export interface EstadoPonte {
+  ativa: boolean;
+  url: string;
+  porta: number;
+  modelo: string | null;
+  recusas: number;
+}
+
+/** Uma linha do seletor «quem responde»: o id que o cadastro grava e se o turno
+ * sabe servir daquela fonte hoje. */
+export interface FonteView {
+  id: string;
+  nome: string;
+  responde: boolean;
+}
+
+/** A forma do pedido que um serviço cadastrado entende. */
+export type FormatoFonte = "auto" | "chat" | "anthropic" | "completions";
+
+/** Um serviço cadastrado como a tela o vê: sem a chave, só se existe uma. */
+export interface ProvedorView {
+  id: string;
+  nome: string;
+  base: string;
+  modelo: string;
+  contexto: number;
+  janela: number;
+  reserva: number;
+  template: string;
+  formato: FormatoFonte;
+  temChave: boolean;
+}
+
+/** O que a tela manda para cadastrar ou editar um serviço. */
+export interface FonteCadastro {
+  id: string;
+  nome: string;
+  base: string;
+  modelo: string;
+  contexto: number;
+  formato: FormatoFonte;
+  chave: string | null;
+  escolher: boolean;
+}
+
+/** O painel que `fonte_painel` devolve. Nenhum campo leva chave de serviço. */
+export interface PainelFontes {
+  itens: ProvedorView[];
+  ativo: string;
+  fontes: FonteView[];
+  ilegiveis: number;
+}
+
 export interface ServidorMcpEstado {
   ativa: boolean;
   url: string;
@@ -385,6 +507,8 @@ export interface AiStatus {
   turns: number;
   downloading: string[];
   runtime: RuntimePacote[];
+  /// Quem responde o turno: `local`, `opencode` ou o id do cadastrado escolhido.
+  fonte: string;
 }
 
 export interface ModelLibrarySettings {
@@ -433,6 +557,9 @@ export interface FichaConversa {
   id: string;
   /// Vazio até o primeiro pedido — ou até a pessoa nomear.
   titulo: string;
+  /// A pasta onde a conversa trabalha, que é o projeto que a IDE abre com ela na
+  /// tela. `null` é conversa sem lugar.
+  pasta: string | null;
   criada: number;
   atualizada: number;
   mensagens: number;
@@ -760,6 +887,78 @@ export interface TarefaCartao {
 export interface PainelAgenda {
   itens: TarefaCartao[];
   ilegiveis: number;
+}
+
+/** Por que uma chamada parou onde parou. São as seis palavras que o gate escreve
+ * na folha — as mesmas que a ferramenta lê de volta —, e a união fechada é o que
+ * faz a compilação reclamar se o núcleo acrescentar um veredicto novo. */
+export type VeredictoAcao =
+  | "permitida"
+  | "aprovada"
+  | "negada-modo"
+  | "negada-card"
+  | "cancelada"
+  | "caiu-card";
+
+/** Uma linha da folha de ações. `efeito`, `modo` e `veredicto` chegam como
+ * palavra de máquina, e o tempo cru em milissegundos: o rótulo legível e a data
+ * saem do idioma na tela, para que a mesma linha servida ao modelo e à janela não
+ * congele em nenhuma das duas. Não há corpo de argumento aqui — `alvo` é o
+ * esqueleto, com todo segredo redigido, e `bytes` é a medida do que passou. */
+export interface AcaoCartao {
+  seq: number;
+  ts: number;
+  conector: string;
+  ferramenta: string;
+  efeito: ToolEffect;
+  modo: AgentMode;
+  veredicto: VeredictoAcao;
+  /** `null` é chamada manual, feita fora de um turno de conversa. */
+  turno: number | null;
+  duracaoMs: number;
+  ok: boolean;
+  alvo: string;
+  /** As classes de segredo que havia nos argumentos — nunca o segredo. */
+  segredos: string[];
+  bytes: number;
+}
+
+/** O estado da corrente de hashes. `cortada` é o estado normal de um histórico
+ * vivido: a poda levou o começo, e as linhas que há fecham entre si. */
+export type EstadoCorrente = "vazia" | "integra" | "cortada" | "rompida";
+
+/** A conferência da folha: quantas linhas há, quantas a poda retirou e, quando há
+ * defeito, onde e de que espécie. `motivo` é "elo" quando a linha não nasce da
+ * vizinha e "conteudo" quando ela não bate consigo mesma. */
+export interface Conferencia {
+  estado: EstadoCorrente;
+  linhas: number;
+  podadas: number;
+  seq: number | null;
+  motivo: "elo" | "conteudo" | null;
+  falhas: number;
+  quarentena: string | null;
+}
+
+/** O que `acoes_painel` devolve: as linhas do recorte, o tamanho da folha inteira
+ * e a corrente conferida — no mesmo instante, para o selo não descrever linhas
+ * que ainda não estavam na tela. */
+export interface PainelAcoes {
+  itens: AcaoCartao[];
+  total: number;
+  corrente: Conferencia;
+}
+
+/** O recorte pedido, com os mesmos nomes da ferramenta `acoes_recentes`: o que a
+ * tela filtra é o que o modelo filtra, e uma folha com duas linguagens de filtro
+ * passa a responder a mesma pergunta de dois jeitos. */
+export interface RecorteAcoes {
+  conector?: string;
+  ferramenta?: string;
+  veredicto?: VeredictoAcao;
+  /** Só o que aconteceu nos últimos N minutos. */
+  minutos?: number;
+  limite?: number;
 }
 
 /** O que a agenda publica. O balanço de um toque do relógio e o desfecho de um
@@ -1318,4 +1517,271 @@ export interface ProcessoInfo {
   pid: number;
   nome: string;
   memoria_mb: number;
+}
+// ---------------------------------------------------------------------------
+// A IDE — o que a tela recebe do Rust. Cada interface aqui espelha
+// um `serde(rename_all = "camelCase")` de `src-tauri/src/ide/`: o nome é o do
+// lado de lá, e um campo que diverge é a tela desenhando `undefined`.
+// ---------------------------------------------------------------------------
+
+export interface RecenteDoProjeto {
+  caminho: string;
+  nome: string;
+  /** Milissegundos desde 1970 da última vez que este projeto foi aberto. */
+  aberto: number;
+}
+
+export interface EstadoDaIde {
+  raiz: string | null;
+  nome: string | null;
+  abertas: string[];
+  ativa: string | null;
+  recentes: RecenteDoProjeto[];
+}
+
+export interface NoDaArvore {
+  nome: string;
+  caminho: string;
+  pasta: boolean;
+  bytes: number;
+  modificado: number | null;
+  oculto: boolean;
+  /** A pasta tem filhos: é a seta, sem o nível de baixo ter sido lido. */
+  ramificado: boolean;
+  ignorada: boolean;
+}
+
+export interface FolhaDaArvore {
+  caminho: string;
+  nos: NoDaArvore[];
+  total: number;
+  truncado: boolean;
+}
+
+export interface TextoDoArquivo {
+  caminho: string;
+  nome: string;
+  conteudo: string;
+  /** A extensão, a mesma resposta que o cartão do agente dá para o arquivo. */
+  linguagem: string;
+  bytes: number;
+  linhas: number;
+  /** O carimbo que volta em `arquivo_gravar`: sem ele, gravar passa por cima. */
+  modificado: number | null;
+  /** O arquivo mora no projeto de onde o próprio Aether roda: abre para ler. */
+  somenteLeitura: boolean;
+}
+
+export interface ArquivoGravado {
+  caminho: string;
+  bytes: number;
+  linhas: number;
+  modificado: number | null;
+  criado: boolean;
+}
+
+export interface NomeAchado {
+  nome: string;
+  caminho: string;
+  relativo: string;
+  pasta: boolean;
+  pontuacao: number;
+}
+
+export interface NomesEncontrados {
+  achados: NomeAchado[];
+  truncado: boolean;
+}
+
+export interface PedidoDeBusca {
+  termo: string;
+  regex?: boolean;
+  ignorarCaixa?: boolean;
+  palavraInteira?: boolean;
+  incluir?: string | null;
+  caminho?: string | null;
+  mostrarIgnoradas?: boolean;
+}
+
+export interface TrechoDeBusca {
+  caminho: string;
+  relativo: string;
+  nome: string;
+  linha: number;
+  coluna: number;
+  texto: string;
+  /** Largura do achado em caracteres, para o grifo da lista. */
+  largura: number;
+}
+
+/** Para onde o editor salta quando alguém clica num achado. Um-based, igual ao
+ * `TrechoDeBusca`: linha 1 é a primeira linha do arquivo. */
+export interface Ponto {
+  linha: number;
+  coluna: number;
+}
+
+export interface ResultadoDeBusca {
+  termo: string;
+  trechos: TrechoDeBusca[];
+  arquivos: number;
+  ocorrencias: number;
+  truncado: boolean;
+  varridos: number;
+  milissegundos: number;
+}
+
+export interface TrocaDeBusca {
+  arquivos: number;
+  ocorrencias: number;
+  pulados: string[];
+  truncado: boolean;
+}
+
+// --- O terminal da IDE -------------------------------------------------
+
+/** O que `terminal_abrir` devolve: o id com que o front escreve nesta sessão e a
+ * casca real que foi levantada. */
+export interface AberturaDeTerminal {
+  sessao: string;
+  pid: number | null;
+  casca: string;
+  colunas: number;
+  linhas: number;
+}
+
+export interface SessaoDeTerminal {
+  sessao: string;
+  pid: number | null;
+  viva: boolean;
+}
+
+/** Bytes de saída da casca, em base64. `codigo` chega uma vez, quando o processo
+ * morre; `erro` é a fala do Rust, não da shell. */
+export interface SinalDeTerminal {
+  sessao: string;
+  dados?: string;
+  codigo?: number;
+  erro?: string;
+}
+
+// --- O git da IDE ------------------------------------------------------
+
+export interface MudancaGit {
+  /** `M`, `A`, `D`, `R`, `?`... o código cru do porcelain. */
+  codigo: string;
+  /** `I` no índice, `T` no trabalho, `?` não rastreado. */
+  origem: string;
+  caminho: string;
+  nome: string;
+  antigo?: string;
+}
+
+export interface EstadoGit {
+  repo: boolean;
+  ramo?: string;
+  cabeca?: string;
+  montante?: string;
+  adiante: number;
+  atras: number;
+  mudancas: MudancaGit[];
+  limpo: boolean;
+}
+
+export interface FilaGit {
+  nome: string;
+  atual: boolean;
+  remota?: string;
+}
+
+export interface DiffGit {
+  caminho: string;
+  texto: string;
+  somadas: number;
+  removidas: number;
+}
+
+/** O outro lado do diff: `git show HEAD:caminho` (`cabeca`) ou `git show
+ * :caminho` (`indice`). O Rust não inventa conteúdo — `presente: false` é um
+ * arquivo que ainda não entrou naquela base, `binario: true` é um que não cabe
+ * numa coluna de texto. */
+export interface OriginalGit {
+  caminho: string;
+  conteudo: string;
+  presente: boolean;
+  binario: boolean;
+}
+
+/** A base que o git compara com o trabalho: o `git diff` da linha suja tem o
+ * índice do lado de lá, o `--cached` da linha encenada tem a cabeça. */
+export type BaseDoOriginal = "cabeca" | "indice";
+
+/** A enum fechada do Rust: não existe comando git livre vindo da tela. */
+export type PedidoDeAcaoGit =
+  | { tipo: "encenar"; caminhos: string[] }
+  | { tipo: "desencenar"; caminhos: string[] }
+  | { tipo: "comitar"; mensagem: string }
+  | { tipo: "descartar"; caminhos: string[] }
+  | { tipo: "trocar"; nome: string; criar?: boolean }
+  | { tipo: "trazer" }
+  | { tipo: "puxar" }
+  | { tipo: "empurrar" };
+
+// --- Os problemas da IDE ----------------------------------------------
+
+export interface Problema {
+  arquivo: string;
+  linha: number;
+  coluna: number;
+  fim?: number;
+  /** `error` | `warning` | `note`. */
+  severidade: string;
+  mensagem: string;
+  codigo?: string;
+  /** Quem falou: `cargo`, `clippy`, `tsc`. */
+  origem: string;
+}
+
+/** Um pedaço de uma corrida do portador, pelo evento `ide-problemas`. */
+export interface CorridaDeProblemas {
+  portador: string;
+  /** `rodando` traz um lote parcial, `pronto` encerra com o código de saída. */
+  estado: string;
+  problemas?: Problema[];
+  codigo?: number;
+  saida?: string;
+}
+
+// --- O vigia de disco da IDE -------------------------------------------
+
+/** O que aconteceu com um caminho, na palavra que o Rust serializa. `criado` e
+ * `mudado` re-lêem; `apagado` e `renomeado` tiram o caminho da tela. */
+export type TipoDoVigia = "criado" | "mudado" | "apagado" | "renomeado";
+
+/** Uma linha do lote do vigia: o caminho como a árvore o devolve, o mesmo
+ * caminho visto de dentro da raiz (o texto com que a árvore risca o nó) e o
+ * carimbo novo. Sem carimbo o campo falta — arquivo apagado não tem data, e um
+ * zero lido como 1970 viraria conflito falso na próxima gravação. */
+export interface LinhaDoVigia {
+  caminho: string;
+  relativo: string;
+  tipo: TipoDoVigia;
+  carimbo?: number;
+}
+
+/** Um lote entregue pelo evento `ide-vigia`, com teto de linhas: `cortadas` é o
+ * que ficou de fora e volta no próximo lote, dito em vez de calado. `raiz`
+ * nomeia o projeto vigiado, porque há um vigia por raiz. */
+export interface LoteDoVigia {
+  raiz: string;
+  linhas: LinhaDoVigia[];
+  cortadas: number;
+}
+
+/** O estado que a tela consulta: há vigia ligado nesta raiz, qual raiz está
+ * vigiada, e quantas raízes este processo vigia. */
+export interface SituacaoDoVigia {
+  ligado: boolean;
+  raiz: string | null;
+  raizes: string[];
 }

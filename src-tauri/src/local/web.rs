@@ -959,6 +959,12 @@ fn buscar_na(
         bail!("{}", erro("Desligada", &[]));
     }
     let consulta = obrigatorio(args, "consultaRede")?;
+    // A última porta antes de os bytes saírem da máquina. Uma consulta de busca é
+    // texto que o modelo escreveu e que vai virar URL pública em três fornecedores
+    // de uma vez — e um segredo colado na consulta por engano é um segredo
+    // publicado, não um segredo pesquisado. Rubricar a consulta não custa nada
+    // legítimo: nenhuma busca precisa de uma `sk-` dentro dela.
+    let consulta = crate::ai::segredo::redigir(&consulta);
     let pedido = inteiro(args, "maximoResultados");
     // O teto é do código, não do pedido: um modelo que peça 100000 resultados
     // recebe cinco, e a recusa não é um erro — é a política da ferramenta.
@@ -2195,6 +2201,10 @@ mod testes {
         lotes: Vec<Lote>,
         chamadas: std::sync::atomic::AtomicUsize,
         parada_vista: std::sync::Mutex<Option<Parada>>,
+        /// Os endereços que foram pedidos de verdade. É a única forma de provar
+        /// que um texto nunca saiu: olhar a URL no instante da conexão, e não a
+        /// string que entrou na função.
+        urls: std::sync::Mutex<Vec<String>>,
     }
 
     impl ColetorFalso {
@@ -2203,6 +2213,7 @@ mod testes {
                 lotes,
                 chamadas: std::sync::atomic::AtomicUsize::new(0),
                 parada_vista: std::sync::Mutex::new(None),
+                urls: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -2212,6 +2223,10 @@ mod testes {
 
         fn parada(&self) -> Option<Parada> {
             crate::state::trava_estado(&self.parada_vista).clone()
+        }
+
+        fn urls(&self) -> Vec<String> {
+            crate::state::trava_estado(&self.urls).clone()
         }
     }
 
@@ -2225,6 +2240,8 @@ mod testes {
             self.chamadas.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *crate::state::trava_estado(&self.parada_vista) = parada;
             let nomes: Vec<&str> = alvos.iter().map(|a| a.fornecedor.nome).collect();
+            *crate::state::trava_estado(&self.urls) =
+                alvos.iter().map(|a| a.url.to_string()).collect();
             Ok(self
                 .lotes
                 .iter()
@@ -2512,6 +2529,61 @@ mod testes {
             "o cartão não disse o motivo: {}",
             resposta.texto
         );
+    }
+
+    /// A consulta é o único texto do pedido que atravessa a porta de saída, e ela
+    /// é rubricada antes de virar URL. Uma chave colada na busca por engano não é
+    /// uma chave pesquisada: é uma chave publicada em três fornecedores de uma
+    /// vez, e não há volta depois do primeiro byte. A prova é no endereço que
+    /// chegou ao coletor, não na string que entrou na função.
+    #[test]
+    fn uma_chave_na_consulta_nao_chega_a_url_de_nenhum_fornecedor() {
+        let chave = "sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let coletor = ColetorFalso::novo(vec![Lote::Lista(
+            "wikipedia",
+            vec![achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado.", "wikipedia")],
+        )]);
+        let resposta = buscar_na(
+            &mapa(json!({"consultaRede": format!("o que é {chave}")})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            None,
+        )
+        .expect("a busca rodou");
+        let vistos = coletor.urls();
+        assert!(!vistos.is_empty(), "nenhum endereço chegou ao coletor");
+        for url in &vistos {
+            assert!(!url.contains(chave), "a chave saiu na URL: {url}");
+            assert!(!url.contains("Ab3dEfGh"), "metade da chave saiu: {url}");
+            assert!(url.contains("redigido"), "a URL não conta o que cortou: {url}");
+        }
+        assert!(!resposta.texto.contains(chave), "{}", resposta.texto);
+    }
+
+    /// A busca comum não é tocada pela rubrica: se o preço de proteger a porta de
+    /// saída fosse deformar toda consulta, a proteção não valeria o estrago.
+    #[test]
+    fn uma_consulta_normal_chega_inteira_na_url() {
+        let coletor = ColetorFalso::novo(vec![Lote::Lista(
+            "wikipedia",
+            vec![achado("Amazonas", "https://pt.wikipedia.org/wiki/Amazonas", "Estado.", "wikipedia")],
+        )]);
+        buscar_na(
+            &mapa(json!({"consultaRede": "amazonas estado brasil"})),
+            &ligada(),
+            &coletor,
+            &PortaLocal::nova(),
+            None,
+        )
+        .expect("a busca rodou");
+        let vistos = coletor.urls();
+        assert!(!vistos.is_empty());
+        assert!(
+            vistos.iter().any(|u| u.contains("amazonas")),
+            "a consulta sumiu das URLs: {vistos:?}"
+        );
+        assert!(vistos.iter().all(|u| !u.contains("redigido")), "{vistos:?}");
     }
 
     #[test]

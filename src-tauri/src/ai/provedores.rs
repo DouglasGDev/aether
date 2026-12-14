@@ -13,6 +13,7 @@
 
 use crate::idiomas::tr;
 use super::engine::{Emission, Generation, Gerador, Prompt, SamplingParams, StopReason};
+use super::api_chat;
 use super::compactacao;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
@@ -32,6 +33,10 @@ pub const ARQUIVO_VISAO: &str = "visao.json";
 /// A escolha de sempre. Não é um provedor da lista: é a placa, e ela não se
 /// apaga — por isto `ativo` começa aqui e o painel mostra a linha antes das outras.
 pub const LOCAL: &str = "local";
+/// A outra sentinela de `ativo`: responder pelo `opencode`. Não é uma linha do
+/// cadastro — é a volta pela porta que o aplicativo publica: o agente de lá pergunta
+/// à ponte, e a ponte responde com os pesos desta máquina.
+pub const OPENCODE: &str = "opencode";
 /// Cadastro dedicado da visão opcional; não altera o provedor de conversa.
 pub const VISION_ID: &str = "aether-vision";
 
@@ -91,6 +96,10 @@ pub struct Provedor {
     pub contexto: usize,
     #[serde(default)]
     pub template: Template,
+    /// A forma de conversar com o serviço. Cadastros antigos não têm o campo e
+    /// leem `Auto`, que é o comportamento de antes.
+    #[serde(default)]
+    pub formato: Formato,
     /// A cifra DPAPI. O texto claro só existe em `chave_clara`, por um instante,
     /// na mão de quem vai abrir o pedido — nunca no JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +108,82 @@ pub struct Provedor {
     /// tela é `tem_chave`, e o que entra é o parâmetro separado do comando.
     #[serde(default, skip)]
     pub chave_clara: Option<String>,
+}
+
+/// A forma do pedido que o serviço entende.
+///
+/// `Completions` é o prompt cru (`/completion` do llama.cpp, `/completions` da
+/// OpenAI): o texto vai renderizado pelo template da casa. `Chat` é o
+/// `/chat/completions` que quase todo serviço de nuvem fala (OpenAI, Gemini,
+/// Groq, OpenRouter, DeepSeek, Mistral, LM Studio, Ollama), e `Anthropic` é o
+/// `/v1/messages` do Claude — nos dois o serviço aplica o template do modelo, e
+/// as ferramentas vão pelo campo nativo da API. `Auto` decide pelo endereço:
+/// os hosts de nuvem conhecidos vão direto para a forma deles, e o resto é
+/// perguntado ao servidor como antes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Formato {
+    #[default]
+    Auto,
+    Completions,
+    Chat,
+    Anthropic,
+}
+
+impl Formato {
+    pub fn de_palavra(texto: &str) -> Option<Self> {
+        match texto.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Self::Auto),
+            "completions" => Some(Self::Completions),
+            "chat" => Some(Self::Chat),
+            "anthropic" => Some(Self::Anthropic),
+            _ => None,
+        }
+    }
+
+    pub fn em_palavra(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Completions => "completions",
+            Self::Chat => "chat",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+
+/// O host do endereço, em minúsculas, sem porta.
+fn host_de(base: &str) -> String {
+    let base = base.trim();
+    let sem_esquema = base.split_once("://").map_or(base, |(_, r)| r);
+    let host = sem_esquema.split(['/', '?', '#']).next().unwrap_or("");
+    host.rsplit_once(':').map_or(host, |(h, _)| h).to_ascii_lowercase()
+}
+
+/// A forma que `Auto` assume sem perguntar ao servidor, pelo host. `None` é
+/// "não conheço": aí vale a sonda de sempre.
+pub fn formato_pelo_host(base: &str) -> Option<Formato> {
+    let host = host_de(base);
+    if host == "anthropic.com" || host.ends_with(".anthropic.com") {
+        return Some(Formato::Anthropic);
+    }
+    const CHAT: &[&str] = &[
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "api.groq.com",
+        "api.deepseek.com",
+        "api.mistral.ai",
+        "api.x.ai",
+        "openrouter.ai",
+        "api.together.xyz",
+        "api.fireworks.ai",
+        "api.cerebras.ai",
+        "api.perplexity.ai",
+        "models.inference.ai.azure.com",
+        "models.github.ai",
+    ];
+    CHAT.iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+        .then_some(Formato::Chat)
 }
 
 /// Por que um cadastro não entra. O motivo é um caso, e não uma frase: a frase
@@ -170,6 +255,7 @@ impl Provedor {
             modelo: modelo.to_string(),
             contexto,
             template: Template::default(),
+            formato: Formato::default(),
             chave_cifrada: None,
             chave_clara: None,
         }
@@ -258,8 +344,14 @@ impl Provedor {
     /// A chave clara, aberta agora. `None` honesto é "este serviço não pede", e
     /// não "não achamos": uma cifra que não abre é erro dito, porque prosseguir
     /// sem a chave seria mandar um 401 e chamá-lo de falha de rede.
+    ///
+    /// É a porta única da chave em claro, e anota no cofre antes de devolver. A
+    /// cifra DPAPI já se registra sozinha em `sigilo::decifrar`; o que passa por
+    /// aqui é o outro caso — a chave digitada agora, que nunca esteve cifrada e é
+    /// exatamente tão secreta quanto a que esteve.
     pub fn chave(&self) -> Result<Option<String>> {
         if let Some(clara) = self.chave_clara.as_ref().filter(|t| !t.is_empty()) {
+            crate::ai::segredo::registrar_valor(clara);
             return Ok(Some(clara.clone()));
         }
         match self.chave_cifrada.as_deref() {
@@ -302,6 +394,9 @@ impl Ajustes {
         if self.ativo == LOCAL {
             return Fonte::Local;
         }
+        if self.ativo == OPENCODE {
+            return Fonte::Opencode;
+        }
         match self.provedores.iter().find(|p| p.id == self.ativo) {
             Some(provedor) => Fonte::Remoto(provedor),
             None => Fonte::Local,
@@ -316,9 +411,11 @@ impl Ajustes {
     /// na lista, `Remoto` se está. A escolha morta (id que sumiu) volta para
     /// `Local`: a placa é a escolha de casa, e um id que não existe mais não
     /// pode ser a razão de o assistente sumir.
-    pub fn fonte(&self) -> Fonte {
+    pub fn fonte(&self) -> Fonte<'_> {
         if self.ativo == LOCAL {
             Fonte::Local
+        } else if self.ativo == OPENCODE {
+            Fonte::Opencode
         } else {
             match self.encontrado(&self.ativo) {
                 Some(provedor) => Fonte::Remoto(provedor),
@@ -334,6 +431,33 @@ impl Ajustes {
 pub enum Fonte<'a> {
     Local,
     Remoto(&'a Provedor),
+    /// O `opencode` de fora respondendo com a ponte do aplicativo.
+    Opencode,
+}
+
+impl Fonte<'_> {
+    /// A palavra que o cadastro grava para esta decisão — e a mesma que a tela
+    /// devolve quando a pessoa escolhe.
+    pub fn id(&self) -> &str {
+        match self {
+            Fonte::Local => LOCAL,
+            Fonte::Opencode => OPENCODE,
+            Fonte::Remoto(p) => &p.id,
+        }
+    }
+}
+
+/// Uma linha do seletor «quem responde». `responde` é o que o turno sabe servir
+/// daquela fonte hoje, e não uma preferência: um `false` é a tela dizendo que ali
+/// ainda não há o que escolher, em vez de um botão que leva a um erro.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FonteView {
+    pub id: String,
+    pub nome: String,
+    /// Se o turno sabe servir esta fonte. Hoje todas respondem; o campo fica para
+    /// a tela poder mostrar uma fonte que existe e ainda não serve.
+    pub responde: bool,
 }
 
 /// O que a tela lê. Sem cifra e sem chave: o que cruzaria o IPC aqui seria a
@@ -354,6 +478,8 @@ pub struct ProvedorView {
     pub reserva: usize,
     /// A palavra de máquina (`chatml`/`jinja`); o rótulo legível sai do idioma.
     pub template: &'static str,
+    /// A forma do pedido (`auto`/`completions`/`chat`/`anthropic`).
+    pub formato: &'static str,
     pub tem_chave: bool,
 }
 
@@ -368,18 +494,22 @@ impl Provedor {
             janela: self.janela(resposta),
             reserva: self.reserva(),
             template: self.template.em_palavra(),
+            formato: self.formato.em_palavra(),
             tem_chave: self.chave_cifrada.as_deref().is_some_and(|c| !c.is_empty()),
         }
     }
 }
 
-/// O painel: a linha do local primeiro, os remotos depois, e o censo do que não
-/// se leu.
+/// O painel: as fontes que o turno sabe servir, a linha do local primeiro, os
+/// remotos depois, e o censo do que não se leu.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Painel {
     pub itens: Vec<ProvedorView>,
     pub ativo: String,
+    /// O seletor «quem responde»: as sentinelas da casa e os cadastrados, cada um
+    /// com o que o turno hoje faz com aquilo.
+    pub fontes: Vec<FonteView>,
     /// Entradas do arquivo que não viraram provedor. A tela conta, porque o
     /// cadastro que some sem dizer é o que a pessoa cadastra de novo sem entender.
     pub ilegiveis: usize,
@@ -467,13 +597,31 @@ pub fn salvar(caminho: &Path, ajustes: &Ajustes) -> Result<()> {
 /// é ele que encolhe a janela antes do primeiro pedido.
 pub fn painel(caminho: &Path, resposta: usize) -> Painel {
     let (ajustes, ilegiveis) = carregar(caminho);
-    let ativo = match ajustes.escolha() {
-        Fonte::Local => LOCAL.to_string(),
-        Fonte::Remoto(p) => p.id.clone(),
-    };
+    let escolha = ajustes.escolha();
+    let mut fontes = vec![
+        FonteView { id: LOCAL.to_string(), nome: tr("fontes.local", &[]), responde: true },
+        FonteView {
+            id: OPENCODE.to_string(),
+            nome: tr("opencode.nome", &[]),
+            responde: true,
+        },
+    ];
+    // Cada cadastrado responde pelo turno (`Respondente::Remoto`). O cadastro da
+    // visão não conversa: ele só descreve imagens.
+    fontes.extend(ajustes.provedores.iter().filter(|p| p.id != VISION_ID).map(|p| FonteView {
+        id: p.id.clone(),
+        nome: p.nome.clone(),
+        responde: true,
+    }));
     Painel {
-        itens: ajustes.provedores.iter().map(|p| p.para_tela(resposta)).collect(),
-        ativo,
+        itens: ajustes
+            .provedores
+            .iter()
+            .filter(|p| p.id != VISION_ID)
+            .map(|p| p.para_tela(resposta))
+            .collect(),
+        ativo: escolha.id().to_string(),
+        fontes,
         ilegiveis,
     }
 }
@@ -497,7 +645,7 @@ fn novo_id() -> String {
 pub fn upsert(caminho: &Path, entrada: Provedor, escolher: bool) -> Result<Ajustes> {
     entrada.validar()?;
     let (mut ajustes, _) = carregar(caminho);
-    let Provedor { id, nome, base, modelo, contexto, template, chave_cifrada, chave_clara } =
+    let Provedor { id, nome, base, modelo, contexto, template, formato, chave_cifrada, chave_clara } =
         entrada;
     let cifra = match chave_clara.as_deref().filter(|t| !t.is_empty()) {
         // Cifrar é o que permite à tela esquecer a chave depois de salva: o que
@@ -513,6 +661,7 @@ pub fn upsert(caminho: &Path, entrada: Provedor, escolher: bool) -> Result<Ajust
         modelo: modelo.trim().to_string(),
         contexto,
         template,
+        formato,
         chave_cifrada: cifra,
         chave_clara: None,
     };
@@ -550,7 +699,7 @@ pub fn remover(caminho: &Path, id: &str) -> Result<Ajustes> {
 /// sem dono é a conversa que volta a rodar no local sem ninguém ter pedido.
 pub fn escolher(caminho: &Path, id: &str) -> Result<Ajustes> {
     let (mut ajustes, _) = carregar(caminho);
-    if id != LOCAL && ajustes.encontrado(id).is_none() {
+    if !matches!(id, LOCAL | OPENCODE) && ajustes.encontrado(id).is_none() {
         bail!(tr("erros.provedorIdAusente", &[("id", &id)]));
     }
     ajustes.ativo = id.to_string();
@@ -710,7 +859,11 @@ const TETO_TOKENIZE_POR_TOKEN: usize = 24;
 const ESCRUTINIO_PARAR: Duration = Duration::from_millis(50);
 
 /// O que acabou primeiro numa espera pelo servidor.
-enum Chegada<T> {
+///
+/// É `pub(crate)` porque a espera não é propriedade do provedor remoto: a rota do
+/// `opencode` tem o mesmo problema — um fluxo que pode ficar minutos sem prazo
+/// total, e um botão Parar que precisa ser visto enquanto nada chega.
+pub(crate) enum Chegada<T> {
     Peca(T),
     Silencio,
     Parado,
@@ -720,7 +873,7 @@ enum Chegada<T> {
 ///
 /// O Parar só é olhado quando há bandeira: as sondas e a medida do prompt
 /// acontecem antes de existir turno a parar, e o prazo delas é o aperto de mão.
-async fn aguardar<T>(
+pub(crate) async fn aguardar<T>(
     futuro: impl std::future::Future<Output = T>,
     prazo: Duration,
     cancel: Option<&AtomicBool>,
@@ -757,6 +910,17 @@ pub enum Dialeto {
     /// A forma da OpenAI para prompt cru: só `/completions`, com `max_tokens`,
     /// e sem tokenizer — a régua estima.
     Openai,
+    /// `/chat/completions`: mensagens e ferramentas nativas (`api_chat`).
+    Chat,
+    /// `/v1/messages` da Anthropic (`api_chat`).
+    Anthropic,
+}
+
+impl Dialeto {
+    /// Se a conversa vai como mensagens, e não como prompt cru.
+    pub fn por_mensagens(self) -> bool {
+        matches!(self, Dialeto::Chat | Dialeto::Anthropic)
+    }
 }
 
 /// O corpo do pedido de continuação.
@@ -808,6 +972,8 @@ pub fn corpo(
             // a tela diria uma estimativa onde o servidor tinha a medida.
             corpo["stream_options"] = serde_json::json!({ "include_usage": true });
         }
+        // As formas por mensagens montam o corpo em `api_chat`.
+        Dialeto::Chat | Dialeto::Anthropic => {}
     }
     corpo
 }
@@ -979,6 +1145,8 @@ pub enum Falha {
     Vazia,
     /// Um corpo que não abre na forma combinada.
     Ilegivel,
+    /// O serviço recusou responder (filtro de conteúdo ou de segurança dele).
+    Recusa,
 }
 
 impl Falha {
@@ -1000,6 +1168,7 @@ impl Falha {
             Falha::Ilegivel => {
                 anyhow::anyhow!(tr("erros.provedorRespostaIlegivel", &[("nome", nome)]))
             }
+            Falha::Recusa => anyhow::anyhow!(tr("erros.provedorRecusa", &[("nome", nome)])),
         }
     }
 }
@@ -1032,9 +1201,17 @@ impl Remoto {
     pub fn novo(provedor: Provedor) -> Result<Self> {
         let chave = provedor.chave()?;
         let (runtime, cliente) = Self::montar(&provedor)?;
+        let formato = match provedor.formato {
+            Formato::Auto => formato_pelo_host(&provedor.base).unwrap_or(Formato::Auto),
+            outro => outro,
+        };
         let mut remoto = Self {
             chave,
-            dialeto: Dialeto::Openai,
+            dialeto: match formato {
+                Formato::Chat => Dialeto::Chat,
+                Formato::Anthropic => Dialeto::Anthropic,
+                Formato::Auto | Formato::Completions => Dialeto::Openai,
+            },
             medida: Medida::Estimada,
             janela: provedor.contexto,
             janela_servidor: None,
@@ -1043,7 +1220,11 @@ impl Remoto {
             cliente,
             provedor,
         };
-        remoto.ouvir().map_err(|falha| falha.em(&remoto.provedor.nome))?;
+        // As formas por mensagens não têm `/props` nem `/tokenize` para perguntar:
+        // a régua estima, e o primeiro pedido é quem diz se a chave abre.
+        if !remoto.dialeto.por_mensagens() {
+            remoto.ouvir().map_err(|falha| falha.em(&remoto.provedor.nome))?;
+        }
         Ok(remoto)
     }
 
@@ -1147,7 +1328,15 @@ impl Remoto {
         corpo: Option<Value>,
     ) -> reqwest::RequestBuilder {
         let mut pedido = self.cliente.request(metodo, self.provedor.rota(caminho));
-        if let Some(chave) = &self.chave {
+        if self.dialeto == Dialeto::Anthropic {
+            pedido = pedido.header("anthropic-version", "2023-06-01");
+            if api_chat::aceita_fallback(&self.provedor.modelo) {
+                pedido = pedido.header("anthropic-beta", api_chat::BETA_FALLBACK);
+            }
+            if let Some(chave) = &self.chave {
+                pedido = pedido.header("x-api-key", chave);
+            }
+        } else if let Some(chave) = &self.chave {
             pedido = pedido.bearer_auth(chave);
         }
         if let Some(corpo) = corpo {
@@ -1245,6 +1434,126 @@ impl Remoto {
             .ok_or(Falha::Ilegivel)
     }
 
+    /// A geração pelas formas de chat: o prompt que o `TEMPLATE_JSON` renderizou
+    /// vira o corpo da API, e o fluxo volta como o texto que o laço lê — a prosa
+    /// mostrada pedaço a pedaço, e as chamadas nativas escritas na gramática da
+    /// casa no fim.
+    fn gerar_por_mensagens(
+        &self,
+        prompt: &Prompt,
+        params: &SamplingParams,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(Emission),
+    ) -> std::result::Result<Generation, Falha> {
+        let inicio = Instant::now();
+        let pedido = api_chat::ler_prompt(&prompt.texto).map_err(|_| Falha::Ilegivel)?;
+        let de_volta = api_chat::nomes_de_volta(&pedido.ferramentas);
+        let nuvem = formato_pelo_host(&self.provedor.base).is_some();
+        let teto = if nuvem {
+            params.max_tokens.max(api_chat::MINIMO_NUVEM)
+        } else {
+            params.max_tokens
+        };
+        let anthropic = self.dialeto == Dialeto::Anthropic;
+        let (caminho, corpo) = if anthropic {
+            let base = self.provedor.base.trim().trim_end_matches('/');
+            let caminho = if base.ends_with("/v1") { "messages" } else { "v1/messages" };
+            let teto = teto.max(api_chat::MINIMO_NUVEM);
+            (caminho, api_chat::corpo_anthropic(&self.provedor.modelo, &pedido, teto))
+        } else {
+            let oficial = api_chat::e_openai_oficial(&self.provedor.base);
+            (
+                "chat/completions",
+                api_chat::corpo_openai(&self.provedor.modelo, &pedido, params, oficial, teto),
+            )
+        };
+        let resposta = self
+            .runtime
+            .block_on(self.enviar_paravel(caminho, corpo, self.silencio, cancel))?;
+        let Some(resposta) = resposta else {
+            return Ok(Generation::cancelada(prompt.ids.len()));
+        };
+        let (lido, primeira, cancelado) = self.runtime.block_on(async {
+            let mut fluxo = resposta.bytes_stream();
+            let mut pendente: Vec<u8> = Vec::new();
+            let mut lido = api_chat::Acumulado::default();
+            let mut primeira: Option<Instant> = None;
+            let mut cancelado = false;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelado = true;
+                    break;
+                }
+                let peca = match aguardar(fluxo.next(), self.silencio, Some(cancel)).await {
+                    Chegada::Silencio => {
+                        return Err(Falha::Silencio { segundos: self.silencio.as_secs() });
+                    }
+                    Chegada::Parado => {
+                        cancelado = true;
+                        break;
+                    }
+                    Chegada::Peca(None) => break,
+                    Chegada::Peca(Some(Err(e))) => return Err(Falha::Conexao(e.to_string())),
+                    Chegada::Peca(Some(Ok(bytes))) => bytes,
+                };
+                pendente.extend_from_slice(&peca);
+                while let Some(fim) = pendente.iter().position(|&b| b == b'\n') {
+                    let linha: Vec<u8> = pendente.drain(..=fim).collect();
+                    absorver_mensagem(
+                        &String::from_utf8_lossy(&linha),
+                        anthropic,
+                        &mut lido,
+                        &mut primeira,
+                        emit,
+                    );
+                }
+                if lido.fim || lido.erro.is_some() {
+                    break;
+                }
+            }
+            if !pendente.is_empty() && !cancelado {
+                absorver_mensagem(
+                    &String::from_utf8_lossy(&pendente),
+                    anthropic,
+                    &mut lido,
+                    &mut primeira,
+                    emit,
+                );
+            }
+            Ok((lido, primeira, cancelado))
+        })?;
+        if cancelado || cancel.load(Ordering::Relaxed) {
+            return Ok(Generation::cancelada(prompt.ids.len()));
+        }
+        if let Some(mensagem) = lido.erro.clone() {
+            return Err(Falha::Resposta { codigo: 200, mensagem });
+        }
+        let texto = lido.texto_final(&de_volta);
+        if texto.trim().is_empty() {
+            return Err(if lido.recusa { Falha::Recusa } else { Falha::Vazia });
+        }
+        let primeira = primeira.unwrap_or_else(Instant::now);
+        let (entrada, em_cache) = match lido.uso {
+            Some(u) if u.entrada > 0 => (u.entrada, u.em_cache.min(u.entrada)),
+            _ => (prompt.ids.len(), 0),
+        };
+        let saida = match lido.uso {
+            Some(u) if u.saida > 0 => u.saida,
+            _ => estimar(&texto),
+        };
+        let fim = Instant::now();
+        Ok(Generation {
+            text: texto,
+            generated_tokens: saida,
+            prompt_tokens: entrada,
+            reused_tokens: em_cache,
+            recorte_recusado: false,
+            prompt_ms: primeira.duration_since(inicio).as_millis() as u64,
+            decode_ms: fim.duration_since(primeira).as_millis() as u64,
+            stop: lido.motivo.unwrap_or(StopReason::Eos),
+        })
+    }
+
     fn gerar_bruto(
         &self,
         prompt: &Prompt,
@@ -1257,6 +1566,7 @@ impl Remoto {
         let caminho = match self.dialeto {
             Dialeto::LlamaCpp => "completion",
             Dialeto::Openai => "completions",
+            Dialeto::Chat | Dialeto::Anthropic => return self.gerar_por_mensagens(prompt, params, cancel, emit),
         };
         let corpo = corpo(&self.provedor, &prompt.texto, params, paradas, self.dialeto);
         // O cabeçalho também é espera pelo servidor: sem o Parar aqui, quem
@@ -1377,6 +1687,27 @@ impl Remoto {
     }
 }
 
+/// Uma linha do fluxo de uma API de chat: absorvida, e o texto novo entregue a
+/// quem mostra.
+fn absorver_mensagem(
+    linha: &str,
+    anthropic: bool,
+    lido: &mut api_chat::Acumulado,
+    primeira: &mut Option<Instant>,
+    emit: &mut dyn FnMut(Emission),
+) {
+    let Some(dado) = api_chat::dado_sse(linha) else {
+        return;
+    };
+    let novo = if anthropic { lido.anthropic(dado) } else { lido.openai(dado) };
+    if primeira.is_none() && (novo.is_some() || lido.tem_chamadas()) {
+        *primeira = Some(Instant::now());
+    }
+    if let Some(texto) = novo {
+        emit(Emission::Delta(texto));
+    }
+}
+
 /// O que o fluxo deixou lido quando acabou.
 #[derive(Default)]
 struct Lida {
@@ -1419,6 +1750,10 @@ impl Gerador for Remoto {
 
     fn conta_estimada(&self) -> bool {
         self.medida == Medida::Estimada
+    }
+
+    fn aceita_prefixo(&self) -> bool {
+        !self.dialeto.por_mensagens()
     }
 
     fn gerar(
@@ -1485,6 +1820,10 @@ mod testes {
     fn pasta(nome: &str) -> PathBuf {
         let raiz =
             std::env::temp_dir().join(format!("aether-provedores-{}-{nome}", std::process::id()));
+        // O nome carrega o pid, e o pid volta a ser entregue quando o processo morre:
+        // sem tirar o arquivo do caminho, um teste herdaria o cadastro que a corrida de
+        // antes deixou escrito, e a contagem de linhas deixaria de ser dele.
+        let _ = std::fs::remove_dir_all(&raiz);
         std::fs::create_dir_all(&raiz).expect("pasta de teste");
         raiz.join(ARQUIVO)
     }
@@ -1497,6 +1836,7 @@ mod testes {
             modelo: "um-modelo".to_string(),
             contexto: 8_192,
             template: Template::Chatml,
+            formato: Formato::Auto,
             chave_cifrada: None,
             chave_clara: None,
         }
@@ -2502,5 +2842,32 @@ mod testes {
         let (depois, _) = carregar(&caminho);
         assert_eq!(depois.ativo, "a", "a recusa mexeu na escolha gravada");
         assert_eq!(escolher(&caminho, LOCAL).expect("volta para casa").ativo, LOCAL);
+    }
+
+    /// A chave digitada agora nunca passou pelo DPAPI, e é exatamente tão secreta
+    /// quanto a que passou: `chave()` é a porta única do texto em claro, então é
+    /// nela — e não em cada chamada — que o valor entra no cofre de reconhecimento.
+    ///
+    /// A string não tem formato de chave de ninguém — sem prefixo, sem rótulo
+    /// antes — de propósito: o que se prova aqui é o cofre, não a varredura de
+    /// formas, e uma chave do dono vale tanto quanto a do OpenAI.
+    #[test]
+    fn a_chave_digitada_deixa_de_ser_texto_comum_na_porta_unica() {
+        let chave = "Zk8Qm4Vt7Yw2Xp6Bn9Rs";
+        let entrada = Provedor { chave_clara: Some(chave.to_string()), ..provedor("clara") };
+        assert!(!crate::ai::segredo::parece_segredo(chave), "já estava rubricada antes de pedir");
+        assert_eq!(entrada.chave().expect("abre").as_deref(), Some(chave));
+        assert!(
+            crate::ai::segredo::parece_segredo(&format!("usando {chave}")),
+            "a chave digitada passou reta num texto"
+        );
+        assert_eq!(crate::ai::segredo::redigir(&format!("usando {chave}")), "usando [redigido]");
+        crate::ai::segredo::esquecer_valor(chave);
+        assert!(
+            !crate::ai::segredo::parece_segredo(&format!("usando {chave}")),
+            "esquecida a chave, a rubrica ficou para sempre"
+        );
+        // `None` honesto é "este serviço não pede" — e não anota nada no cofre.
+        assert_eq!(provedor("sem-chave").chave().expect("nada a abrir"), None);
     }
 }

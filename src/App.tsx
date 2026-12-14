@@ -28,6 +28,7 @@ import type {
   BancadaRodada,
   CallToolResult,
   ChatEvent,
+  Conferencia,
   ConexaoBanco,
   Connector,
   EstadoConversas,
@@ -52,11 +53,17 @@ import type {
 const GrafoNeural = lazy(() =>
   import("./components/GrafoNeural").then((m) => ({ default: m.GrafoNeural })),
 );
+const Ide = lazy(() =>
+  import("./components/Ide").then((m) => ({ default: m.Ide })),
+);
 const AdaptadoresDialog = lazy(() =>
   import("./components/AdaptadoresDialog").then((m) => ({ default: m.AdaptadoresDialog })),
 );
 const AgendaDialog = lazy(() =>
   import("./components/AgendaDialog").then((m) => ({ default: m.AgendaDialog })),
+);
+const AcoesDialog = lazy(() =>
+  import("./components/AcoesDialog").then((m) => ({ default: m.AcoesDialog })),
 );
 const AgentesDialog = lazy(() =>
   import("./components/AgentesDialog").then((m) => ({ default: m.AgentesDialog })),
@@ -205,6 +212,11 @@ export default function App() {
   const [showBancada, setShowBancada] = useState(false);
   const [showRede, setShowRede] = useState(false);
   const [showAgenda, setShowAgenda] = useState(false);
+  const [showAcoes, setShowAcoes] = useState(false);
+  /// O selo da folha de ações, lido na abertura e actualizado enquanto a tela está
+  /// aberta. Uma corrente rompida é a única coisa desta casa que a pessoa precisa
+  /// ver antes de abrir a folha que ela descreve.
+  const [selo, setSelo] = useState<Conferencia | null>(null);
   const [showAgentes, setShowAgentes] = useState(false);
   /// A linha da rodada na conversa. Ocultar não apaga a medição: a folha continua
   /// com os mesmos números, e a próxima rodada faz a linha voltar sozinha.
@@ -241,15 +253,20 @@ export default function App() {
   /// folha fechada, e o efeito de uma volta na conversa se vê na conversa.
   const [agentes, setAgentes] = useState<PainelAgentes>({ itens: [] });
   const [loaded, setLoaded] = useState<string | null>(null);
+  /// Quem responde o turno: `local`, `opencode` ou o id de um cadastrado. Lido do
+  /// mesmo snapshot que diz o modelo em memória, porque a escolha mora no núcleo.
+  const [fonte, setFonte] = useState<string>("local");
   /// As conversas salvas e qual delas está no buffer vivo. A lista vem do índice
   /// no disco: um turno grava a conversa e a lista relê título, data e contagem.
   const [chats, setChats] = useState<EstadoConversas>({ ativa: null, conversas: [] });
   const [showChats, setShowChats] = useState(true);
 
-  /// O palco é o orbe ou o grafo, não uma folha por cima da conversa: ligar um
-  /// fio e ver o efeito dele no turno seguinte é a mesma tarefa, e ver as duas
-  /// janelas ao mesmo tempo é o que faz o grafo parecer programação visual.
-  const [palco, setPalco] = useState<"orbe" | "grafo">("orbe");
+  /// O palco é o orbe, o grafo ou a IDE — e nunca uma folha por cima da
+  /// conversa: a barra de pedido e o histórico ficam ao lado dos três, porque
+  /// ligar um fio, abrir um arquivo e perguntar sobre ele é a mesma tarefa.
+  /// Chama-se `ide` e não `bancada` porque a bancada deste app já tem dono: é a
+  /// folha de medição que roda os casos (`bancada.titulo`).
+  const [palco, setPalco] = useState<"orbe" | "grafo" | "ide">("orbe");
   /// Qual sinapse disparou no turno em curso, keyed pelo nome qualificado que o
   /// núcleo cobra — a mesma identidade que o fio tem no desenho.
   const [disparos, setDisparos] = useState<Record<string, Disparo>>({});
@@ -394,6 +411,7 @@ export default function App() {
       setPastas(nextPastas);
       setConcedidas(nextConcedidas);
       setLoaded(nextAi.loaded);
+      setFonte(nextAi.fonte);
       setAjustes(nextAi.ajustes);
       setRuntime(nextAi.runtime);
       setAjustado(nextAjuste.itens.some((item) => item.aplicada));
@@ -497,6 +515,10 @@ export default function App() {
   // Ctrl+K abre a Command Palette de qualquer lugar do app.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // Quem já gastou a tecla manda: o Ctrl+Alt+seta do editor é *adicionar
+      // cursor acima/abaixo*, e o mesmo gesto aqui mosaico a janela — sem esta
+      // linha os dois aconteciam ao mesmo tempo.
+      if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
         e.preventDefault();
         setShowPalette((v) => !v);
@@ -801,6 +823,16 @@ export default function App() {
       .bancadaCasos()
       .then(setBancadaCasos)
       .catch((cause) => setBancadaErro(message(cause)));
+  }, []);
+
+  /// A conferência que o menu mostra antes de qualquer folha abrir: uma linha só,
+  /// porque o que vale aqui é o `corrente`, não a lista. Um erro de leitura deixa o
+  /// selo em `null` — o ponto do menu é a ausência dele, e não um verde inventado.
+  useEffect(() => {
+    void api
+      .acoesPainel({ limite: 1 })
+      .then((painel) => setSelo(painel.corrente))
+      .catch(() => setSelo(null));
   }, []);
 
   /// O ouvido fica aqui, vivo enquanto o aplicativo existe. A folha é só o
@@ -1500,6 +1532,9 @@ export default function App() {
     // A porta ligada se vê do lado de fora da folha: fechar o sheet não apaga o
     // que está valendo, e o interruptor é justamente o que este ponto conta.
     if (rede?.ativa === true) marcas.rede = "ligada";
+    // Quem responde fora da placa é estado, não detalhe da folha: fechar o sheet
+    // não devolve o turno para a GPU, e a pessoa precisa saber disso daqui.
+    if (fonte !== "local") marcas.servidores = "ligada";
     if (medidor.falando) marcas.voz = "pulso";
     if (ajustado) marcas.ajuste = "ligada";
     if (
@@ -1519,8 +1554,12 @@ export default function App() {
     // apaga o que continua rodando.
     if (agentes.itens.some((a) => a.estado === "correndo")) marcas.agentes = "pulso";
     else if (agentes.itens.some((a) => a.estado === "fila")) marcas.agentes = "ligada";
+    // A folha se vê do lado de fora dela: uma corrente rompida não pode esperar a
+    // pessoa abrir a tela que ela descreve para então ser anunciada.
+    if (selo !== null && (selo.estado === "rompida" || selo.falhas > 0))
+      marcas.acoes = "aviso";
     return marcas;
-  }, [runtimeFalta, rede?.ativa, medidor.falando, ajustado, ajustes, bancada, agentes]);
+  }, [runtimeFalta, rede?.ativa, fonte, medidor.falando, ajustado, ajustes, bancada, agentes, selo]);
 
   /// Uma linha por tela: o Record completo é o que impede o menu de anunciar
   /// uma porta que o app não abre. É a mesma mão que o atalho da barra aperta.
@@ -1540,6 +1579,7 @@ export default function App() {
       idioma: () => setShowIdioma(true),
       agenda: () => setShowAgenda(true),
       agentes: () => setShowAgentes(true),
+      acoes: () => setShowAcoes(true),
       bancada: () => setShowBancada(true),
     };
     aberturas[tela]();
@@ -1962,6 +2002,22 @@ export default function App() {
     void resetTalk();
   }, [resetTalk]);
   const aoFecharChats = useCallback(() => setShowChats(false), []);
+  /// A IDE adotou uma pasta para a conversa da tela, e a lista mostra o disco: a
+  /// mudança aconteceu fora de qualquer pedido da lista, então a lista relê. Só as
+  /// conversas — o `refresh` inteiro faria isto e mais nove pedidos por um clique.
+  /// A identidade da conversa continua sendo a da tela, como no `refresh`.
+  const aoAdotarPasta = useCallback(async () => {
+    try {
+      const estado = await api.conversasListar();
+      setChats((current) => {
+        const ativa =
+          turnoEmCurso.current?.conversationId ?? conversaVisivel.current ?? current.ativa;
+        return estado.ativa === ativa ? estado : { ...estado, ativa };
+      });
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }, []);
   const aoToggle = useCallback((id: string) => {
     void toggleConnector(id);
   }, [toggleConnector]);
@@ -2158,7 +2214,15 @@ export default function App() {
           onFechar={aoFecharChats}
         />
       )}
-      <div className={palco === "grafo" ? "stage stage--grafo" : "stage"}>
+      <div
+        className={
+          palco === "grafo"
+            ? "stage stage--grafo"
+            : palco === "ide"
+              ? "stage stage--ide"
+              : "stage"
+        }
+      >
         <header className="stage-top">
           <span className="brand">
             <span className="brand-mark" aria-hidden="true" />
@@ -2187,6 +2251,16 @@ export default function App() {
             >
               <Icon name="nodes" />
             </button>
+            <button
+              type="button"
+              className={palco === "ide" ? "icon-only ligado" : "icon-only"}
+              onClick={() => setPalco((atual) => (atual === "ide" ? "orbe" : "ide"))}
+              aria-pressed={palco === "ide"}
+              aria-label={palco === "ide" ? t("app.orbe") : t("app.ide")}
+              title={palco === "ide" ? t("app.orbe") : t("app.ide")}
+            >
+              <Icon name="codigo" />
+            </button>
             <AppMenu onAbrir={abrirAjuste} marcas={marcasMenu} />
             {mode !== null && (
               <TrustDial
@@ -2213,6 +2287,16 @@ export default function App() {
                   onConectar={(id) => void toggleConnector(id)}
                   onAdicionar={() => setShowServers(true)}
                   onChange={() => void refresh()}
+                />
+              </Suspense>
+            </FronteiraDeCarregamento>
+          ) : palco === "ide" ? (
+            <FronteiraDeCarregamento>
+              <Suspense fallback={<p className="sheet-note">{t("geral.carregando")}</p>}>
+                <Ide
+                  pasta={chats.conversas.find((c) => c.id === chatVista)?.pasta ?? null}
+                  onPedir={(texto) => setQuery((atual) => `${atual}${texto}`)}
+                  onPasta={() => void aoAdotarPasta()}
                 />
               </Suspense>
             </FronteiraDeCarregamento>
@@ -2462,6 +2546,13 @@ export default function App() {
             {showVision && <VisionDialog onClose={() => setShowVision(false)} />}
 
             {showAgenda && <AgendaDialog onClose={() => setShowAgenda(false)} />}
+
+            {showAcoes && (
+              <AcoesDialog
+                onClose={() => setShowAcoes(false)}
+                onCorrente={setSelo}
+              />
+            )}
 
             {showAgentes && (
               <AgentesDialog

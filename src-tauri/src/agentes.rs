@@ -1052,6 +1052,7 @@ pub fn instalar(app: &AppHandle, caminho: PathBuf) -> Result<()> {
     let conversas = Arc::clone(&state.conversas);
     let derrame = state.derrame_path.clone();
     let compactacoes = state.compactacoes_path.clone();
+    let (ponte, opencode) = (Arc::clone(&state.ponte), Arc::clone(&state.opencode));
     drop(state);
     let _ = CONVERSAS.set(Arc::clone(&conversas));
     let eventos = app.clone();
@@ -1100,6 +1101,8 @@ pub fn instalar(app: &AppHandle, caminho: PathBuf) -> Result<()> {
                             Arc::clone(&conversas),
                             derrame.clone(),
                             compactacoes.clone(),
+                            Arc::clone(&ponte),
+                            Arc::clone(&opencode),
                             cartao.conversa.clone(),
                             texto,
                             reserva,
@@ -1209,6 +1212,7 @@ fn lancar_aviso(pai: &str, nome: &str, aviso: &str) {
     );
     let (derrame, compactacoes) =
         (state.derrame_path.clone(), state.compactacoes_path.clone());
+    let (ponte, opencode) = (Arc::clone(&state.ponte), Arc::clone(&state.opencode));
     drop(state);
     let (eventos, pai, nome, aviso) =
         (app.clone(), pai.to_string(), nome.to_string(), aviso.to_string());
@@ -1222,6 +1226,8 @@ fn lancar_aviso(pai: &str, nome: &str, aviso: &str) {
             conversas,
             derrame,
             compactacoes,
+            ponte,
+            opencode,
             pai,
             nome,
             aviso,
@@ -1251,6 +1257,8 @@ async fn avisar_o_pai(
     conversas: Arc<Conversas>,
     derrame: std::path::PathBuf,
     compactacoes: std::path::PathBuf,
+    ponte: Arc<crate::ai::ponte::Ponte>,
+    opencode: Arc<crate::ai::opencode::Maquina>,
     pai: String,
     nome: String,
     texto: String,
@@ -1278,6 +1286,8 @@ async fn avisar_o_pai(
         conversas,
         derrame,
         compactacoes,
+        ponte,
+        opencode,
         pai.clone(),
         texto,
         reserva,
