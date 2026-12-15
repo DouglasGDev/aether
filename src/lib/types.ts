@@ -130,6 +130,12 @@ export interface ServidorCatalogo {
 /** O estado da rota opencode: o que a descoberta achou nos caminhos que ela
  * olha. `quebra` diz por que um executável encontrado não serve — a frase sai do
  * idioma na tela, o código é o que o teste compara. */
+export type GarantiaOpencode =
+  | { fase: "procurando" }
+  | { fase: "instalando"; linha: string }
+  | { fase: "pronto"; versao: string; caminho: string; instalou: boolean }
+  | { fase: "falhou"; erro: string };
+
 export interface DescobertaOpencode {
   situacao: "ausente" | "quebrado" | "pronto";
   caminho: string | null;
@@ -1776,6 +1782,44 @@ export interface LoteDoVigia {
   raiz: string;
   linhas: LinhaDoVigia[];
   cortadas: number;
+}
+
+/** O que o Ctrl+I do editor entrega: o trecho marcado, em offsets do documento, e o
+ * texto colado nele dos dois lados. */
+export interface AlvoDeEdicao {
+  de: number;
+  ate: number;
+  trecho: string;
+  antes: string;
+  depois: string;
+}
+
+/** A proposta do assistente para um trecho, na aba de onde o pedido saiu. `n` muda a
+ * cada proposta, inclusive repetida. */
+export interface PropostaDeEdicao {
+  chave: string;
+  de: number;
+  ate: number;
+  trecho: string;
+  texto: string;
+  n: number;
+}
+
+/** O trecho marcado no editor, com as linhas contadas de 1. */
+export interface SelecaoDoEditor {
+  de: number;
+  ate: number;
+  texto: string;
+}
+
+/** O que a IDE mostra agora, levado junto com o pedido digitado. */
+export interface ContextoIde {
+  arquivo: string;
+  linha: number;
+  coluna: number;
+  selecao: SelecaoDoEditor | null;
+  abertas: string[];
+  sujo: boolean;
 }
 
 /** O estado que a tela consulta: há vigia ligado nesta raiz, qual raiz está

@@ -246,10 +246,10 @@ pub struct TurnConfig<'a> {
     /// O resumo dos turnos que já saíram do prompt, com o índice até onde ele
     /// cobre. `None` é a conversa lida inteira, que é o começo de tudo.
     pub resumo: Option<Resumo>,
-    /// O bloco de memória que a busca do RAG devolveu para este pedido. Ele só
-    /// existe na renderização: o histórico guardado continua sendo o que o
-    /// usuário digitou, e cada pedido novo busca de novo contra as pastas de
-    /// agora.
+    /// O que vai colado no último pedido: o bloco que a busca do RAG devolveu e,
+    /// no pedido digitado com a IDE aberta, o arquivo, o cursor e a seleção de
+    /// agora. Só existe na renderização: o histórico guardado continua sendo o
+    /// que o usuário digitou.
     pub memoria: Option<String>,
     /// O objetivo do agente dono da conversa, quando o turno é de agente. Entra
     /// como bloco de sistema e nunca como mensagem: a primeira volta morria numa
@@ -471,7 +471,7 @@ fn prefixo_comum(a: &str, b: &str) -> usize {
 }
 
 /// `true` quando `texto` é um eco de alguma resposta que a conversa já tem.
-fn eco(texto: &str, anteriores: &[String]) -> bool {
+pub(crate) fn eco(texto: &str, anteriores: &[String]) -> bool {
     let novo = texto.chars().count();
     anteriores.iter().any(|antiga| {
         let tam = antiga.chars().count();
@@ -1137,6 +1137,10 @@ pub fn run_turn(
     // dobrar mais de uma vez antes de responder.
     let mut resumo = config.resumo.clone();
     let mut sintese_sem_ferramentas = false;
+    // Uma só retomada da síntese, para o caso de o modelo imitar a chamada outra
+    // vez sem escrever prosa nenhuma. Sem o bool o turno reinvestiria a instrução
+    // indefinidamente.
+    let mut sintese_repedida = false;
     let mut resposta_parcial = String::new();
     let mut continuacoes_resposta = 0usize;
 
@@ -1145,7 +1149,11 @@ pub fn run_turn(
             bail!(tr("erros.pedidoCancelado", &[]));
         }
         let mut objetivo = if sintese_sem_ferramentas {
-            let instrucao = tr("conversa.finalizacaoSemFerramentas", &[]);
+            let mut instrucao = tr("conversa.finalizacaoSemFerramentas", &[]);
+            if sintese_repedida {
+                instrucao.push('\n');
+                instrucao.push_str(&tr("conversa.finalizacaoSoEmProsa", &[]));
+            }
             Some(match config.objetivo.as_deref() {
                 Some(objetivo) => format!("{objetivo}\n\n{instrucao}"),
                 None => instrucao,
@@ -1368,8 +1376,24 @@ pub fn run_turn(
         }
 
         let chamadas_detectadas = chamadas_unicas(parse_tool_calls(&answer, &nomes));
+        // A rodada de síntese vai sem ferramentas no prompt, mas um modelo que
+        // passou doze voltas chamando imita a chamada outra vez — é o ritmo que a
+        // conversa inteira tem diante dele. Errar o turno nesse caso era o absurdo:
+        // o trabalho das voltas anteriores é real, e a prosa escrita junto da
+        // chamada respondia ao pedido. Fica a prosa; a chamada imitada não executa,
+        // e o histórico recebe o texto limpo (`texto_historico` abaixo) para não
+        // aprender o padrão de novo. Sem prosa nenhuma, a instrução sobe de tom uma
+        // vez; na segunda vez sem prosa também, não há o que dizer.
         if sintese_sem_ferramentas && !chamadas_detectadas.is_empty() {
-            bail!(tr("erros.respostaFinalVazia", &[]));
+            let prosa = strip_tool_calls(&answer, &nomes).trim().to_string();
+            if prosa.is_empty() && !sintese_repedida {
+                sintese_repedida = true;
+                emit(SessionEventKind::Replace { text: String::new() });
+                continue;
+            }
+            if prosa.is_empty() {
+                bail!(tr("erros.respostaFinalVazia", &[]));
+            }
         }
         let calls = if sintese_sem_ferramentas { Vec::new() } else { chamadas_detectadas };
         if calls.is_empty() {
@@ -1405,7 +1429,14 @@ pub fn run_turn(
             }
             let text = emendar(&resposta_parcial, &answer, &trecho).trim().to_string();
             if text.is_empty() {
-                bail!(tr("erros.respostaFinalVazia", &[]));
+                // Duas histórias, duas frases: falar de «limite de ferramentas» num
+                // turno que não chegou perto do teto seria mentir sobre o que houve.
+                let chave = if sintese_sem_ferramentas {
+                    "erros.respostaFinalVazia"
+                } else {
+                    "erros.respostaEmBranco"
+                };
+                bail!(tr(chave, &[]));
             }
             // Contra o histórico da rodada, não contra o disco: o que trava é o
             // que o modelo está lendo agora, e é de lá que o eco tira exemplo.

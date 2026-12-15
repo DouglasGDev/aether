@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
 import {
@@ -38,8 +38,15 @@ import {
   selectSelectionMatches,
 } from "@codemirror/search";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { getChunks, rejectChunk, unifiedMergeView } from "@codemirror/merge";
 import { FRASES, gramaticaDe, realce } from "../lib/gramaticas";
-import type { Ponto } from "../lib/types";
+import { useT } from "../lib/i18n";
+import type { AlvoDeEdicao, Ponto, PropostaDeEdicao, SelecaoDoEditor } from "../lib/types";
+import { Icon } from "./Icon";
+
+/// Texto colado no trecho, de cada lado, que vai com o pedido de edição. O Rust corta
+/// de novo para o prompt; isto é só para não atravessar o IPC com o arquivo inteiro.
+const CONTEXTO_DO_PEDIDO = 4_000;
 
 /// O Home do VS Code em código indentado: a tecla leva ao começo do conteúdo, a
 /// segunda volta ao column 0, e do meio da linha ela só pula o espaço da
@@ -225,6 +232,17 @@ interface Props {
   onAlternarQuebra?: () => void;
   onTexto: (texto: string) => void;
   onCursor?: (linha: number, coluna: number) => void;
+  /** A seleção principal, ou `null` quando ela é só um cursor. */
+  onSelecao?: (selecao: SelecaoDoEditor | null) => void;
+  /** Ctrl+Alt+I, o «abrir o chat» do VS Code: a conversa recebe o foco. */
+  onPerguntar?: () => void;
+  /** Ctrl+I, o «inline chat» do VS Code: pedir ao assistente uma reescrita do
+   * trecho marcado. Sem seleção, o trecho é vazio no cursor — «escreva aqui». */
+  onEditar?: (alvo: AlvoDeEdicao) => void;
+  /** A proposta para revisar bloco a bloco, nesta aba. */
+  proposta?: PropostaDeEdicao | null;
+  /** A revisão acabou, ou não pôde começar porque o trecho mudou no meio-tempo. */
+  onPropostaFim?: (como: "revisada" | "trecho-mudou") => void;
   onSalvar: () => void;
 }
 
@@ -238,8 +256,24 @@ export function EditorDeCodigo({
   onAlternarQuebra,
   onTexto,
   onCursor,
+  onSelecao,
+  onPerguntar,
+  onEditar,
+  proposta = null,
+  onPropostaFim,
   onSalvar,
 }: Props) {
+  const t = useT();
+  const aoEditar = useRef(onEditar);
+  aoEditar.current = trancado ? undefined : onEditar;
+  const aoPropostaFim = useRef(onPropostaFim);
+  aoPropostaFim.current = onPropostaFim;
+  // A revisão é um compartimento: entra e sai sem recriar o editor, então o Ctrl+Z
+  // atravessa a proposta e volta ao texto de antes dela.
+  const revisao = useRef(new Compartment());
+  const revisando = useRef(false);
+  /** Blocos ainda por decidir; `null` fora da revisão. */
+  const [blocos, setBlocos] = useState<number | null>(null);
   const caixas = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
   // Os callbacks moram em refs: um EditorView recriado a cada render perderia o
@@ -248,10 +282,14 @@ export function EditorDeCodigo({
   const aoSalvar = useRef(onSalvar);
   const aoCursor = useRef(onCursor);
   const aoQuebra = useRef(onAlternarQuebra);
+  const aoSelecao = useRef(onSelecao);
+  const aoPerguntar = useRef(onPerguntar);
   aoTexto.current = onTexto;
   aoSalvar.current = onSalvar;
   aoCursor.current = onCursor;
   aoQuebra.current = onAlternarQuebra;
+  aoSelecao.current = onSelecao;
+  aoPerguntar.current = onPerguntar;
 
   const idioma = useRef(new Compartment());
   // Um compartimento para a quebra: ligar linha quebrada tem de ser virar um
@@ -325,6 +363,26 @@ export function EditorDeCodigo({
         { key: "Home", run: (v) => homeInteligente(v, false), preventDefault: true },
         { key: "Shift-Home", run: (v) => homeInteligente(v, true), preventDefault: true },
         { key: "Alt-z", run: () => { aoQuebra.current?.(); return true; }, preventDefault: true },
+        { key: "Mod-Alt-i", run: () => { aoPerguntar.current?.(); return true; }, preventDefault: true },
+        {
+          // Antes do mapa de casa, onde Mod-i é crescer a seleção pela sintaxe — que
+          // aqui continua no Shift+Alt+→, a tecla do VS Code para isso.
+          key: "Mod-i",
+          run: (v) => {
+            const editar = aoEditar.current;
+            if (!editar || revisando.current) return false;
+            const { from, to } = v.state.selection.main;
+            editar({
+              de: from,
+              ate: to,
+              trecho: v.state.sliceDoc(from, to),
+              antes: v.state.sliceDoc(Math.max(0, from - CONTEXTO_DO_PEDIDO), from),
+              depois: v.state.sliceDoc(to, Math.min(v.state.doc.length, to + CONTEXTO_DO_PEDIDO)),
+            });
+            return true;
+          },
+          preventDefault: true,
+        },
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,
@@ -339,10 +397,23 @@ export function EditorDeCodigo({
           publicado.current = texto;
           aoTexto.current(texto);
         }
+        if (revisando.current && (atualizacao.docChanged || atualizacao.transactions.length > 0)) {
+          setBlocos(getChunks(atualizacao.state)?.chunks.length ?? 0);
+        }
         if (atualizacao.selectionSet) {
-          const cabeca = atualizacao.state.selection.main.head;
-          const linha = atualizacao.state.doc.lineAt(cabeca);
-          aoCursor.current?.(linha.number, cabeca - linha.from + 1);
+          const estado = atualizacao.state;
+          const principal = estado.selection.main;
+          const linha = estado.doc.lineAt(principal.head);
+          aoCursor.current?.(linha.number, principal.head - linha.from + 1);
+          aoSelecao.current?.(
+            principal.empty
+              ? null
+              : {
+                  de: estado.doc.lineAt(principal.from).number,
+                  ate: estado.doc.lineAt(principal.to).number,
+                  texto: estado.sliceDoc(principal.from, principal.to),
+                },
+          );
         }
       }),
     ],
@@ -355,6 +426,9 @@ export function EditorDeCodigo({
   useEffect(() => {
     const host = caixas.current;
     if (!host) return;
+    // Um editor novo nasce com o compartimento da revisão vazio.
+    revisando.current = false;
+    setBlocos(null);
     publicado.current = conteudo;
     const recuo = indentUnit.of(recuoDoArquivo(conteudo, linguagem));
     const instancia = new EditorView({
@@ -372,6 +446,7 @@ export function EditorDeCodigo({
           recuo,
           idioma.current.of(gramatica.current),
           quebraAtual.current.of(quebraLigada.current ? EditorView.lineWrapping : []),
+          revisao.current.of([]),
           // `readOnly` e não `editable: false`: o cursor continua andando e o
           // texto continua selecionável para copiar — o que some é a tecla
           // escrever, que é exatamente o que se quer de uma aba trancada.
@@ -452,11 +527,73 @@ export function EditorDeCodigo({
     instancia.focus();
   }, [ponto]);
 
+  /// Sai da revisão. Aceitar é ficar com o documento como está — os blocos já
+  /// recusados voltaram um a um; recusar devolve os que sobraram, também um a um, para
+  /// o desfazer e o cursor continuarem de pé.
+  const encerrar = useCallback((aceitar: boolean) => {
+    const instancia = view.current;
+    if (!instancia || !revisando.current) return;
+    if (!aceitar) {
+      for (let volta = 0; volta < 10_000; volta += 1) {
+        const resto = getChunks(instancia.state)?.chunks ?? [];
+        if (resto.length === 0) break;
+        rejectChunk(instancia, resto[0].fromB);
+      }
+    }
+    revisando.current = false;
+    instancia.dispatch({ effects: revisao.current.reconfigure([]) });
+    setBlocos(null);
+    aoPropostaFim.current?.("revisada");
+  }, []);
+
+  // A proposta entra como edição do documento, com o original ao lado: a visão
+  // unificada desenha cada bloco com os botões de aceitar e recusar dele.
+  useEffect(() => {
+    const instancia = view.current;
+    if (!instancia || proposta === null) return;
+    // O trecho de onde o pedido saiu tem de estar lá ainda: escrito por cima do que
+    // a pessoa digitou enquanto o modelo pensava, a proposta trocaria outra coisa.
+    if (instancia.state.sliceDoc(proposta.de, proposta.ate) !== proposta.trecho) {
+      aoPropostaFim.current?.("trecho-mudou");
+      return;
+    }
+    const original = instancia.state.doc;
+    revisando.current = true;
+    instancia.dispatch({
+      changes: { from: proposta.de, to: proposta.ate, insert: proposta.texto },
+      effects: revisao.current.reconfigure(
+        unifiedMergeView({ original, mergeControls: true, gutter: true }),
+      ),
+      scrollIntoView: true,
+    });
+    setBlocos(getChunks(instancia.state)?.chunks.length ?? 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proposta?.n]);
+
+  // Todos os blocos decididos um a um: a revisão acabou sozinha.
+  useEffect(() => {
+    if (blocos === 0) encerrar(true);
+  }, [blocos, encerrar]);
+
   return (
-    <div
-      className={trancado ? "editor-host is-trancado" : "editor-host"}
-      ref={caixas}
-      data-caminho={chave}
-    />
+    <>
+      {blocos !== null && blocos > 0 && (
+        <div className="ide-assistente" role="status">
+          <Icon name="spark" />
+          <span>{t("ide.propostaBlocos", { n: blocos })}</span>
+          <button type="button" className="ide-mini" onClick={() => encerrar(true)}>
+            {t("ide.propostaAceitarTudo")}
+          </button>
+          <button type="button" className="ide-mini" onClick={() => encerrar(false)}>
+            {t("ide.propostaRecusarTudo")}
+          </button>
+        </div>
+      )}
+      <div
+        className={trancado ? "editor-host is-trancado" : "editor-host"}
+        ref={caixas}
+        data-caminho={chave}
+      />
+    </>
   );
 }

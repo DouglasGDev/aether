@@ -193,6 +193,7 @@ pub fn instalar(app: &tauri::AppHandle) {
                         Arc::clone(&opencode),
                         id.clone(),
                         tarefa.texto.clone(),
+                        None,
                         reserva,
                     );
                     match handle.await {

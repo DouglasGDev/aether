@@ -3,12 +3,16 @@ import { open as abrirPastaNativa } from "@tauri-apps/plugin-dialog";
 import { api, message } from "../lib/api";
 import { useT } from "../lib/i18n";
 import type {
+  AlvoDeEdicao,
   BaseDoOriginal,
+  ContextoIde,
+  PropostaDeEdicao,
   EstadoDaIde,
   LoteDoVigia,
   MudancaGit,
   OriginalGit,
   Ponto,
+  SelecaoDoEditor,
 } from "../lib/types";
 import { absolutoDaRaiz, chaveDeCaminho } from "../lib/caminhos";
 import { ArvoreDeArquivos } from "./ArvoreDeArquivos";
@@ -34,10 +38,18 @@ function gravarQuebra(ligada: boolean): void {
   localStorage.setItem(CHAVE_QUEBRA, ligada ? "1" : "0");
 }
 
+/// Partilhar o editor com o assistente é escolha da pessoa e sobrevive à sessão.
+const CHAVE_PARTILHAR = "aether.ide.partilhar";
+
 interface Props {
-  /** A barra de pedido do assistente: "perguntar sobre este arquivo" escreve o
-   * pedido, não um prompt escondido. */
-  onPedir: (texto: string) => void;
+  /** O que a IDE mostra agora, para ir junto com o próximo pedido. `null` é
+   * nada: a IDE fechou, não há aba, ou a pessoa desligou a partilha. */
+  onContexto: (contexto: ContextoIde | null) => void;
+  /** Leva o foco à barra de pedido. */
+  onPerguntar: () => void;
+  /** Um arquivo que a conversa mandou abrir — o que o agente acabou de
+   * escrever. `n` sobe a cada pedido, inclusive repetido para o mesmo caminho. */
+  pedido: { caminho: string; n: number } | null;
   /** A pasta da conversa que está na tela. Ela é o projeto da IDE: o editor abre
    * onde a conversa mora, e não onde o aplicativo foi compilado. */
   pasta: string | null;
@@ -111,7 +123,7 @@ const SEM_ESTADO: EstadoDaIde = {
 
 /// A IDE: o projeto na árvore, o arquivo no editor, o terminal embaixo e o
 /// assistente do lado de fora, que é quem já conversava com esta janela.
-export function Ide({ onPedir, pasta, onPasta }: Props) {
+export function Ide({ onContexto, onPerguntar, pedido, pasta, onPasta }: Props) {
   const t = useT();
   const [estado, setEstado] = useState<EstadoDaIde>(SEM_ESTADO);
   const [abas, setAbas] = useState<Aba[]>([]);
@@ -120,6 +132,18 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
   const [rodape, setRodape] = useState<Rodape | null>(null);
   const [ponto, setPonto] = useState<(Ponto & { caminho: string }) | null>(null);
   const [cursor, setCursor] = useState<{ linha: number; coluna: number } | null>(null);
+  // A seleção carrega a aba de onde veio: o editor da aba nova não emite nada
+  // ao nascer, e a seleção da anterior iria ao modelo como se fosse desta.
+  const [selecao, setSelecao] = useState<{ chave: string; selecao: SelecaoDoEditor } | null>(null);
+  const [partilhar, setPartilhar] = useState(
+    () => localStorage.getItem(CHAVE_PARTILHAR) !== "0",
+  );
+  // Editar com o assistente: o trecho que o Ctrl+I marcou, o que a pessoa pediu, e a
+  // proposta que volta para a revisão bloco a bloco.
+  const [pedindo, setPedindo] = useState<(AlvoDeEdicao & { chave: string }) | null>(null);
+  const [instrucao, setInstrucao] = useState("");
+  const [gerando, setGerando] = useState(false);
+  const [proposta, setProposta] = useState<PropostaDeEdicao | null>(null);
   // Quebra suave é escolha da pessoa e sobrevive à sessão: o arquivo de 400
   // colunas que ela abriu uma vez não precisa ser relido na horizontal.
   const [quebra, setQuebra] = useState(lerQuebra);
@@ -195,6 +219,37 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
     [abas, ativa],
   );
 
+  // O que vai junto com o próximo pedido. A conta é toda daqui, e o `App` só
+  // guarda num ref: um setState lá a cada tecla repintaria a conversa inteira.
+  const aoContexto = useRef(onContexto);
+  aoContexto.current = onContexto;
+  const selecaoAtiva =
+    selecao !== null && abaAtiva !== null && selecao.chave === abaAtiva.chave
+      ? selecao.selecao
+      : null;
+  const sujaAtiva = abaAtiva !== null && abaAtiva.texto !== abaAtiva.gravado;
+  const caminhosAbertos = [...new Set(abas.map((aba) => aba.caminho))];
+  const chaveDosAbertos = caminhosAbertos.join("|");
+  useEffect(() => {
+    if (!partilhar || abaAtiva === null) {
+      aoContexto.current(null);
+      return;
+    }
+    aoContexto.current({
+      arquivo: abaAtiva.caminho,
+      linha: cursor?.linha ?? 1,
+      coluna: cursor?.coluna ?? 1,
+      selecao: selecaoAtiva,
+      abertas: caminhosAbertos,
+      sujo: sujaAtiva,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partilhar, abaAtiva?.caminho, cursor, selecaoAtiva, chaveDosAbertos, sujaAtiva]);
+  useEffect(() => () => aoContexto.current(null), []);
+  useEffect(() => {
+    localStorage.setItem(CHAVE_PARTILHAR, partilhar ? "1" : "0");
+  }, [partilhar]);
+
   // A ordem das abas é estado do projeto: o Rust guarda a lista, a tela só fala.
   // O diff fica fora — ele é uma leitura do git de agora, e reabrir a janela com
   // uma aba de anteontem mostraria um estado que já morreu.
@@ -267,6 +322,43 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
     },
     [],
   );
+
+  async function pedirEdicao() {
+    const alvo = pedindo;
+    const aba = alvo ? abasRef.current.find((item) => item.chave === alvo.chave) : undefined;
+    if (!alvo || !aba || gerando) return;
+    setGerando(true);
+    setErro(null);
+    try {
+      const texto = await api.ideEditar({
+        caminho: aba.caminho,
+        linguagem: aba.linguagem,
+        instrucao,
+        trecho: alvo.trecho,
+        antes: alvo.antes,
+        depois: alvo.depois,
+      });
+      setProposta({
+        chave: alvo.chave,
+        de: alvo.de,
+        ate: alvo.ate,
+        trecho: alvo.trecho,
+        texto,
+        n: Date.now(),
+      });
+      setPedindo(null);
+    } catch (cause) {
+      setErro(message(cause));
+    } finally {
+      setGerando(false);
+    }
+  }
+
+  function cancelarEdicao() {
+    // O motor está reservado para o pedido: o mesmo Parar do chat o solta.
+    if (gerando) void api.chatCancel();
+    setPedindo(null);
+  }
 
   async function reler(chave: string) {
     const aba = abasRef.current.find((item) => item.chave === chave);
@@ -510,6 +602,37 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
     },
     [],
   );
+
+  /// O arquivo que a conversa manda abrir. Se o git o vê mudado, a aba é o diff
+  /// da mudança no trabalho — é isso que se revisa depois do agente; fora de um
+  /// repositório, ou sem mudança, é o próprio arquivo.
+  const abrirDaConversa = useCallback(
+    async (caminho: string) => {
+      const raizAtual = raizRef.current;
+      if (raizAtual) {
+        const git = await api.gitEstado().catch(() => null);
+        const alvo = chaveDeCaminho(caminho);
+        const mudanca = git?.repo
+          ? git.mudancas
+              .filter((m) => chaveDeCaminho(absolutoDaRaiz(raizAtual, m.caminho)) === alvo)
+              .sort((a, b) => Number(a.origem === "I") - Number(b.origem === "I"))[0]
+          : undefined;
+        if (mudanca) {
+          await abrirDiff(mudanca);
+          return;
+        }
+      }
+      await abrir(caminho);
+    },
+    [abrir, abrirDiff],
+  );
+
+  const atendido = useRef(0);
+  useEffect(() => {
+    if (!pronto || pedido === null || pedido.n === atendido.current) return;
+    atendido.current = pedido.n;
+    void abrirDaConversa(pedido.caminho);
+  }, [pronto, pedido, abrirDaConversa]);
 
   // Encenar, desencenar, commitar, gravar: qualquer um deles muda o que as duas
   // colunas mostram. As abas de diff relêem os próprios lados; a do arquivo fica
@@ -899,6 +1022,37 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
               </button>
             </div>
           )}
+          {pedindo !== null && pedindo.chave === abaAtiva?.chave && (
+            <form
+              className="ide-assistente"
+              aria-label={t("ide.editarComAssistente")}
+              onSubmit={(evento) => {
+                evento.preventDefault();
+                void pedirEdicao();
+              }}
+            >
+              <Icon name="spark" />
+              <input
+                className="ide-assistente-campo"
+                autoFocus
+                value={instrucao}
+                disabled={gerando}
+                placeholder={t("ide.editarPlaceholder")}
+                onChange={(evento) => setInstrucao(evento.target.value)}
+                onKeyDown={(evento) => {
+                  if (evento.key === "Escape") {
+                    evento.preventDefault();
+                    evento.stopPropagation();
+                    cancelarEdicao();
+                  }
+                }}
+              />
+              {gerando && <span className="ide-assistente-estado">{t("ide.editarGerando")}</span>}
+              <button type="button" className="ide-mini" onClick={cancelarEdicao}>
+                {t("ide.editarCancelar")}
+              </button>
+            </form>
+          )}
           {abaAtiva?.tipo === "diff" ? (
             <DiffDeCodigo
               chave={abaAtiva.chave}
@@ -930,6 +1084,19 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
                 )
               }
               onCursor={(linha, coluna) => setCursor({ linha, coluna })}
+              onSelecao={(marcada) =>
+                setSelecao(marcada === null ? null : { chave: abaAtiva.chave, selecao: marcada })
+              }
+              onPerguntar={onPerguntar}
+              onEditar={(alvo) => {
+                setInstrucao("");
+                setPedindo({ ...alvo, chave: abaAtiva.chave });
+              }}
+              proposta={proposta?.chave === abaAtiva.chave ? proposta : null}
+              onPropostaFim={(como) => {
+                setProposta(null);
+                if (como === "trecho-mudou") setErro(t("ide.editarTrechoMudou"));
+              }}
               onSalvar={() => void salvar(abaAtiva.chave)}
             />
           ) : (
@@ -1079,9 +1246,28 @@ export function Ide({ onPedir, pasta, onPasta }: Props) {
               </button>
               <button
                 type="button"
+                className={partilhar ? "ide-status-item is-ativo" : "ide-status-item"}
+                aria-pressed={partilhar}
+                title={partilhar ? t("ide.partilharSim") : t("ide.partilharNao")}
+                onClick={() => setPartilhar((atual) => !atual)}
+              >
+                <Icon name="eye" />
+                {partilhar &&
+                  (selecaoAtiva
+                    ? t("ide.assistenteVeLinhas", {
+                        de: selecaoAtiva.de,
+                        ate: selecaoAtiva.ate,
+                      })
+                    : t("ide.assistenteVe"))}
+              </button>
+              <button
+                type="button"
                 className="ide-status-item"
                 title={t("ide.perguntarSobre")}
-                onClick={() => onPedir(`/${abaAtiva.nome} `)}
+                onClick={() => {
+                  setPartilhar(true);
+                  onPerguntar();
+                }}
               >
                 <Icon name="conversa" />
               </button>

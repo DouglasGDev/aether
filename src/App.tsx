@@ -2,6 +2,8 @@ import { Component, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRe
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { AppMenu, type Marca } from "./components/AppMenu";
 import { type TelaAjuste } from "./lib/telas";
+import { AbrirNaIde } from "./lib/ide";
+import { FaixaOpencode } from "./components/FaixaOpencode";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { ArgumentForm } from "./components/ArgumentForm";
@@ -23,6 +25,7 @@ import type {
   AgendaEvento,
   AgenteEvento,
   AgentMode,
+  ContextoIde,
   AjustesGeracao,
   BancadaEvento,
   BancadaRodada,
@@ -190,6 +193,15 @@ export default function App() {
   const [bancos, setBancos] = useState<ConexaoBanco[]>([]);
 
   const [query, setQuery] = useState("");
+  /// Sobe a cada Ctrl+Alt+I do editor: a barra de pedido pega o foco.
+  const [focoPedido, setFocoPedido] = useState(0);
+  /// O que a IDE mostra agora. Ref e não estado: muda a cada tecla do editor, e
+  /// só é lido no instante do envio.
+  const contextoIde = useRef<ContextoIde | null>(null);
+  const definirContextoIde = useCallback((contexto: ContextoIde | null) => {
+    contextoIde.current = contexto;
+  }, []);
+  const [pedidoIde, setPedidoIde] = useState<{ caminho: string; n: number } | null>(null);
   const [anexos, setAnexos] = useState<AnexoChat[]>([]);
   const [processandoAnexos, setProcessandoAnexos] = useState(false);
   const [chosen, setChosen] = useState<ToolInfo | null>(null);
@@ -267,6 +279,10 @@ export default function App() {
   /// Chama-se `ide` e não `bancada` porque a bancada deste app já tem dono: é a
   /// folha de medição que roda os casos (`bancada.titulo`).
   const [palco, setPalco] = useState<"orbe" | "grafo" | "ide">("orbe");
+  const abrirNaIde = useCallback((caminho: string) => {
+    setPalco("ide");
+    setPedidoIde((anterior) => ({ caminho, n: (anterior?.n ?? 0) + 1 }));
+  }, []);
   /// Qual sinapse disparou no turno em curso, keyed pelo nome qualificado que o
   /// núcleo cobra — a mesma identidade que o fio tem no desenho.
   const [disparos, setDisparos] = useState<Record<string, Disparo>>({});
@@ -1875,7 +1891,8 @@ export default function App() {
     }
     setTalking(true);
     try {
-      const outcome = await api.chatSend(mensagemComAnexos);
+      // A IDE zera este ref ao desmontar: fora do palco dela, nada vai junto.
+      const outcome = await api.chatSend(mensagemComAnexos, contextoIde.current);
       if (sequencia !== submissao.current || turnoEmCurso.current?.sequencia !== sequencia) {
         return;
       }
@@ -2295,7 +2312,9 @@ export default function App() {
               <Suspense fallback={<p className="sheet-note">{t("geral.carregando")}</p>}>
                 <Ide
                   pasta={chats.conversas.find((c) => c.id === chatVista)?.pasta ?? null}
-                  onPedir={(texto) => setQuery((atual) => `${atual}${texto}`)}
+                  onContexto={definirContextoIde}
+                  pedido={pedidoIde}
+                  onPerguntar={() => setFocoPedido((n) => n + 1)}
                   onPasta={() => void aoAdotarPasta()}
                 />
               </Suspense>
@@ -2336,14 +2355,16 @@ export default function App() {
               onClose={() => setResult(null)}
             />
           ) : turns.length > 0 || rodada !== null ? (
-            <Conversation
-              turns={turns}
-              aguardando={pending.length > 0}
-              rodada={rodada}
-              totalDeCasos={bancadaCasos.length}
-              onAbrirRodada={aoAbrirBancada}
-              onDispensarRodada={aoDispensarRodada}
-            />
+            <AbrirNaIde.Provider value={abrirNaIde}>
+              <Conversation
+                turns={turns}
+                aguardando={pending.length > 0}
+                rodada={rodada}
+                totalDeCasos={bancadaCasos.length}
+                onAbrirRodada={aoAbrirBancada}
+                onDispensarRodada={aoDispensarRodada}
+              />
+            </AbrirNaIde.Provider>
           ) : capabilities.length > 0 ? (
             <CapabilityCards
               tools={capabilities}
@@ -2358,6 +2379,8 @@ export default function App() {
             </p>
           )}
         </div>
+
+        <FaixaOpencode />
 
         {(tarefas.correndo !== null || tarefas.pendentes.length > 0) && (
           <div className="tarefas-fila" aria-label={t("tarefas.titulo")}>
@@ -2420,6 +2443,7 @@ export default function App() {
           onAjustarVisao={() => setShowVision(true)}
           atalhos={atalhos}
           mencoes={mencoes}
+          foco={focoPedido}
         />
 
         {/* No palco do grafo os cartões já são esta faixa: um servidor aparece

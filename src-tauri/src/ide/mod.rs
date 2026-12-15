@@ -12,7 +12,9 @@
 //! continuam em `local/`. O que mora aqui é o que a tela pede.
 
 pub mod arvore;
+pub mod assistente;
 pub mod busca;
+pub mod contexto;
 pub mod git;
 pub mod problemas;
 pub mod projeto;

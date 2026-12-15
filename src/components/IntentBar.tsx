@@ -53,6 +53,8 @@ interface Props {
   onAjustarVisao: () => void;
   atalhos: Atalho[];
   mencoes: Mencao[];
+  /** Cada mudança deste número pede o foco do campo. */
+  foco?: number;
 }
 
 /// Uma linha da folha. O atalho age e limpa a barra; a menção só escreve.
@@ -87,6 +89,7 @@ export function IntentBar({
   onAjustarVisao,
   atalhos,
   mencoes,
+  foco = 0,
 }: Props) {
   const t = useT();
   const raiz = useRef<HTMLFormElement | null>(null);
@@ -162,6 +165,10 @@ export function IntentBar({
     if (topo < 0) quadro.scrollTop += topo;
     else if (fim > 0) quadro.scrollTop += fim;
   }, [ativo, folha]);
+
+  useEffect(() => {
+    if (foco > 0) campo.current?.focus();
+  }, [foco]);
 
   useEffect(() => {
     if (posicao.current === null) return;

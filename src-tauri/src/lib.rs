@@ -362,6 +362,8 @@ pub fn run() {
             commands::opencode_binario_apontar,
             commands::opencode_cadeia,
             commands::opencode_instalar,
+            commands::opencode_garantir,
+            commands::ide_editar,
             commands::opencode_abrir,
             commands::opencode_fechar,
             commands::opencode_saida,

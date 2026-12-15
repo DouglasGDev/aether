@@ -296,3 +296,163 @@ dono pediu, não o atalho de antes), `opencode.json` com `braco = placa` — a e
 não fala com fora —, o modelo grátis provado guardado para o próximo clique não re-sondar, e o
 binário apontado. Nenhum filho ficou de pé e a ponte foi fechada; um clique em «Local» devolve o
 turno ao motor de sempre.
+
+## 10. O opencode sempre presente: achar onde estiver, instalar se faltar (2026-12-14)
+
+Pedido do dono: «lembrando que tem que ter opencode, verificar se ta instalado em algum lugar se
+não tiver, instala, enfim, userfriendly». Até aqui a §9 deixava instalar como botão dentro da
+folha do servidor — decisão escrita como «um clique que baixa 213 MB sem a pessoa autorizar é
+gambiarra». O dono autorizou: a rota agora instala sozinha, e a frase antiga foi trocada no código
+(`Maquina::erguer`, `ServerDialog.tsx`, `opencode_cadeia`, `rota_do_turno`) em vez de ficar
+mentindo ao lado da mudança.
+
+**O que a máquina tinha, medido antes de mexer.** O `opencode` existia em dois lugares:
+`%USERPROFILE%\.opencode\bin\opencode.exe` (instalador oficial, responde `1.14.48`) e o global do
+npm em `%APPDATA%\npm` (o aninhado da plataforma responde `1.19.6`). O primeiro **não está no
+`PATH`** do usuário, e o Aether só achava algum porque o caminho estava apontado à mão em
+`opencode.json`. Uma máquina nova com o instalador oficial ficaria «ausente».
+
+**Achar.** `casas_conhecidas` (`opencode.rs:280`) é uma lista fixa — instalador oficial
+(`~/.opencode/bin`), bun, scoop, o global do npm (`%APPDATA%\npm`) e, fora do Windows,
+`~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/opt/homebrew/bin` —, somada aos
+candidatos depois do `PATH` (`:268`), com o mesmo quarteto de caminhos do pacote npm em cada uma.
+Não é varredura: é onde os instaladores conhecidos escrevem.
+
+**A versão é a medida, não a última.** `VERSAO = "1.19.6"` (`opencode.rs:71`). O GitHub já publica
+uma linha `v2.5.1`; o `latest` do npm, lido em 2026-12-14, é `1.19.6`, a mesma em que a §7 mediu
+as variáveis, o `serve` e a config injetada. O npm instala `opencode-ai@1.19.6`
+(`argumentos_do_npm`, `:437`) — antes ia sem número e pegaria o que viesse.
+
+**Instalar sem Node.** `instalar` tenta o npm primeiro (`:552`); sem Node, ou com o npm
+recusando, baixa o release oficial `v1.19.6` (`url_do_release`, `:448`, nome do arquivo lido na API
+do GitHub: `opencode-windows-x64.zip`, 81 943 749 B) e descompacta com o `tar.exe` do `System32`
+(`tar_do_sistema`, `:457`) — o bsdtar do Windows abre zip, o `tar` do Git Bash não, por isso é
+chamado pelo caminho. `baixar_release` (`:467`) deixa o binário em `<raiz>/bin`, o primeiro lugar que
+a procura olha, e apaga o arquivo baixado no fim, dando certo ou não. Medido: o zip traz só
+`opencode.exe` (213 026 184 B) na raiz.
+
+**Garantir na abertura.** `Maquina::garantir` (`opencode.rs:2186`) procura e, sem um binário que
+responda versão, instala; cada fase sai em `opencode-garantia` (`:2408`, `Garantia` em `:2413`).
+`garantir_opencode` (`commands.rs:750`) segura a mesma trava do botão «Instalar» — dois npm na
+mesma pasta brigam pelo `node_modules`. Quem chama é a tela, ao montar: `FaixaOpencode`
+(`src/components/FaixaOpencode.tsx`, montada em `App.tsx:2383`), que escuta antes de pedir para
+não perder a primeira fase. Achado de primeira, **a faixa não aparece**; instalando, mostra a
+última linha do npm ou do download; instalado, diz a versão por 6 s; falhando, diz o motivo com
+«Tentar de novo». O botão da folha do servidor continua como refazer à mão.
+
+### 10.1 Provas
+
+| teste | o que prova |
+| --- | --- |
+| `os_lugares_dos_instaladores_conhecidos_entram_na_procura` (`opencode.rs:2470`) | a lista e a fiação: `~/.opencode/bin/opencode.exe` real está em `candidatos` |
+| `a_instalacao_pede_a_versao_medida_e_nao_a_ultima` (`:2490`) | `opencode-ai@1.19.6`, sem `--global`, e a URL `v1.19.6/opencode-windows-x64.zip` |
+| `a_fase_da_garantia_tem_a_forma_que_a_tela_le` (`:2513`) | o JSON `{"fase":"pronto","versao",…}` que `FaixaOpencode` lê |
+| `o_release_oficial_baixa_extrai_e_responde_a_versao` (`:2530`, `#[ignore]`, rede) | baixou, extraiu e a procura achou `1.19.6` em `<raiz>/bin`, sem o zip no disco — **passou em 4,69 s** com `--ignored` |
+
+Mutações, cada uma aplicada (contagem 1 no grep) e revertida com md5 conferido: **M-O1** tirar
+`casas_conhecidas` de `candidatos` → só o primeiro teste vermelho; **M-O2** `PACOTE` sem versão →
+só o segundo; **M-O3** `tag = "etapa"` no lugar de `"fase"` → só o terceiro.
+
+Gates: `cargo test --lib` → **1.438 passaram, 1 falhou, 35 ignorados**, 0 avisos; a falha é a
+mesma de `IDE.md` §16.1 (`cabecalho`, o `gemma-4-12b-it-Q6_K.gguf` regravado no disco), sem
+relação com esta passada. `npm run build` → entrada 119.004 B ≤ 160.000 B. i18n: 1.800 chaves em
+cada língua, zero de um lado só, zero placeholders divergentes.
+
+**Não medido.** A instalação pelo npm não foi refeita aqui (o `opencode` desta máquina já existe,
+e a garantia o acha sem instalar); o `.tar.gz` do Linux e o zip do macOS não foram abertos —
+o nome do arquivo veio da API do GitHub, a forma do conteúdo não. Uma versão **mais nova** que a
+medida (a linha 2.x) é aceita como está: quem a instalou escolheu, e ela também não foi medida.
+
+**A mais velha não passa.** A `1.14.48` de `~/.opencode/bin` responde versão, mas fala uma
+superfície que a §7 não mediu. `garantir` compara número a número (`mais_velha`, `opencode.rs:431`;
+a regra em `:2201`) e, achando só uma mais velha, instala a medida na pasta do aplicativo, que a
+procura olha antes do `PATH` e das casas conhecidas. O binário **apontado à mão** fica de fora da
+regra: ele vence a procura, e reinstalar por cima dele seria baixar a cada abertura algo que nunca
+seria usado. Prova: `a_versao_mais_velha_que_a_medida_e_reconhecida` (`:2503`) — com `1.100.0`,
+que só número a número fica depois de `1.19.6`; **M-O4** (comparar o texto em vez dos números)
+avermelhou só ele, e foi revertida com md5 conferido.
+
+## 11. Por que a rota ficou lenta, e a sessão que passa a durar (2026-12-14)
+
+Pedido do dono: «revisa pq fica tão lento pra responder, antes não tinha isso». O que mudou não
+foi o motor: desde 13/12 `visao.json` está com `ativo = "opencode"` (§9), então toda pergunta
+passa pelo agente do `opencode` antes de chegar à placa.
+
+**Medido no registro (`acoes.sqlite`, linhas `completar` da ponte; só números).** Os primeiros
+pedidos de cada pergunta — **2 mensagens**, sistema e usuário — cresceram de 74 KB / 18.110
+tokens (13/12 10:05, 11,3 s) para 217–268 KB / 54.657–64.756 tokens, 36 a 64 s cada. Às 14:17 de
+hoje seis falharam em 0,1 s com 268.427 B: não cabiam na janela de 65.536. Na pergunta das 20:06, o
+primeiro pedido levou 51,2 s (58.935 tokens), o segundo 44,4 s, e depois vieram **35 chamadas de
+ferramenta seguidas** de ~3,5 s cada, com a entrada subindo de 59.250 a 64.668 tokens: três minutos
+para uma pergunta.
+
+**A causa, no código.** `Rota::gerar` mandava `prompt.texto` — o prompt que o laço do Aether
+renderiza, com o prompt de sistema, as ferramentas do Aether e **a conversa inteira** — como uma
+mensagem só, numa **sessão nova a cada pedido** (`POST /session`). O que crescia dia a dia era a
+conversa: 400 mensagens. O `opencode` ainda soma o prompt e as 11 ferramentas dele, e a janela cheia
+deixa o agente dele sem espaço para trabalhar.
+
+**A correção.** Uma sessão do `opencode` por conversa do Aether, que dura entre os turnos:
+`Continuidade` (`opencode.rs:1433`) e o mapa `Sessoes` (`:1424`, chave `url do filho|conversa`, na
+`Maquina`), entregues por `rota_da_conversa` (`:2444`). Numa sessão conhecida e viva
+(`sessao_existe`, `:1577`, um `GET /session/{id}` no cliente de controle) vai **só o pedido novo**,
+com os blocos vivos colados (memória e IDE); numa sessão nova vai antes a abertura
+(`sessao_da_conversa`, `:1588`). A abertura é montada em `continuidade_do_turno`
+(`commands.rs:2100`): pastas, resumo e as últimas `TROCAS_NA_ABERTURA = 6` trocas (`:2095`), cada uma
+cortada em 1.500 caracteres — o bastante para um filho recém-nascido não recomeçar do zero, sem
+reenviar o histórico. Uma segunda volta no mesmo turno manda só o que o laço acrescentou. A sonda
+(`provar`) não tem conversa e continua como era: sessão nova, prompt inteiro. O histórico da
+sessão passa a ser do `opencode`, que o resume quando enche.
+
+### 11.1 Provas
+
+- `a_conversa_continua_a_mesma_sessao_e_manda_so_o_pedido_novo` (`opencode.rs:3464`), contra o
+  filho falso, que agora guarda o corpo de cada `POST .../message`: duas perguntas, **um**
+  `POST /session`; a primeira leva abertura e pedido, a segunda só o pedido; o texto renderizado
+  inteiro não chega ao filho em nenhuma.
+- `a_rota_recebe_o_pedido_e_so_as_ultimas_trocas_na_abertura` (`commands.rs:4201`): pedido com os
+  blocos colados; abertura com pastas e resumo, sem o prompt de sistema, sem o pedido de agora, com
+  6 trocas e a longa cortada.
+
+Mutações, aplicadas (contagem 1) e revertidas com md5 conferido: **M-R1** esquecer a sessão
+conhecida → só o primeiro vermelho; **M-R2** voltar a mandar `prompt.texto` → só o primeiro; **M-R3**
+`TROCAS_NA_ABERTURA = 60` → só o segundo.
+
+Gates: `cargo test --lib` → **1.442 passaram, 1 falhou, 35 ignorados**, 0 avisos (a falha é a do
+`cabecalho`, `IDE.md` §16.1); `npm run build` → entrada 119.004 B; i18n 1.804 chaves em cada língua,
+zero de um lado só, zero placeholders divergentes.
+
+**Não medido.** Nenhuma pergunta real foi feita pela rota depois da correção — escreveria na
+conversa dele. O piso esperado é o da primeira linha medida acima (18 mil tokens, 11 s, numa
+sessão nova) e, nas perguntas seguintes, só o pedido novo sobre o prefixo da sessão; o número de
+verdade é o próximo `completar` do registro. As 35 chamadas seguidas são do agente do `opencode`,
+não do Aether: a janela cheia é a suspeita mais forte, mas isso só a próxima medição confirma.
+`sessao_existe` não tem teste que a derrube (o filho falso responde 2xx a qualquer `GET`). Editar
+ou apagar mensagens no Aether não reescreve a sessão do `opencode`.
+
+### 11.2 O eco que a sessão nova herdou (2026-12-14, 21:22)
+
+A primeira pergunta depois da correção mediu o que se esperava da velocidade — **1 pedido,
+12.647 tokens de entrada, 7,1 s** (contra 58.935 tokens e 3 minutos às 20:06) — e voltou com 5
+tokens que a guarda de eco recusou. A causa estava na abertura: as 6 últimas trocas desta conversa
+são a cadeia contaminada do `ECO.md` §1 (índices 394–399: `ROTAGRATIS2`, `ROTAGRATIS3`,
+`ROTAGRATIS4`), e a sessão nova as leu como exemplo.
+
+Duas regras novas:
+
+- A abertura não leva eco: uma resposta que é eco de outra anterior fica fora das trocas, pela
+  mesma `session::eco` da guarda (`commands.rs:2124`; `eco` passou a `pub(crate)`). Os pedidos da
+  pessoa ficam — o de trabalho dele («no k perdeu efeito…») é justamente o que a sessão precisa ler.
+- Turno recusado esquece a sessão: o Aether não grava o eco, mas a sessão do `opencode` já o guardou
+  como resposta dela, e a pergunta seguinte continuaria dali. Na falha de um turno pela rota,
+  `esquecer_sessao` (`opencode.rs:2438`, chamado em `commands.rs:2636`) tira o vínculo daquela
+  conversa em qualquer filho, e a próxima pergunta abre sessão nova, já com a abertura sem ecos.
+
+Provas: `a_abertura_da_rota_nao_leva_a_cadeia_de_eco` (`commands.rs:4236`, com a cauda medida) e
+`esquecer_a_sessao_tira_so_a_da_conversa` (`opencode.rs:3503`, a conversa `c10` vizinha de `c1`
+fica). **M-E1** (o filtro devolvendo sempre `true`) e **M-E2** (`esquecer_sessao` sem efeito)
+avermelharam cada um só o seu, e foram revertidas com md5 conferido. O teste do §11.1 usava
+«resposta 0»…«resposta 19», que a regra calibrada chama de eco com razão (10 de 11 caracteres de
+prefixo comum): os dados do teste foram trocados por respostas que não se repetem, e a regra ficou
+como estava. A chamada de `esquecer_sessao` no turno não tem teste próprio — é fiação, e o que a
+prova é a próxima pergunta dele pela rota.

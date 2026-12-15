@@ -28,6 +28,7 @@ import type {
   FilaGit,
   FolhaDaArvore,
   LoteDoVigia,
+  ContextoIde,
   SituacaoDoVigia,
   NomesEncontrados,
   OriginalGit,
@@ -47,6 +48,7 @@ import type {
   PainelFontes,
   FonteCadastro,
   DescobertaOpencode,
+  GarantiaOpencode,
   ServindoOpencode,
   Braco,
   PreferenciasOpencode,
@@ -134,7 +136,16 @@ export const api = {
     invoke<string>("vision_local_descrever", { imagens, pergunta }),
   chatReset: () => invoke<void>("chat_reset"),
   chatCancel: () => invoke<void>("chat_cancel"),
-  chatSend: (text: string) => invoke<TurnOutcome>("chat_send", { text }),
+  ideEditar: (pedido: {
+    caminho: string;
+    linguagem: string;
+    instrucao: string;
+    trecho: string;
+    antes: string;
+    depois: string;
+  }) => invoke<string>("ide_editar", { pedido }),
+  chatSend: (text: string, ide: ContextoIde | null = null) =>
+    invoke<TurnOutcome>("chat_send", { text, ide }),
   imagemOcr: (imagem: string) => invoke<string>("imagem_ocr", { imagem }),
   visaoEstado: () => invoke<VisionSettings>("visao_estado"),
   visaoSalvar: (base: string, modelo: string, chave?: string) =>
@@ -255,6 +266,7 @@ export const api = {
     invoke<DescobertaOpencode>("opencode_binario_apontar", { caminho }),
   opencodeCadeia: () => invoke<CadeiaOpencode>("opencode_cadeia"),
   opencodeInstalar: () => invoke<DescobertaOpencode>("opencode_instalar"),
+  opencodeGarantir: () => invoke<GarantiaOpencode>("opencode_garantir"),
   opencodeAbrir: () => invoke<ServindoOpencode>("opencode_abrir"),
   opencodeFechar: () => invoke<boolean>("opencode_fechar"),
   opencodePerguntar: (texto: string) =>
@@ -409,6 +421,13 @@ export function onModelEvent(
 /** As linhas do npm durante a instalação da rota, na mesma janela que as mostra. */
 export function onOpencodeEvent(handler: (linha: string) => void): Promise<UnlistenFn> {
   return listen<string>("opencode-event", (event) => handler(event.payload));
+}
+
+/** As fases da garantia do opencode: procurar, instalar, pronto ou falhou. */
+export function onOpencodeGarantia(
+  handler: (fase: GarantiaOpencode) => void,
+): Promise<UnlistenFn> {
+  return listen<GarantiaOpencode>("opencode-garantia", (event) => handler(event.payload));
 }
 
 export function onServerEvent(

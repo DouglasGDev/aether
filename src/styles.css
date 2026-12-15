@@ -3223,6 +3223,25 @@ details[open] > .talk-tool-head .talk-tool-seta {
   font-variant-numeric: tabular-nums;
 }
 
+.card-ide {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  color: var(--tone);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.card-ide:hover {
+  background: color-mix(in srgb, var(--tone) 18%, transparent);
+}
+
 .card-icon .icon,
 .card-row .icon,
 .card-move .icon,
@@ -8985,4 +9004,38 @@ button.ide-status-item.is-ativo {
 
 .ide-fitape.is-ativo {
   color: var(--accent);
+}
+
+/* Editar com o assistente: o campo do pedido e a barra da revisão ficam acima do
+   editor, na mesma coluna, como a fita de conflito. */
+.ide-assistente {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.ide-assistente > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.ide-assistente-campo {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--glass-soft);
+  color: var(--text);
+  font: inherit;
+}
+
+.ide-assistente-estado {
+  color: var(--muted);
+  white-space: nowrap;
 }

@@ -1105,6 +1105,7 @@ pub fn instalar(app: &AppHandle, caminho: PathBuf) -> Result<()> {
                             Arc::clone(&opencode),
                             cartao.conversa.clone(),
                             texto,
+                            None,
                             reserva,
                         );
                         match handle.await {
@@ -1290,6 +1291,7 @@ async fn avisar_o_pai(
         opencode,
         pai.clone(),
         texto,
+        None,
         reserva,
     );
     let _ = handle.await;

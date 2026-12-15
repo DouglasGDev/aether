@@ -16,8 +16,10 @@
 //! aplicativo ganhou na abertura (`<dados locais>/opencode`).
 //!
 //! Antes de instalar qualquer coisa ela procura, e a procura é por caminhos fixos —
-//! a raiz do aplicativo e o `PATH`, na ordem em que o sistema os lê. Varredura de
-//! disco atrás de um executável não é descoberta, é bisbilhotice.
+//! a raiz do aplicativo, o `PATH` e as pastas onde os instaladores conhecidos deixam
+//! o binário (`casas_conhecidas`). Varredura de disco atrás de um executável não é
+//! descoberta, é bisbilhotice. Não achando, ela instala sozinha na abertura
+//! (`Maquina::garantir`): pelo npm, ou sem Node pelo release oficial.
 //!
 //! # O conserto que a rota faz de fato
 //!
@@ -61,6 +63,12 @@ use tokio::process::{Child, Command};
 
 /// O pacote npm que traz o `opencode`.
 pub const PACOTE: &str = "opencode-ai";
+
+/// A versão que a rota instala. É a medida: as variáveis de ambiente, o `serve` e a
+/// config injetada foram lidos na superfície desta, e é também o `latest` do npm em
+/// 2026-12-14. O GitHub já publica uma linha 2.x; instalar sem número traria o que
+/// ninguém mediu.
+pub const VERSAO: &str = "1.19.6";
 
 /// A pasta do aplicativo onde a rota instala, quando instala.
 pub const PASTA: &str = "opencode";
@@ -252,6 +260,43 @@ fn candidatos(raiz: &Path, apontado: &str) -> Vec<PathBuf> {
             }
         }
     }
+    // Os lugares onde os instaladores conhecidos deixam o binário e que não precisam
+    // estar no `PATH` de quem abriu o aplicativo por um atalho. Medido nesta máquina:
+    // `~/.opencode/bin`, do instalador oficial, fora do `PATH` do usuário.
+    let casa = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+    for pasta in casas_conhecidas(casa.as_deref(), roaming.as_deref()) {
+        empurra(pasta.join(nome_do_binario()));
+        for caminho in binarios(&pasta) {
+            empurra(caminho);
+        }
+    }
+    lista
+}
+
+/// As pastas de instalação conhecidas, a partir da casa do usuário. Lista fixa, não
+/// procura: o instalador oficial, o global do npm, bun, scoop e os `bin` de usuário
+/// de Linux e macOS.
+fn casas_conhecidas(casa: Option<&Path>, roaming: Option<&Path>) -> Vec<PathBuf> {
+    let mut lista = Vec::new();
+    if let Some(casa) = casa {
+        lista.push(casa.join(".opencode").join("bin"));
+        lista.push(casa.join(".bun").join("bin"));
+        if cfg!(windows) {
+            lista.push(casa.join("scoop").join("shims"));
+        } else {
+            lista.push(casa.join(".local").join("bin"));
+            lista.push(casa.join(".npm-global").join("bin"));
+        }
+    }
+    if cfg!(windows) {
+        if let Some(roaming) = roaming {
+            lista.push(roaming.join("npm"));
+        }
+    } else {
+        lista.push(PathBuf::from("/usr/local/bin"));
+        lista.push(PathBuf::from("/opt/homebrew/bin"));
+    }
     lista
 }
 
@@ -374,6 +419,118 @@ pub async fn descobrir(raiz: &Path, apontado: &str) -> Descoberta {
     }
 }
 
+/// O arquivo do release oficial para esta plataforma: o mesmo nome do pacote npm de
+/// plataforma, com a extensão que o release usa (zip no Windows e macOS, tar.gz no
+/// Linux).
+fn arquivo_do_release() -> String {
+    let extensao = if cfg!(target_os = "linux") { "tar.gz" } else { "zip" };
+    format!("{}.{extensao}", pacote_da_plataforma())
+}
+
+/// `a` vem antes de `b`, número a número. Um pedaço que não é número conta zero.
+fn mais_velha(a: &str, b: &str) -> bool {
+    let numeros = |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    numeros(a) < numeros(b)
+}
+
+/// Não é `--global`, e a versão vai escrita: ver [`VERSAO`].
+fn argumentos_do_npm(raiz: &Path) -> Vec<String> {
+    vec![
+        "install".to_string(),
+        "--prefix".to_string(),
+        raiz.display().to_string(),
+        "--no-audit".to_string(),
+        "--no-fund".to_string(),
+        format!("{PACOTE}@{VERSAO}"),
+    ]
+}
+
+fn url_do_release() -> String {
+    format!(
+        "https://github.com/anomalyco/opencode/releases/download/v{VERSAO}/{}",
+        arquivo_do_release()
+    )
+}
+
+/// O `tar` do sistema. No Windows é o bsdtar de `System32`, que abre zip — chamado
+/// pelo caminho, nunca pelo `PATH`, onde o `tar` do Git Bash não abre zip.
+fn tar_do_sistema() -> PathBuf {
+    if cfg!(windows) {
+        let sistema = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        return PathBuf::from(sistema).join("System32").join("tar.exe");
+    }
+    PathBuf::from("tar")
+}
+
+/// Baixa o binário do release oficial para `<raiz>/bin`, o primeiro lugar que a
+/// procura olha. O arquivo baixado sai do disco ao fim, dê certo ou não.
+async fn baixar_release(raiz: &Path, cancel: &AtomicBool, on_line: &mut impl FnMut(&str)) -> Result<()> {
+    let destino = raiz.join("bin");
+    std::fs::create_dir_all(&destino).with_context(|| {
+        tr("erros.opencodePasta", &[("caminho", &destino.display().to_string())])
+    })?;
+    let pacote = raiz.join(arquivo_do_release());
+    let resultado = async {
+        let falha = |e: &dyn std::fmt::Display| {
+            anyhow!(tr("erros.opencodeBaixar", &[("url", &url_do_release()), ("detalhe", &e.to_string())]))
+        };
+        let cliente = reqwest::Client::builder()
+            .user_agent(concat!("Aether/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| falha(&e))?;
+        let resposta = cliente
+            .get(url_do_release())
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| falha(&e))?;
+        let total = resposta.content_length().unwrap_or(0);
+        let mut arquivo = std::fs::File::create(&pacote).map_err(|e| falha(&e))?;
+        let mut fluxo = resposta.bytes_stream();
+        let mut feito = 0u64;
+        let mut ultimo = Instant::now();
+        while let Some(pedaco) = fluxo.next().await {
+            if cancel.load(Ordering::SeqCst) {
+                bail!(tr("erros.pedidoCancelado", &[]));
+            }
+            let pedaco = pedaco.map_err(|e| falha(&e))?;
+            std::io::Write::write_all(&mut arquivo, &pedaco).map_err(|e| falha(&e))?;
+            feito += pedaco.len() as u64;
+            if ultimo.elapsed() >= Duration::from_millis(500) || feito == total {
+                ultimo = Instant::now();
+                on_line(&tr(
+                    "opencode.baixando",
+                    &[
+                        ("feito", &(feito / 1_048_576).to_string()),
+                        ("total", &(total / 1_048_576).to_string()),
+                    ],
+                ));
+            }
+        }
+        drop(arquivo);
+        on_line(&tr("opencode.extraindo", &[]));
+        let mut tar = Command::new(tar_do_sistema());
+        tar.arg("-xf").arg(&pacote).arg("-C").arg(&destino).stdin(Stdio::null());
+        #[cfg(windows)]
+        tar.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: nada de console na tela.
+        let saida = tar.output().await.map_err(|e| falha(&e))?;
+        if !saida.status.success() {
+            return Err(falha(&String::from_utf8_lossy(&saida.stderr)));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let binario = destino.join(nome_do_binario());
+            std::fs::set_permissions(&binario, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| falha(&e))?;
+        }
+        Ok(())
+    }
+    .await;
+    std::fs::remove_file(&pacote).ok();
+    resultado
+}
+
 /// Instala o pacote na raiz do aplicativo e devolve o que a procura achou depois.
 ///
 /// Não é `--global`: a mesma regra do `node_modules` do aplicativo que o instalador
@@ -389,17 +546,23 @@ pub async fn instalar(
     std::fs::create_dir_all(raiz).with_context(|| {
         tr("erros.opencodePasta", &[("caminho", &raiz.display().to_string())])
     })?;
-    let node = crate::mcp::instalador::localizar_node()?;
-    let cli = crate::mcp::instalador::npm_cli(&node)?;
-    let argumentos = vec![
-        "install".to_string(),
-        "--prefix".to_string(),
-        raiz.display().to_string(),
-        "--no-audit".to_string(),
-        "--no-fund".to_string(),
-        PACOTE.to_string(),
-    ];
-    crate::mcp::instalador::rodar_npm(&node, &cli, &argumentos, cancel, &mut on_line).await?;
+    // O npm primeiro, porque é o caminho que já tem conserto conhecido; sem Node, ou
+    // com o npm recusando, o binário do release oficial. Quem não tem Node não pode
+    // ficar sem a rota por causa de uma ferramenta que ele nunca pediu.
+    let pelo_npm = async {
+        let node = crate::mcp::instalador::localizar_node()?;
+        let cli = crate::mcp::instalador::npm_cli(&node)?;
+        let argumentos = argumentos_do_npm(raiz);
+        crate::mcp::instalador::rodar_npm(&node, &cli, &argumentos, cancel, &mut on_line).await
+    }
+    .await;
+    if let Err(erro) = pelo_npm {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(erro);
+        }
+        on_line(&tr("opencode.semNpm", &[("detalhe", &erro.to_string())]));
+        baixar_release(raiz, cancel, &mut on_line).await?;
+    }
     let obtida = descobrir(raiz, apontado).await;
     if obtida.situacao != Situacao::Pronto {
         return Err(anyhow!(tr(
@@ -1248,6 +1411,44 @@ pub struct Rota {
     silencio: Duration,
     janela: usize,
     registro: Arc<crate::registro::Registro>,
+    /// A conversa do Aether que este turno continua, com o mapa de sessões do filho.
+    /// `None` é a sonda: sessão nova e o prompt inteiro, como sempre foi.
+    continuidade: Option<(Sessoes, Continuidade)>,
+    /// Quanto de `prompt.texto` já foi entregue nesta rota. Uma segunda volta no mesmo
+    /// turno manda só o que o laço acrescentou depois disso.
+    enviado: Option<usize>,
+}
+
+/// `url do filho|conversa` → sessão do `opencode`. A url entra na chave porque um
+/// filho novo não conhece as sessões do anterior.
+type Sessoes = Arc<Mutex<std::collections::HashMap<String, String>>>;
+
+/// O que faz o turno de uma conversa continuar a mesma sessão do `opencode`.
+///
+/// Medido no registro de 2026-12-14: mandar o prompt renderizado inteiro, numa sessão
+/// nova a cada pedido, custava 55 a 65 mil tokens de entrada por pergunta (217 a
+/// 268 KB), 40 a 60 s antes da primeira palavra, e às 14:17 nem coube na janela. A
+/// sessão é do `opencode`, que guarda o histórico dela e o resume quando enche; o
+/// Aether manda a cada turno só o que é novo.
+pub struct Continuidade {
+    pub conversa: String,
+    /// O pedido desta volta, com os blocos vivos colados (memória, IDE).
+    pub pedido: String,
+    /// O que uma sessão nova recebe antes do pedido: pastas, resumo e as últimas
+    /// trocas — o bastante para a conversa não recomeçar do zero depois de o filho
+    /// cair, sem reenviar o histórico inteiro.
+    pub abertura: String,
+}
+
+impl Continuidade {
+    /// O texto da primeira mensagem de uma sessão nova.
+    fn primeira(&self) -> String {
+        if self.abertura.trim().is_empty() {
+            self.pedido.clone()
+        } else {
+            format!("{}\n\n{}", self.abertura, self.pedido)
+        }
+    }
 }
 
 impl Rota {
@@ -1303,6 +1504,8 @@ impl Rota {
             controle,
             turno,
             silencio,
+            continuidade: None,
+            enviado: None,
             janela,
             registro,
         })
@@ -1367,6 +1570,41 @@ impl Rota {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| anyhow!(tr("erros.opencodeSessao", &[("detalhe", "sem id")])))
+    }
+
+    /// O filho ainda conhece esta sessão? Um `GET` curto no cliente de controle: o que
+    /// não responde 2xx — apagada, ou um filho que não guardou — recomeça em sessão nova.
+    async fn sessao_existe(&self, sessao: &str) -> bool {
+        let caminho = format!("/session/{sessao}");
+        self.pedido(&self.controle, reqwest::Method::GET, &caminho, None)
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+    }
+
+    /// O texto e a sessão desta volta, numa conversa contínua. Sessão conhecida e viva:
+    /// só o pedido (ou, numa segunda volta do mesmo turno, o que o laço acrescentou).
+    /// Senão: sessão nova com a abertura antes do pedido, e o mapa passa a lembrá-la.
+    async fn sessao_da_conversa(
+        &self,
+        sessoes: &Sessoes,
+        continuidade: &Continuidade,
+        prompt: &str,
+    ) -> Result<(String, String)> {
+        let chave = format!("{}|{}", self.url, continuidade.conversa);
+        let conhecida = trava_estado(sessoes).get(&chave).cloned();
+        if let Some(sessao) = conhecida {
+            if self.sessao_existe(&sessao).await {
+                let texto = match self.enviado {
+                    None => continuidade.pedido.clone(),
+                    Some(n) => prompt.get(n..).unwrap_or_default().to_string(),
+                };
+                return Ok((sessao, texto));
+            }
+        }
+        let sessao = self.sessao().await?;
+        trava_estado(sessoes).insert(chave, sessao.clone());
+        Ok((sessao, continuidade.primeira()))
     }
 
     /// O corpo do pedido de turno: o prompt renderizado entra como uma parte de texto.
@@ -1685,9 +1923,15 @@ impl Gerador for Rota {
         // perderia o emissário no meio do turno.
         let mut emit = emit;
         let andamento = self.runtime.block_on(async {
-            let sessao = self.sessao().await?;
-            self.rodar(&sessao, &prompt.texto, cancel, &mut emit).await
+            let (sessao, texto) = match &self.continuidade {
+                Some((sessoes, continuidade)) => {
+                    self.sessao_da_conversa(sessoes, continuidade, &prompt.texto).await?
+                }
+                None => (self.sessao().await?, prompt.texto.clone()),
+            };
+            self.rodar(&sessao, &texto, cancel, &mut emit).await
         })?;
+        self.enviado = Some(prompt.texto.len());
         Ok(Generation {
             text: andamento.texto,
             // A conta do servidor quando ele a fez, a estimativa quando não: o
@@ -1745,6 +1989,9 @@ pub struct Maquina {
     preferencias: Arc<Mutex<Preferencias>>,
     /// `<config>/opencode.json`: o lugar onde as escolhas de cima são gravadas.
     arquivo: PathBuf,
+    /// A sessão do `opencode` de cada conversa do Aether. Em memória: um filho novo não
+    /// conhece as sessões do anterior, e a chave já leva a url dele.
+    sessoes: Sessoes,
 }
 
 impl Maquina {
@@ -1761,6 +2008,7 @@ impl Maquina {
             raiz,
             preferencias: Arc::new(Mutex::new(carregar_preferencias(&arquivo))),
             arquivo,
+            sessoes: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -2017,6 +2265,38 @@ impl Maquina {
         instalar(&self.raiz, &apontado, cancel, on_line).await
     }
 
+    /// O `opencode` tem de existir: procura nos lugares conhecidos e, não achando um
+    /// que responda versão, instala. É o que roda na abertura do aplicativo — o dono
+    /// pediu a rota sempre disponível, sem botão para descobrir que ela falta.
+    pub async fn garantir(
+        &self,
+        cancel: &AtomicBool,
+        mut avisar: impl FnMut(Garantia),
+    ) -> Garantia {
+        avisar(Garantia::Procurando);
+        let achada = self.descobrir().await;
+        // Um binário mais velho que o medido responde versão, mas fala uma superfície que
+        // ninguém mediu. A medida vai para a pasta do aplicativo, que a procura olha antes
+        // do `PATH` e das casas conhecidas.
+        // O apontado à mão é escolha da pessoa e vence a procura: reinstalar por cima
+        // dele seria baixar a cada abertura um binário que nunca seria usado.
+        let apontado = self.preferencias().binario;
+        let escolhido = !apontado.trim().is_empty()
+            && achada.caminho.as_deref() == Some(PathBuf::from(apontado.trim()).display().to_string().as_str());
+        let velha = !escolhido && achada.versao.as_deref().is_some_and(|v| mais_velha(v, VERSAO));
+        if achada.situacao == Situacao::Pronto && !velha {
+            return Garantia::pronta(achada, false);
+        }
+        avisar(Garantia::Instalando { linha: String::new() });
+        let feito = self
+            .instalar(cancel, |linha| avisar(Garantia::Instalando { linha: linha.to_string() }))
+            .await;
+        match feito {
+            Ok(descoberta) => Garantia::pronta(descoberta, true),
+            Err(erro) => Garantia::Falhou { erro: format!("{erro:#}") },
+        }
+    }
+
     /// Levanta o `opencode serve` apontado para a ponte.
     ///
     /// A ponte é aberta primeiro, se não estiver: um provedor apontando para uma porta
@@ -2154,6 +2434,19 @@ impl Maquina {
         self.rota_para(self.alvo()?, janela)
     }
 
+    /// Esquece a sessão desta conversa, em qualquer filho. A próxima pergunta abre outra.
+    pub fn esquecer_sessao(&self, conversa: &str) {
+        let sufixo = format!("|{conversa}");
+        trava_estado(&self.sessoes).retain(|chave, _| !chave.ends_with(&sufixo));
+    }
+
+    /// A rota de um turno de conversa: a mesma sessão do `opencode` turno após turno.
+    pub fn rota_da_conversa(&self, janela: usize, continuidade: Continuidade) -> Result<Rota> {
+        let mut rota = self.rota(janela)?;
+        rota.continuidade = Some((Arc::clone(&self.sessoes), continuidade));
+        Ok(rota)
+    }
+
     /// A rota com um par dito por fora. É o caminho da sonda, que percorre candidatos
     /// enquanto a escolha gravada ainda não existe.
     fn rota_para(&self, alvo: Alvo, janela: usize) -> Result<Rota> {
@@ -2167,9 +2460,9 @@ impl Maquina {
     /// A cadeia toda que a tela mostra: o binário está lá, o filho está de pé, e no
     /// braço grátis há um modelo que respondeu.
     ///
-    /// Instalar continua fora daqui de propósito: um clique que baixa 213 megabytes sem a
-    /// pessoa autorizar é a gambiarra que o produto proíbe, e para isso existe botão. Todo
-    /// o resto — apontar, descobrir, levantar, censo, sonda — a rota faz sozinha.
+    /// Instalar não é desta cadeia: é de [`Maquina::garantir`], que roda na abertura do
+    /// aplicativo — o dono pediu, em 2026-12-14, o `opencode` sempre presente e instalado
+    /// sem clique. Esta cadeia só lê o que a garantia deixou.
     pub async fn erguer(
         &self,
         ponte: &crate::ai::ponte::Ponte,
@@ -2210,6 +2503,29 @@ impl Maquina {
     }
 }
 
+pub const EVENTO_GARANTIA: &str = "opencode-garantia";
+
+/// Onde a garantia está, para a faixa da janela. Sai pelo evento `opencode-garantia`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "fase", rename_all = "camelCase")]
+pub enum Garantia {
+    Procurando,
+    Instalando { linha: String },
+    #[serde(rename_all = "camelCase")]
+    Pronto { versao: String, caminho: String, instalou: bool },
+    Falhou { erro: String },
+}
+
+impl Garantia {
+    fn pronta(descoberta: Descoberta, instalou: bool) -> Self {
+        Garantia::Pronto {
+            versao: descoberta.versao.unwrap_or_default(),
+            caminho: descoberta.caminho.unwrap_or_default(),
+            instalou,
+        }
+    }
+}
+
 /// O que a cadeia devolve para a linha da rota na tela: os estados que ela mostra, ditos
 /// de uma vez. `falta_instalar` é a palavra de máquina para o único passo que ainda é da
 /// pessoa.
@@ -2246,6 +2562,87 @@ mod tests {
         assert_eq!(versao_na_saida(""), None);
         // Um dígito sozinho não é versão: seria a linha de um qualquer contador.
         assert_eq!(versao_na_saida("3"), None);
+    }
+
+    #[test]
+    fn os_lugares_dos_instaladores_conhecidos_entram_na_procura() {
+        let casa = Path::new("C:/casa-de-teste");
+        let roaming = Path::new("C:/casa-de-teste/AppData/Roaming");
+        let lista = casas_conhecidas(Some(casa), Some(roaming));
+        assert!(lista.contains(&casa.join(".opencode").join("bin")), "{lista:?}");
+        assert!(lista.contains(&casa.join(".bun").join("bin")), "{lista:?}");
+        if cfg!(windows) {
+            assert!(lista.contains(&roaming.join("npm")), "{lista:?}");
+        }
+        // Sem casa conhecida, a lista não inventa uma.
+        assert!(casas_conhecidas(None, None).iter().all(|p| !p.starts_with(casa)));
+        // E a procura de verdade olha lá: o instalador oficial desta máquina deixou o
+        // binário em `~/.opencode/bin`, fora do `PATH`.
+        let variavel = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let real = PathBuf::from(std::env::var_os(variavel).expect("a casa do usuário"));
+        let esperado = real.join(".opencode").join("bin").join(nome_do_binario());
+        assert!(candidatos(Path::new("C:/raiz"), "").contains(&esperado), "{esperado:?}");
+    }
+
+    #[test]
+    fn a_instalacao_pede_a_versao_medida_e_nao_a_ultima() {
+        let argumentos = argumentos_do_npm(Path::new("C:/raiz"));
+        assert_eq!(argumentos.last().map(String::as_str), Some("opencode-ai@1.19.6"));
+        assert!(!argumentos.iter().any(|a| a == "-g" || a == "--global"));
+        let url = url_do_release();
+        assert!(url.contains("/download/v1.19.6/"), "{url}");
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            // O nome lido na API do GitHub em 2026-12-14.
+            assert!(url.ends_with("/opencode-windows-x64.zip"), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_versao_mais_velha_que_a_medida_e_reconhecida() {
+        // As duas desta máquina: o instalador oficial e o aninhado do npm.
+        assert!(mais_velha("1.14.48", VERSAO));
+        assert!(!mais_velha("1.19.6", VERSAO));
+        // Número a número, não texto: «1.100» é mais nova que «1.19».
+        assert!(!mais_velha("1.100.0", VERSAO));
+        assert!(!mais_velha("2.0.0", VERSAO));
+    }
+
+    #[test]
+    fn a_fase_da_garantia_tem_a_forma_que_a_tela_le() {
+        let pronta = Garantia::Pronto { versao: "1.19.6".into(), caminho: "x".into(), instalou: true };
+        assert_eq!(
+            serde_json::to_value(&pronta).unwrap(),
+            json!({"fase": "pronto", "versao": "1.19.6", "caminho": "x", "instalou": true})
+        );
+        assert_eq!(
+            serde_json::to_value(Garantia::Instalando { linha: "l".into() }).unwrap(),
+            json!({"fase": "instalando", "linha": "l"})
+        );
+        assert_eq!(serde_json::to_value(Garantia::Procurando).unwrap(), json!({"fase": "procurando"}));
+    }
+
+    /// Baixa de verdade (≈ 82 MB no Windows). Fica fora da suíte; roda com
+    /// `cargo test --lib o_release_oficial -- --ignored`.
+    #[test]
+    #[ignore]
+    fn o_release_oficial_baixa_extrai_e_responde_a_versao() {
+        let raiz = std::env::temp_dir().join("aether-opencode-release-teste");
+        let _ = std::fs::remove_dir_all(&raiz);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut linhas = Vec::new();
+        runtime
+            .block_on(baixar_release(&raiz, &AtomicBool::new(false), &mut |l: &str| linhas.push(l.to_string())))
+            .unwrap();
+        let achada = runtime.block_on(descobrir(&raiz, ""));
+        assert_eq!(achada.situacao, Situacao::Pronto, "{achada:?}");
+        assert_eq!(achada.versao.as_deref(), Some(VERSAO));
+        assert_eq!(
+            achada.caminho.as_deref(),
+            Some(raiz.join("bin").join(nome_do_binario()).display().to_string().as_str())
+        );
+        assert!(!raiz.join(arquivo_do_release()).exists(), "o arquivo baixado ficou no disco");
+        assert!(!linhas.is_empty());
+        std::fs::remove_dir_all(&raiz).ok();
     }
 
     #[test]
@@ -2822,6 +3219,8 @@ mod tests {
         /// Os caminhos atendidos, na ordem. É assim que o teste vê o `/abort` sem a
         /// rota ter de expor estado interno para ele.
         atendidos: Arc<Mutex<Vec<String>>>,
+        /// O corpo de cada `POST .../message`, na ordem: é o que a rota mandou ao filho.
+        mensagens: Arc<Mutex<Vec<String>>>,
     }
 
     impl Filho {
@@ -2833,6 +3232,7 @@ mod tests {
                 url: format!("http://127.0.0.1:{porta}"),
                 escuta: Some(escuta),
                 atendidos: Arc::new(Mutex::new(Vec::new())),
+                mensagens: Arc::new(Mutex::new(Vec::new())),
             }
         }
 
@@ -2856,18 +3256,23 @@ mod tests {
                 tokio::net::TcpListener::from_std(self.escuta.take().expect("porta de filho"))
                     .expect("fila de filho");
             let (atendidos, parei) = (Arc::clone(&self.atendidos), Arc::new(AtomicBool::new(false)));
+            let mensagens = Arc::clone(&self.mensagens);
             tokio::spawn(async move {
                 loop {
                     let Ok((mut fluxo, _)) = ouvinte.accept().await else { break };
                     let (eventos, atendidos, parei) =
                         (eventos.clone(), Arc::clone(&atendidos), Arc::clone(&parei));
+                    let mensagens = Arc::clone(&mensagens);
                     tokio::spawn(async move {
-                        let Some(pedido) = ler_pedido(&mut fluxo).await else { return };
+                        let Some((pedido, corpo)) = ler_pedido(&mut fluxo).await else { return };
                         let Some(caminho) = pedido.split_whitespace().nth(1).map(str::to_string)
                         else {
                             return;
                         };
                         atendidos.lock().expect("lista de filho").push(caminho.clone());
+                        if caminho.ends_with("/message") {
+                            mensagens.lock().expect("lista de filho").push(corpo);
+                        }
                         let nasceu = Instant::now();
                         if caminho == "/session" {
                             let _ = responder(&mut fluxo, r#"{"id":"ses_1"}"#).await;
@@ -2963,7 +3368,7 @@ mod tests {
     }
 
     /// Lê o pedido inteiro — cabeçalho e corpo — e devolve a linha `MÉTODO caminho`.
-    async fn ler_pedido(fluxo: &mut tokio::net::TcpStream) -> Option<String> {
+    async fn ler_pedido(fluxo: &mut tokio::net::TcpStream) -> Option<(String, String)> {
         use tokio::io::AsyncReadExt;
         let mut bytes: Vec<u8> = Vec::new();
         let mut fatia = [0u8; 1024];
@@ -2996,7 +3401,8 @@ mod tests {
                 Ok(n) => bytes.extend_from_slice(&fatia[..n]),
             }
         }
-        Some(pedido)
+        let corpo = String::from_utf8_lossy(bytes.get(fim + 4..).unwrap_or_default()).into_owned();
+        Some((pedido, corpo))
     }
 
     /// A resposta curta, com o corpo dentro e o soquete devolvido depois.
@@ -3052,6 +3458,62 @@ mod tests {
             Duration::from_secs(crate::ai::provedores::SILENCIO_SEGUNDOS),
             "o corte da rota é o corte do provedor remoto"
         );
+    }
+
+    #[test]
+    fn a_conversa_continua_a_mesma_sessao_e_manda_so_o_pedido_novo() {
+        let mut filho = Filho::novo();
+        let sessoes: Sessoes = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let continua = |pedido: &str| Continuidade {
+            conversa: "c1".into(),
+            pedido: pedido.into(),
+            abertura: "ABERTURA".into(),
+        };
+        // O texto que o laço do Aether renderiza: a conversa inteira. É ele que não
+        // pode mais ir ao filho a cada pergunta.
+        let prompt = Prompt { texto: "HISTORICO INTEIRO".into(), ids: Vec::new() };
+        let mut primeira = filho.rota();
+        primeira
+            .runtime
+            .block_on(async { filho.atender(vec![(DELTA_OLA, 10), (EVENTO_OCIOSO, 10)], false, "busy") });
+        primeira.continuidade = Some((Arc::clone(&sessoes), continua("PRIMEIRO")));
+        let params = SamplingParams::default();
+        primeira
+            .gerar(&prompt, &params, &[], &AtomicBool::new(false), &mut |_| {})
+            .expect("primeira pergunta");
+        let mut segunda = filho.rota();
+        segunda.continuidade = Some((Arc::clone(&sessoes), continua("SEGUNDO")));
+        segunda
+            .gerar(&prompt, &params, &[], &AtomicBool::new(false), &mut |_| {})
+            .expect("segunda pergunta");
+
+        assert_eq!(filho.quantas_vezes("/session"), 1, "a segunda pergunta abriu outra sessão");
+        let corpos = filho.mensagens.lock().expect("lista de filho").clone();
+        assert_eq!(corpos.len(), 2);
+        assert!(corpos[0].contains("ABERTURA") && corpos[0].contains("PRIMEIRO"), "{}", corpos[0]);
+        assert!(corpos[1].contains("SEGUNDO"), "{}", corpos[1]);
+        assert!(!corpos[1].contains("ABERTURA"), "a sessão conhecida recebeu a abertura de novo");
+        assert!(
+            corpos.iter().all(|c| !c.contains("HISTORICO INTEIRO")),
+            "o histórico renderizado inteiro foi ao filho"
+        );
+    }
+
+    #[test]
+    fn esquecer_a_sessao_tira_so_a_da_conversa() {
+        let registro = crate::registro::Registro::em_memoria().expect("registro de teste");
+        let pasta = std::env::temp_dir().join("aether-opencode-esquecer");
+        let maquina = Maquina::novo(registro, pasta.clone(), pasta.join("opencode.json"));
+        {
+            let mut mapa = trava_estado(&maquina.sessoes);
+            mapa.insert("http://127.0.0.1:1|c1".into(), "ses_a".into());
+            mapa.insert("http://127.0.0.1:2|c1".into(), "ses_b".into());
+            mapa.insert("http://127.0.0.1:1|c10".into(), "ses_c".into());
+        }
+        maquina.esquecer_sessao("c1");
+        let mapa = trava_estado(&maquina.sessoes);
+        assert_eq!(mapa.len(), 1, "{mapa:?}");
+        assert!(mapa.contains_key("http://127.0.0.1:1|c10"), "a conversa vizinha foi junto");
     }
 
     #[test]

@@ -333,8 +333,8 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
   };
 
   // A cadeia inteira ditada de uma vez: descobrir, levantar o filho e — no braço grátis
-  // ainda sem modelo — contar o catálogo e sondar até algum responder. Instalar fica
-  // fora dela de propósito: é o passo que baixa 213 megabytes, e esse a pessoa pede.
+  // ainda sem modelo — contar o catálogo e sondar até algum responder. Instalar é da
+  // garantia que roda na abertura (`FaixaOpencode`); o botão daqui é o refazer à mão.
   const aplicar = (cadeia: CadeiaOpencode) => {
     setRota(cadeia.descoberta);
     setServindo(cadeia.servindo);

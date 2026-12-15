@@ -40,8 +40,10 @@ Nenhuma dependência de peso entrou sem medida: `@codemirror/*` — nove pacotes
 `autocomplete` e, desde a aba de diff, `@codemirror/merge ^6.13.0` declarado em
 `package.json:25` — e `@xterm/*` no front; no Rust, `portable-pty = "0.9.0"`
 (`Cargo.toml:106`) e `regex = "1"` (`:68`) declarado em vez de herdado de transitivo. Nada
-de Monaco, nada de LSP, nada de tree-sitter. Nada de `notify` tampoco: a vigia do disco não
-existe (§14). E `@codemirror/lint` não está no manifesto — ele só aparece em `node_modules`
+de Monaco, nada de LSP, nada de tree-sitter. ~~Nada de `notify` tampoco: a vigia do disco não
+existe (§14).~~ Corrigido por leitura em 2026-12-14: `notify = 6.1` está em
+`src-tauri/Cargo.toml:79` e a vigia mora em `src-tauri/src/ide/vigia.rs` (1.202 linhas), com o
+evento `ide-vigia` ouvido pela tela (§16). E `@codemirror/lint` não está no manifesto — ele só aparece em `node_modules`
 como transitivo do `autocomplete`, o que quer dizer que diagnóstico inline ainda é um
 `import()` que a casa não pode fazer sem declarar antes.
 
@@ -471,7 +473,10 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
 
 ## 14. O que a IDE ainda não é
 
-- **Sem vigia do disco**: nada re-lê um arquivo com a aba aberta. O outro escriba aparece só no
+- ~~**Sem vigia do disco**~~ — **corrigido, lido em 2026-12-14**: a vigia existe
+  (`ide/vigia.rs`, evento `ide-vigia`); a aba limpa acompanha o disco e a suja fica para a fita de
+  conflito (§16). O texto abaixo é o de quando ela não existia:
+  nada re-lê um arquivo com a aba aberta. O outro escriba aparece só no
   momento em que este editor tenta escrever — o carimbo da última leitura vai junto com o pedido
   (`Ide.tsx:236`), a recusa do Rust vira a fita de alerta com «Reler» e «Manter meu»
   (`Ide.tsx:710-721`) — e um `cargo` rodando no terminal ao lado, que só lê, passa despercebido.
@@ -710,3 +715,142 @@ preciso editar o `%APPDATA%\ai.aether.core\ide.json` com o app fechado para a r�
 fora do repositório. Um projeto alheio é justamente o caso em que o editor tem de ser editável
 (`arvore.rs:211` tranca o que é do Aether), então a falta é da frente do IDE e vai com a paleta
 (tarefa 37), onde `Abrir pasta...` tem lugar natural.
+
+## 16. A conversa e o editor se enxergam
+
+Pedido do dono, em 2026-12-14: «faca esse asssitente ser uma ide e asssitente ao memso tempo, tudo
+em um». Até aqui eram duas janelas lado a lado que não se conheciam: o modelo não sabia qual arquivo
+estava aberto, nem a linha, nem o trecho marcado, e o único elo era o botão que escrevia `/nome` na
+barra. Uma edição do agente aparecia na conversa como cartão e na IDE só se a aba já estivesse
+aberta. Esta passada fecha as duas pontas.
+
+**O assistente vê a IDE.** Com o palco da IDE aberto, cada pedido digitado leva o arquivo ativo, a
+linha e a coluna do cursor, as outras abas, se a aba está suja e o trecho selecionado
+([`ide/contexto.rs`](file:///C:/Aether%20AI/src-tauri/src/ide/contexto.rs), `bloco` em `:50`). Três
+regras saem do núcleo e não da tela:
+
+- O arquivo só entra se a contenção de pastas o aceitar (`:51`, `pastas.resolver` + `is_file`) — a
+  mesma regra de `bloco_de_pastas`: apontar ao modelo um arquivo que a contenção vai recusar é
+  mandá-lo bater na parede. As abas passam pelo mesmo filtro, com teto de 12 (`:21`).
+- A seleção passa por `segredo::redigir` (`:85`) antes de ir ao prompt: um `.env` selecionado iria a
+  um provedor remoto sem a pessoa ter digitado nada. Teto de 6.000 caracteres (`:17`), com o corte
+  dito; a cerca do trecho é mais comprida que qualquer corrida de crases dele (`cerca_para`, `:110`).
+- Aba suja vira aviso (`:75`, `conversa.ideSujo`): `ler_arquivo` lê o disco, e sem o aviso o modelo
+  responderia sobre a versão de antes do que a pessoa acabou de digitar e editaria por cima.
+
+**Onde o bloco entra no prompt é decisão de desempenho.** O bloco de pastas fica no topo; este não
+pode, porque o cursor muda a cada pedido e mudar os primeiros tokens derruba o cache de prefixo da
+conversa inteira — a lentidão que `session.rs` já documenta para a memória. Por isso ele vai pelo
+mesmo trilho dela, colado no último pedido: `colado_no_pedido`
+([`commands.rs:347`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L347)), IDE primeiro e memória
+depois, entregue em `memoria:` (`:2399`). O histórico gravado não muda. Só o pedido digitado traz o
+contexto (`chat_send`, `:1619`): a agenda, a fila e o agente de fundo passam `None` em
+`lancar_turno` (`:1805`), porque não são a pessoa olhando para um arquivo.
+
+**A tela.** O editor relata a seleção principal (`EditorDeCodigo.tsx:358`) e ganhou **Ctrl+Alt+I**,
+o «abrir o chat» do VS Code, que leva o foco à barra de pedido (`:338`; `IntentBar.tsx:170`). A IDE
+monta o contexto (`Ide.tsx:230`) e o entrega a um `ref` do `App` (`App.tsx:199`) — um `setState` lá a
+cada tecla repintaria a conversa inteira —, que vai no envio (`App.tsx:1894`); ao desmontar, a IDE
+zera o ref (`Ide.tsx:240`), então fora do palco dela nada vai junto. A seleção carrega a aba de onde
+veio: o editor da aba nova não emite nada ao nascer, e a seleção da anterior iria ao modelo como se
+fosse desta. Na barra de estado, um interruptor com `aria-pressed` diz o que o assistente vê —
+«Assistente vê» ou «Assistente vê 3–9» com seleção — e desliga a partilha (`Ide.tsx:1166`,
+guardada em `aether.ide.partilhar`, `:40`); o botão de perguntar religa e leva o foco (`:1181`).
+
+**A edição do agente vira revisão.** Os cartões de escrita e de edição ganharam «Ver na IDE»
+(`ToolCard.tsx:21`, usados em `:178` e `:206`), por um contexto React (`src/lib/ide.ts`) provido em
+volta da conversa (`App.tsx:2357`). O clique troca o palco para a IDE (`App.tsx:281`) e quem decide a
+aba é o git (`abrirDaConversa`, `Ide.tsx:564`): se o arquivo está nas mudanças do `git status`, abre a
+aba de diff de duas colunas da §6.1 — exatamente o que o agente mudou contra o índice —; fora de um
+repositório, ou sem mudança, abre o arquivo.
+
+### 16.1 Provas
+
+| mutante | o que tira | vermelho medido |
+| --- | --- | --- |
+| M-C1 | a contenção: `PathBuf::from(&contexto.arquivo)` no lugar de `pastas.resolver(...)` (`contexto.rs:51`) | só `arquivo_fora_das_pastas_nao_entra_no_prompt` |
+| M-C2 | a rubrica: `selecao.texto.clone()` no lugar de `segredo::redigir` (`:85`) | só `a_selecao_entra_rubricada_cercada_e_com_teto` |
+| M-C3 | o aviso de aba suja: `if false && contexto.sujo` (`:75`) | só `a_aba_suja_avisa_que_o_disco_esta_atras` |
+| M-C4 | a ordem: memória antes da IDE em `colado_no_pedido` (`commands.rs:347`) | `a_ide_vai_colada_no_pedido_antes_da_memoria`, `left: Some("MEMORIA\n\nIDE")` |
+
+Os quatro foram revertidos e o md5 de `contexto.rs` e `commands.rs` conferido contra a cópia de antes.
+A primeira tentativa da M-C4 não aplicou (o `sed` não casou, contagem 0) e aquela rodada verde não foi
+contada como sobrevivência: refeita com edição literal, avermelhou.
+
+Gates desta passada: `cargo test --lib` → **1.434 passaram, 1 falhou, 34 ignorados**, 0 avisos, com
+`Compiling aether` de verdade. A falha é `ai::cabecalho::tests::o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo`,
+e não é desta passada: o diff não toca `cabecalho.rs` nem o catálogo, e o teste lê
+`%LOCALAPPDATA%\ai.aether.core\models\gemma-4-12b-it\gemma-4-12b-it-Q6_K.gguf`, regravado em
+2026-12-14 12:58:57 — depois da rodada verde anterior —, cujos tensores somam 9.786.021.376 B contra
+9.786.022.720 B do arquivo (1.344 B a mais no disco). `npm run build` → chunk de entrada 117.274 B
+contra o teto de 160.000 B. i18n: 1.792 chaves em cada língua, zero de um lado só, zero
+placeholders divergentes.
+
+**A janela.** `npm run tauri dev` compilou em 1m 37s e subiu `target\debug\aether.exe` (processo
+14220, 2026-12-14 20:03:05), janela `Aether` respondendo, com o Vite do projeto de pé.
+
+**O que não foi medido.** O front não tem executor de testes; a montagem do contexto e o «Ver na
+IDE» foram provados por compilação, não por teste nem por clique na janela — clicar exigiria
+entrada sintética, que aqui não se usa. Um turno real com o
+contexto não foi disparado daqui: escreveria na conversa dele.
+
+### 16.2 O que a IDE ainda não é, depois desta passada
+
+Diagnóstico inline (a ondulina), formatar ao salvar, LSP (conclusão, ir à definição, renomear),
+edição em linha pedida ao modelo no próprio editor (o Ctrl+K do Cursor — a paleta é dona dessa
+tecla), aceitar/recusar a edição do agente por bloco, depurador, preview de imagem/PDF/CSV e os
+comandos da IDE na paleta. Continuam as tarefas 34 a 38.
+
+## 17. Editar com o assistente dentro do editor, revisando bloco a bloco (2026-12-14)
+
+É o `Ctrl+K` do Cursor e o *inline chat* (`Ctrl+I`) do VS Code. Aqui a tecla é **Ctrl+I**: o
+`Ctrl+K` é da paleta do aplicativo (§15), e o `Mod-i` de casa do CodeMirror — crescer a seleção pela
+sintaxe — continua no `Shift+Alt+→`, que é a tecla do VS Code para isso.
+
+**O gesto.** Marcar um trecho (ou só pôr o cursor: trecho vazio é «escreva aqui») e apertar
+`Ctrl+I` (`EditorDeCodigo.tsx:370`). Acima do editor abre o campo «O que mudar neste trecho?»
+(`Ide.tsx:1027`); `Enter` pede, `Esc` ou «Cancelar» solta — inclusive no meio da geração, pelo mesmo
+`chat_cancel` do chat. A proposta volta como **edição do documento com o original ao lado**: a visão
+unificada do `@codemirror/merge` (`unifiedMergeView`, `EditorDeCodigo.tsx:565`), que já estava no
+manifesto para a aba de diff, desenha cada bloco mudado com os botões de aceitar e recusar dele. A
+barra acima diz quantos blocos faltam, com «Aceitar tudo» e «Recusar tudo» (`encerrar`, `:533`);
+decididos todos um a um, a revisão acaba sozinha. Recusar devolve bloco a bloco (`rejectChunk`), não
+o arquivo inteiro de uma vez, para o cursor e o `Ctrl+Z` continuarem de pé — a proposta é uma edição
+como outra qualquer, e a aba fica suja até salvar.
+
+**A guarda do meio-tempo.** Se a pessoa escreveu no trecho enquanto o modelo pensava, a proposta não
+é aplicada: trocaria outra coisa. A tela diz «O trecho mudou…» e pede de novo.
+
+**O núcleo** ([`ide/assistente.rs`](file:///C:/Aether%20AI/src-tauri/src/ide/assistente.rs), 257
+linhas): `mensagens` (`:41`) monta sistema + pedido com o trecho e até 3.000 caracteres de cada lado,
+cortados na ponta que encosta no trecho (`:20`); `editar` (`:105`) roda no motor com teto de resposta
+próprio, 4.096 tokens (`:24`) — o `max_tokens` das Escalas é de conversa (900 hoje) e cortaria cem
+linhas reescritas no meio — e parada no marcador de turno; `extrair` (`:70`) pega o primeiro bloco
+cercado (uma cerca aberta e nunca fechada vale até o fim; uma crase dentro do código não fecha) e
+faz a quebra de linha final seguir a do trecho original, senão toda proposta comeria ou acrescentaria
+uma linha na emenda. O comando `ide_editar` (`commands.rs:2649`) reserva o motor como um turno e vai
+**direto no motor local**, mesmo com a rota do `opencode` escolhida: um trecho curto sem ferramentas
+pelo agente de fora custaria dezenas de segundos (§11 do `ROTA.md`). O modelo é o que já está na
+placa, senão o fixado nas Escalas, senão o menor completo (`modelo_para_ferramenta`, `:2682`) —
+trocar pesos para reescrever cinco linhas seria o pedido mais caro do dia.
+
+### 17.1 Provas
+
+Cinco testes em `assistente.rs`: a cerca e a quebra final (`:140`), sem cerca e cerca aberta (`:150`),
+o marcador de turno (`:159`), o pedido inteiro passando por um gerador falso com teto próprio e
+parada (`:216`), e o contexto cortado na ponta certa (`:239`). Mutações, aplicadas e revertidas com
+md5 conferido: **M-A1** herdar o `max_tokens` das Escalas e **M-A2** tirar a parada → o teste do
+gerador falso vermelho; **M-A3** sem a quebra final → os dois testes que dependem dela. A primeira
+tentativa da M-A3 não aplicou (contagem 0) e a rodada verde dela não foi contada.
+
+Gates: `cargo test --lib` → **1.447 passaram, 1 falhou, 35 ignorados**, 0 avisos (a falha é a do
+`cabecalho`, §16.1). Numa rodada anterior da mesma árvore caiu também
+`mcp::execucao::tests::o_parar_derruba_o_processo_do_comando` («o comando sobreviveu ao Parar e
+escreveu a marca»): sozinho ele passou três vezes seguidas (1,75–1,77 s), a rodada inteira seguinte
+passou, e `src/mcp/` não tem diff — é um teste sensível a tempo sob a carga da suíte, registrado aqui
+para não virar surpresa. `npm run build` → entrada 119.044 B. i18n: 1.817 chaves em cada língua, zero
+de um lado só, zero placeholders divergentes.
+
+**Não medido.** Nenhuma proposta real foi pedida ao motor daqui — exigiria digitar na janela. A
+qualidade do código que o 9B devolve, o tempo de uma proposta e o desenho dos botões por bloco na
+tela são o teste dele.

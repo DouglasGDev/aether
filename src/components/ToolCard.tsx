@@ -10,9 +10,25 @@ import {
   medida,
   numero,
 } from "../lib/display";
+import { useContext } from "react";
 import { useIdioma } from "../lib/i18n";
+import { AbrirNaIde } from "../lib/ide";
 import type { Vista } from "../lib/types";
 import { Icon } from "./Icon";
+
+/// O arquivo que o agente escreveu, aberto na IDE: o diff da mudança quando o
+/// git a vê, o texto quando não há git.
+function VerNaIde({ caminho }: { caminho: string }) {
+  const abrir = useContext(AbrirNaIde);
+  const { t } = useIdioma();
+  if (abrir === null) return null;
+  return (
+    <button type="button" className="card-ide" onClick={() => abrir(caminho)}>
+      <Icon name="codigo" />
+      {t("cartao.verNaIde")}
+    </button>
+  );
+}
 
 /// O cartão do que o computador fez. Cada bloco desenha um resultado real da
 /// ferramenta: nada é estimado e uma linha cujo dado não veio não aparece.
@@ -159,6 +175,7 @@ export function ToolCard({ vista, falha = false }: Props) {
               bytes(vista.bytes, id),
             ]}
           />
+          {!falha && <VerNaIde caminho={vista.caminho} />}
         </div>
       );
 
@@ -186,6 +203,7 @@ export function ToolCard({ vista, falha = false }: Props) {
               </li>
             ))}
           </ul>
+          {!falha && <VerNaIde caminho={vista.caminho} />}
         </div>
       );
 

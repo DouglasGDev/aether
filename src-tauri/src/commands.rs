@@ -342,6 +342,15 @@ fn bloco_de_pastas(
     (!bloco.is_empty()).then_some(bloco)
 }
 
+/// O que vai colado no último pedido: a IDE primeiro, porque é o que a pessoa
+/// está olhando, e a memória depois.
+fn colado_no_pedido(memoria: Option<String>, ide: Option<String>) -> Option<String> {
+    match (ide, memoria) {
+        (Some(ide), Some(memoria)) => Some(format!("{ide}\n\n{memoria}")),
+        (ide, memoria) => ide.or(memoria),
+    }
+}
+
 #[tauri::command]
 pub fn granted_folders(state: State<'_, AppState>) -> Vec<PastaView> {
     vista_pastas(&crate::state::trava_leitura(&state.pastas))
@@ -682,7 +691,7 @@ pub async fn opencode_binario_apontar(
 }
 
 /// A cadeia automática: descobrir, levantar o filho e, no braço grátis, achar um modelo
-/// que responda. O único passo que fica de fora é instalar — esse a pessoa pede.
+/// que responda. Instalar fica com `garantir_opencode`, que roda na abertura.
 #[tauri::command]
 pub async fn opencode_cadeia(state: State<'_, AppState>) -> Result<opencode::Cadeia, String> {
     let ajustes = state.ai.ajustes();
@@ -729,6 +738,41 @@ pub async fn opencode_instalar(
     .map_err(|e| report(anyhow::anyhow!(e)))?;
     state.instalacoes.encerrar("opencode");
     instalado.map_err(report)
+}
+
+/// Garante o `opencode`: procura e, faltando, instala. Roda na abertura do
+/// aplicativo e pelo «Tentar de novo» da faixa; cada fase sai em
+/// `opencode-garantia`, inclusive a última, que também é a resposta.
+///
+/// Partilha a trava de `opencode_instalar`: dois npm na mesma pasta brigam pelo
+/// `node_modules`. Com uma instalação já em curso, a resposta é essa fase, e as
+/// linhas dela continuam chegando pelo evento.
+pub(crate) async fn garantir_opencode(app: AppHandle) -> opencode::Garantia {
+    let state = app.state::<AppState>();
+    let Some(cancel) = state.instalacoes.iniciar("opencode") else {
+        return opencode::Garantia::Instalando { linha: String::new() };
+    };
+    let maquina = Arc::clone(&state.opencode);
+    let avisos = app.clone();
+    let fim = tauri::async_runtime::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+        match runtime {
+            Ok(runtime) => runtime.block_on(maquina.garantir(&cancel, |fase| {
+                let _ = avisos.emit(opencode::EVENTO_GARANTIA, &fase);
+            })),
+            Err(e) => opencode::Garantia::Falhou { erro: e.to_string() },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| opencode::Garantia::Falhou { erro: e.to_string() });
+    state.instalacoes.encerrar("opencode");
+    let _ = app.emit(opencode::EVENTO_GARANTIA, &fim);
+    fim
+}
+
+#[tauri::command]
+pub async fn opencode_garantir(app: AppHandle) -> Result<opencode::Garantia, String> {
+    Ok(garantir_opencode(app).await)
 }
 
 /// Levanta o `opencode serve` apontado para a ponte, abrindo a ponte antes.
@@ -1607,6 +1651,7 @@ pub async fn chat_send(
     app: AppHandle,
     state: State<'_, AppState>,
     text: String,
+    ide: Option<crate::ide::contexto::Contexto>,
 ) -> Result<TurnOutcome, String> {
     let text = text.trim().to_string();
     if text.is_empty() {
@@ -1639,6 +1684,7 @@ pub async fn chat_send(
         Arc::clone(&state.opencode),
         id,
         text,
+        ide,
         reserva,
     )
     .await;
@@ -1789,6 +1835,9 @@ pub(crate) fn lancar_turno(
     opencode: Arc<crate::ai::opencode::Maquina>,
     id: String,
     text: String,
+    // O que a IDE mostra agora. Só o pedido digitado traz: a agenda, a fila e o
+    // agente de fundo não são a pessoa olhando para um arquivo.
+    ide: Option<crate::ide::contexto::Contexto>,
     reserva: crate::state::ReservaDona,
 ) -> tauri::async_runtime::JoinHandle<Result<TurnOutcome, String>> {
     let turn_id = reserva.id();
@@ -1805,7 +1854,7 @@ pub(crate) fn lancar_turno(
         let registro = RegistroTurnoMcp::novo(Arc::clone(&manager), turn_id, token.clone());
         let resultado = run_chat_turn(
             &app, &ai, &manager, &memoria, &pastas, &conversas, &derrame, &compactacoes, &ponte,
-            &opencode, &id, &text, turn_id, &cancel, &token,
+            &opencode, &id, &text, ide.as_ref(), turn_id, &cancel, &token,
         );
         // Grava mesmo quando o turno falhou: o que o modelo já disse e as
         // ferramentas que já rodaram aconteceram, e a conversa é o registro
@@ -1864,6 +1913,7 @@ pub fn turno_agendado(app: &AppHandle, tarefa: &str, pedido: &str) -> Result<(),
         Arc::clone(&state.opencode),
         id.clone(),
         text,
+        None,
         reserva,
     );
     drop(state);
@@ -2017,8 +2067,8 @@ impl Respondente<'_> {
 }
 
 /// A rota do turno: o filho de pé, se estiver; levantado agora se o dono escolheu
-/// responder por ele. Instalar o pacote continua sendo ato de tela — um pedido de
-/// chat não pode gastar minutos de npm para responder uma frase.
+/// responder por ele. Instalar não é daqui, é da garantia que roda na abertura — um
+/// pedido de chat não pode gastar minutos de npm para responder uma frase.
 ///
 /// `abrir` é chamado em todo turno e não só quando falta servidor: é ele que testa a
 /// vida do filho e levanta outro no lugar do que morreu. O slot preenchido não é prova
@@ -2029,13 +2079,80 @@ fn rota_do_turno(
     runtime: &tokio::runtime::Handle,
     ajustes: &geracao::Ajustes,
     janela: usize,
+    continuidade: opencode::Continuidade,
 ) -> anyhow::Result<opencode::Rota> {
     runtime.block_on(opencode.abrir(
         ponte,
         ajustes.contexto as usize,
         ajustes.max_tokens as usize,
     ))?;
-    opencode.rota(janela)
+    opencode.rota_da_conversa(janela, continuidade)
+}
+
+/// Trocas que uma sessão nova do `opencode` recebe da conversa, e o teto de cada uma.
+/// É o bastante para o filho que acabou de nascer saber do que se falava; o resto mora
+/// no resumo e, dali em diante, na própria sessão.
+const TROCAS_NA_ABERTURA: usize = 6;
+const TETO_DA_TROCA: usize = 1_500;
+
+/// O que a rota manda ao `opencode` neste turno: o pedido com os blocos vivos colados e,
+/// para uma sessão nova, a abertura. `history` já traz o pedido de agora no fim.
+fn continuidade_do_turno(
+    conversa: &str,
+    text: &str,
+    colado: Option<&str>,
+    pastas: Option<&str>,
+    resumo: Option<&str>,
+    history: &[ChatMessage],
+) -> opencode::Continuidade {
+    let pedido = match colado.filter(|b| !b.trim().is_empty()) {
+        Some(bloco) => format!("{bloco}\n\n{text}"),
+        None => text.to_string(),
+    };
+    // Uma resposta que é eco de outra anterior não vai para a abertura: medido em
+    // 2026-12-14, a sessão nova recebeu como «últimas trocas» a cadeia do ROTAGRATIS e
+    // respondeu mais um elo dela. É a mesma regra da guarda de `session.rs`.
+    let mut respostas: Vec<String> = Vec::new();
+    let conversadas: Vec<&ChatMessage> = history
+        .iter()
+        .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && !m.content.trim().is_empty())
+        .filter(|m| {
+            if m.role != "assistant" {
+                return true;
+            }
+            let texto = m.content.trim().to_string();
+            let repete = session::eco(&texto, &respostas);
+            respostas.push(texto);
+            !repete
+        })
+        .collect();
+    let anteriores = &conversadas[..conversadas.len().saturating_sub(1)];
+    let recentes = &anteriores[anteriores.len().saturating_sub(TROCAS_NA_ABERTURA)..];
+    let trocas = recentes
+        .iter()
+        .map(|m| {
+            let quem = if m.role == "user" {
+                tr("conversa.rotaPessoa", &[])
+            } else {
+                tr("conversa.rotaAssistente", &[])
+            };
+            let corpo: String = m.content.trim().chars().take(TETO_DA_TROCA).collect();
+            format!("{quem}: {corpo}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let abertura = [
+        pastas.filter(|p| !p.trim().is_empty()).map(str::to_string),
+        resumo
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| tr("conversa.rotaResumo", &[("texto", r)])),
+        (!trocas.is_empty()).then(|| tr("conversa.rotaTrocas", &[("trocas", &trocas)])),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    opencode::Continuidade { conversa: conversa.to_string(), pedido, abertura }
 }
 
 /// O nome e o motivo que a folha do turno mostra.
@@ -2078,6 +2195,7 @@ fn run_chat_turn(
     opencode: &opencode::Maquina,
     conversa: &str,
     text: &str,
+    ide: Option<&crate::ide::contexto::Contexto>,
     turn_id: u64,
     cancel: &Arc<AtomicBool>,
     token: &tokio_util::sync::CancellationToken,
@@ -2187,12 +2305,15 @@ fn run_chat_turn(
     // histórico, então revogar uma pasta muda o prompt no turno seguinte.
     // Cada uma entra com o nome ao lado do caminho porque a barra de pedido
     // oferece o nome: `@Documentos` tem de ser algo que ele leu aqui.
-    let bloco_pastas = {
+    let (bloco_pastas, bloco_ide) = {
         let liberadas = crate::state::trava_leitura(pastas);
         let nomes: Vec<String> =
             liberadas.raizes.iter().map(|r| pasta_nomendada(r)).collect();
         let trabalho = conversas.pasta_da(conversa);
-        bloco_de_pastas(&nomes, trabalho.as_deref(), &liberadas.raizes)
+        (
+            bloco_de_pastas(&nomes, trabalho.as_deref(), &liberadas.raizes),
+            ide.and_then(|c| crate::ide::contexto::bloco(c, &liberadas)),
+        )
     };
 
     // A memória entra antes do primeiro token, e antes de o modelo de conversa
@@ -2374,7 +2495,10 @@ fn run_chat_turn(
         // entra em laço mesmo num prompt curto que responde certo sem ele.
         enable_thinking: ajustes.pensamento,
         max_rounds: ajustes.rodadas as usize,
-        memoria: bloco,
+        // A IDE vai pelo mesmo trilho da memória, colada no último pedido: o
+        // cursor muda a cada turno, e no topo do prompt isso derrubaria o cache
+        // de prefixo da conversa inteira.
+        memoria: colado_no_pedido(bloco, bloco_ide),
         // O objetivo do agente dono desta conversa, em bloco de sistema. Numa
         // conversa da janela ele é `None` e o prompt é o de sempre.
         objetivo: crate::agentes::bloco_da_conversa(conversa),
@@ -2420,7 +2544,15 @@ fn run_chat_turn(
             Fonte::Opencode => {
                 let template = loaded.template.clone();
                 drop(guard);
-                let rota = rota_do_turno(opencode, ponte, &runtime, &ajustes, janela)
+                let continuidade = continuidade_do_turno(
+                    conversa,
+                    text,
+                    config.memoria.as_deref(),
+                    config.pastas.as_deref(),
+                    config.resumo.as_ref().map(|r| r.texto.as_str()),
+                    &session::trava_historico(&ai.history).clone(),
+                );
+                let rota = rota_do_turno(opencode, ponte, &runtime, &ajustes, janela, continuidade)
                     .map_err(report)?;
                 // O turno só empresta a placa para a volta que ele mesmo abriu: o
                 // sigilo é o do filho que está de pé, e a reserva continua do dono.
@@ -2497,8 +2629,71 @@ fn run_chat_turn(
         if history.last().map(|m| m.role.as_str()) == Some("user") {
             history.pop();
         }
+        // O que o Aether recusou a sessão do `opencode` já guardou como resposta dela:
+        // um eco recusado aqui seria o último exemplo que ela lê na pergunta seguinte.
+        // A próxima pergunta abre sessão nova, com a abertura sem ecos.
+        if matches!(fonte, Fonte::Opencode) {
+            opencode.esquecer_sessao(conversa);
+        }
     }
     turno.map_err(report)
+}
+
+/// Reescreve um trecho do editor pelo motor local e devolve a proposta. Quem decide o
+/// que entra no arquivo é a revisão na tela; daqui não sai escrita nenhuma.
+///
+/// Segura o motor como um turno (o `chat_cancel` para os dois), e não passa pela rota
+/// do `opencode`: um trecho curto sem ferramentas pelo laço de agente de fora custaria
+/// dezenas de segundos para devolver o mesmo bloco.
+#[tauri::command]
+pub async fn ide_editar(
+    state: State<'_, AppState>,
+    pedido: crate::ide::assistente::PedidoDeEdicao,
+) -> Result<String, String> {
+    let ai = Arc::clone(&state.ai);
+    let Some(reserva) = ai.reservar_dono() else {
+        return Err(tr("erros.turnoEmAndamento", &[]));
+    };
+    let cancel = reserva.cancel();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resultado = (|| -> anyhow::Result<String> {
+            let spec = modelo_para_ferramenta(&ai)?;
+            let mut guard = ai.acquire(spec)?;
+            let loaded = guard.as_mut().expect("acquire acabou de carregar");
+            let params = ai.ajustes().amostragem();
+            crate::ide::assistente::editar(
+                &mut loaded.engine,
+                &loaded.template,
+                &params,
+                &pedido,
+                &cancel,
+            )
+        })();
+        drop(reserva);
+        resultado.map_err(report)
+    })
+    .await
+    .map_err(|e| tr("erros.turnoNaoTerminou", &[("detalhe", &e.to_string())]))?
+}
+
+/// O modelo de um pedido de ferramenta da tela: o que já está na placa (trocar pesos
+/// para reescrever cinco linhas seria o pedido mais caro do dia), senão o fixado nas
+/// Escalas, senão o menor modelo de conversa completo no disco.
+fn modelo_para_ferramenta(ai: &AiRuntime) -> anyhow::Result<&'static ModelSpec> {
+    if let Some(spec) = ai.loaded_id().and_then(|id| catalog::find(&id)) {
+        return Ok(spec);
+    }
+    let fixo = ai.ajustes().modelo.trim().to_string();
+    if let Some(spec) = (!fixo.is_empty()).then(|| catalog::find(&fixo)).flatten() {
+        if catalog::status(&ai.models_root, spec).complete {
+            return Ok(spec);
+        }
+    }
+    catalog::CATALOG
+        .iter()
+        .filter(|m| catalog::status(&ai.models_root, m).complete)
+        .min_by_key(|m| m.weights_bytes)
+        .ok_or_else(|| anyhow::anyhow!(tr("erros.semModelo", &[])))
 }
 
 /// O que a dobra pedida devolve: os números que o modelo produziu, e a
@@ -4058,6 +4253,75 @@ pub fn ide_vigia_estado(state: State<'_, AppState>) -> crate::ide::vigia::Situac
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Config, Tipo};
+
+    #[test]
+    fn a_rota_recebe_o_pedido_e_so_as_ultimas_trocas_na_abertura() {
+        let mut history = vec![ChatMessage::new("system", "PROMPT DE SISTEMA")];
+        for i in 0..20 {
+            history.push(ChatMessage::new("user", format!("pergunta {i}")));
+            // Respostas que não ecoam umas às outras: «resposta 0»…«resposta 19» seriam
+            // eco pela regra calibrada, e a abertura as tiraria com razão.
+            history.push(ChatMessage::new("assistant", format!("{i} é a resposta desta volta")));
+        }
+        history.push(ChatMessage::new("assistant", "   "));
+        history.push(ChatMessage::new("user", "x".repeat(TETO_DA_TROCA + 10)));
+        history.push(ChatMessage::new("assistant", "a última, mais longa"));
+        history.push(ChatMessage::new("user", "PEDIDO DE AGORA"));
+        let c = continuidade_do_turno(
+            "conversa-1",
+            "PEDIDO DE AGORA",
+            Some("IDE E MEMORIA"),
+            Some("PASTAS"),
+            Some("RESUMO"),
+            &history,
+        );
+        assert_eq!(c.conversa, "conversa-1");
+        assert_eq!(c.pedido, "IDE E MEMORIA\n\nPEDIDO DE AGORA");
+        assert!(c.abertura.starts_with("PASTAS"), "{}", c.abertura);
+        assert!(c.abertura.contains("RESUMO"));
+        assert!(!c.abertura.contains("PROMPT DE SISTEMA"));
+        assert!(!c.abertura.contains("PEDIDO DE AGORA"), "o pedido de agora entrou duas vezes");
+        assert!(c.abertura.contains("a última, mais longa") && c.abertura.contains("18 é a resposta"));
+        assert!(!c.abertura.contains("pergunta 17"), "mais trocas que o teto: {}", c.abertura);
+        assert!(!c.abertura.contains(&"x".repeat(TETO_DA_TROCA + 1)), "a troca longa não foi cortada");
+        let vazia = continuidade_do_turno("c", "oi", None, None, None, &[ChatMessage::new("user", "oi")]);
+        assert_eq!(vazia.pedido, "oi");
+        assert_eq!(vazia.abertura, "");
+    }
+
+    #[test]
+    fn a_abertura_da_rota_nao_leva_a_cadeia_de_eco() {
+        // A cauda medida da conversa contaminada (ECO.md §1), índices 392 a 399.
+        let pedido = "Responda apenas com a palavra: ROTAGRATIS";
+        let trabalho = "no k perdeu efeito. e o menu do mobile, ainda nao resolveu";
+        let history = vec![
+            ChatMessage::new("user", pedido),
+            ChatMessage::new("assistant", "ROTAGRATIS"),
+            ChatMessage::new("user", format!("{pedido}2")),
+            ChatMessage::new("assistant", "ROTAGRATIS2"),
+            ChatMessage::new("user", trabalho),
+            ChatMessage::new("assistant", "ROTAGRATIS3"),
+            ChatMessage::new("user", trabalho),
+            ChatMessage::new("assistant", "ROTAGRATIS4"),
+            ChatMessage::new("user", "pergunta nova"),
+        ];
+        let c = continuidade_do_turno("c", "pergunta nova", None, None, None, &history);
+        for elo in ["ROTAGRATIS2\n", "ROTAGRATIS3", "ROTAGRATIS4"] {
+            let resposta = format!("{}: {}", tr("conversa.rotaAssistente", &[]), elo.trim());
+            assert!(!c.abertura.contains(&resposta), "o eco {elo:?} foi para a abertura: {}", c.abertura);
+        }
+        assert!(c.abertura.contains(trabalho), "o pedido de trabalho dele sumiu: {}", c.abertura);
+    }
+
+    #[test]
+    fn a_ide_vai_colada_no_pedido_antes_da_memoria() {
+        let ide = || Some("IDE".to_string());
+        let memoria = || Some("MEMORIA".to_string());
+        assert_eq!(colado_no_pedido(memoria(), ide()).as_deref(), Some("IDE\n\nMEMORIA"));
+        assert_eq!(colado_no_pedido(None, ide()).as_deref(), Some("IDE"));
+        assert_eq!(colado_no_pedido(memoria(), None).as_deref(), Some("MEMORIA"));
+        assert_eq!(colado_no_pedido(None, None), None);
+    }
 
     /// O que a tela pode marcar tem de ser o que a lista devolve. Uma flag que
     /// existe no cadastro e não aparece na vista é um interruptor que ninguém
