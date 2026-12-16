@@ -5,7 +5,8 @@ copie e aprimore o nosso com base nesse https://github.com/codeWithNitish01/Open
 pegue ideias e aprimore o atual... tudo de fato». O ancestral direto é o
 `src/ultron/security/audit.py` do referencial (328 linhas em
 `scratch/ref/OpenUltron/src/ultron/security/audit.py`), que já faz corrente de Merkle
-num SQLite append-only. A cópia é da ideia, não do código.
+num SQLite append-only. A cópia é da ideia, não do código. O caminho acima é do clone local,
+apagado na limpeza de disco de 2026-12-15 — ele volta a existir clonando o endereço da linha 4.
 
 Lado do Rust, os arquivos tocados por esta frente são `src-tauri/src/registro.rs` (novo,
 2196 linhas), `src-tauri/src/local/vista.rs`, `src-tauri/src/mcp/execucao.rs`,

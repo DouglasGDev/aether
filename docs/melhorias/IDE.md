@@ -66,7 +66,10 @@ ondulina usa — `EditorDeCodigo.tsx:42` importa `linter`, `lintGutter` e `force
 ## 1. O que o referencial tem, e o que ele não tem
 
 O censo foi lido no clone de `scratch/ref/pi-desktop` (v0.25.0-beta.4, 0.25.0 no
-manifesto), não no prospeto da página. `apps/desktop/package.json` traz como dependências
+manifesto), não no prospeto da página. **Aviso de proveniência (2026-12-15):** os três clones de
+`scratch/ref/` foram apagados da máquina numa limpeza de disco, então a conferência volta a passar
+por clonar o repositório — o que está registrado aqui é o que foi lido nele na data da medida.
+`apps/desktop/package.json` traz como dependências
 de execução **três** pacotes: `@picovoice/pvrecorder-node`, `transcribe-cpp` e
 `electron-updater`; o resto é workspace interno, React 19, Tailwind 4, Electron 43. Não há
 `monaco`, `codemirror`, `@xterm` nem tree-sitter em manifesto algum do repositório — o
