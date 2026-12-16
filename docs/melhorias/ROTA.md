@@ -456,3 +456,212 @@ avermelharam cada um só o seu, e foram revertidas com md5 conferido. O teste do
 prefixo comum): os dados do teste foram trocados por respostas que não se repetem, e a regra ficou
 como estava. A chamada de `esquecer_sessao` no turno não tem teste próprio — é fiação, e o que a
 prova é a próxima pergunta dele pela rota.
+
+## 12. A síntese do teto devolvia erro na cara de uma resposta pronta (2026-12-14)
+
+O dono recebeu isto no chat, depois de um turno longo: **«o limite de ferramentas foi atingido,
+mas não foi possível gerar uma síntese; nenhuma chamada adicional foi executada»**
+(`erros.respostaFinalVazia`). A frase era verdadeira em cada palavra e inútil como resposta: as
+voltas anteriores tinham acontecido, o trabalho estava feito, e a tela não dizia nada disso.
+
+**O laço.** Ao bater o teto de rodadas, `run_turn` não errora na hora — ele vira para uma rodada de
+síntese (`VereditoRodada::Teto`, `session.rs:1553`): `sintese_sem_ferramentas` (`:1186`) levanta a
+mão, o `TurnConfig` da rodada vai com `tools: &[]` e a instrução `conversa.finalizacaoSemFerramentas`
+entra no bloco de sistema (`:1199`). A ideia é certa: o modelo resume o que já está no histórico, sem
+executar mais nada. O que acontecia é que um 9B que passou doze voltas abrindo chamada imita a
+chamada outra vez — é o ritmo que a conversa inteira tem diante dele — e a regra era
+
+```rust
+if sintese_sem_ferramentas && !chamadas_detectadas.is_empty() { bail!(respostaFinalVazia) }
+```
+
+uma linha antes de olhar o que veio junto. Prosa boa na mesma resposta, jogada fora.
+
+**A regra agora** (`:1426`–`:1445`), na ordem:
+
+- **tem prosa** → a prosa é a resposta. A chamada imitada não executa: `calls` já nasce vazio na
+  rodada de síntese (`:1445`), antes de qualquer veredito.
+- **sem prosa, primeira vez** → uma retomada, com a instrução subida de tom
+  (`conversa.finalizacaoSoEmProsa`, colada em `:1202`), guardada por `sintese_repedida` (`:1190`) —
+  uma vez só, pelo mesmo motivo do `cabeceira_usada`: sem o bool o turno reinveste a instrução para
+  sempre.
+- **sem prosa na segunda vez também** → a frase antiga, que aí descreve o que houve.
+
+O histórico recebe o texto limpo, não o bruto (`texto_historico`, `:1510`) — a chamada imitada
+gravada seria exemplo novo para o turno seguinte, exatamente o erro que a guarda de eco combate no
+§11.2. E a prosa da síntese passa a atravessar a mesma guarda de eco (`:1507`) que qualquer resposta:
+se o resumo for quase igual a uma prosa que a conversa já tem, o turno errora como errorava antes com
+`respostaEco` — escolha deliberada, porque gravar eco é o que trava a conversa de vez.
+
+**Segundo defeito, mesma frase.** O `bail` de resposta vazia (`:1478`) era compartilhado com o turno
+comum: um modelo que devolve a rodada em branco, sem chamar nada, ouvia «limite de ferramentas
+atingido» — acusação falsa sobre o que houve. Agora a chave sai do contexto (`:1485`):
+`erros.respostaFinalVazia` na síntese, `erros.respostaEmBranco` fora dela.
+
+### 12.1 Provas
+
+Três testes novos em `session.rs`, sobre o ajudante `ate_a_sintese` (`:3238`), que roda doze voltas
+de `test__echo` distintas — o que corta é o teto, nunca a guarda de laço — e devolve prompts, chamadas
+executadas, histórico e desfecho:
+
+- `a_sintese_sem_prosa_tenta_de_novo_em_voz_alta_e_nao_executa` (`:3261`): 15 prompts, 12 execuções
+  (a imitada não rodou), `TOOLS=[]` nas duas rodadas de síntese, a segunda carregando a instrução que
+  subiu de tom, e o histórico sem `CALL_OPEN`.
+- `a_sintese_com_prosa_devolve_a_prosa_e_para_ali` (`:3291`): prosa + chamada na mesma rodada → 14
+  prompts só, sem retomada, mesma contagem de execuções.
+- `a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas` (`:3314`): zero chamadas, erro ==
+  `erros.respostaEmBranco` e ≠ `erros.respostaFinalVazia`, histórico intacto em uma mensagem.
+
+Mutações, cada uma aplicada literalmente, corrida e revertida com md5 conferido
+(`f54ded019d842e08dd0ce3687d56127a`): **M-S1** volta o `bail!` cru → os dois testes de síntese
+vermelhos; **M-S2** tira o `sintese_repedida = true` (retomada sem fim) → o teste da retomada cai por
+falta de saída programada; **M-S3** não sobe o tom na retomada → vermelho na asserção «a retomada não
+subiu o tom da instrução»; **M-S4** sempre `respostaFinalVazia` → o teste da rodada em branco vermelho
+nas duas asserções de frase.
+
+Suíte: `cargo test --lib` → **1.450 passaram, 1 falhou, 35 ignorados** (a falha é a do `cabecalho`
+gguf, §16.1 do `IDE.md`), 0 avisos novos. i18n: **1.819** chaves em cada língua, zero de um lado só,
+zero placeholders divergentes.
+
+**Não medido.** Se o 9B do dono escreve prosa na retomada. A segunda instrução é uma chance, não uma
+garantia: se ele ainda assim devolver só a chamada, a tela mostra o erro antigo — correto, mas o caso
+para olhar de novo é esse, e a peça que falta seria a chamada sair do prompt em vez de só do
+veredito.
+
+## 13. Uma rodada em branco passou a ter cinco causas (2026-12-15)
+
+O dono colou na tela «modelo devolveu a rodada sem texto nenhum e sem pedir ferramenta» junto de um
+bloco de log do `llama.cpp` (`llama_graph_n_input_tensors`, `attn_inp_kq_mask [f16, ne = { 65536, 512, …}]`,
+`sched_reserve: Vulkan0 compute buffer size = 581.02 MiB`, `graph: nodes = 1905`, `reserve took 59.59 ms`,
+`set_adapters_lora`, `set_abort_callback: call`). São duas perguntas, e as duas foram medidas: a frase
+mentia sobre o que houve, e o log é a placa conversando no carregamento.
+
+### 13.1 As cinco histórias do `text.is_empty()`
+
+Havia duas chaves para uma rodada sem resposta — a da síntese (§12.2) e a genérica — e a genérica
+afirmava duas coisas que nem sempre eram verdade: que não havia texto (havia, mas invisível) e que não
+havia pedido de ferramenta (havia, mas jogado fora). A guarda de saída escolhe entre cinco frases
+(`session.rs:1485`–`:1495`), cada uma com um predicate próprio:
+
+| # | predicate | linha | o que houve na placa | o remédio dito na tela |
+| --- | --- | --- | --- | --- |
+| 1 | `sintese_sem_ferramentas` | `:1486` | a rodada de síntese devolveu só a chamada imitada | §12 |
+| 2 | `pensamento_sem_resposta(&raw, thinking, stop)` | `:946` | o teto acabou dentro de um pensamento **fechado**, sem sobrar prosa | subir «Tokens da resposta» ou desligar o raciocínio |
+| 3 | `chamada_descartada(&answer)` | `:967` | abriu o marcador de chamada e nada do bloco virou execução | corpo que não coube, ou ferramenta que não está conectada |
+| 4 | `rodada_sem_texto_visivel(&raw, gerados)` | `:978` | a placa contou tokens e a pessoa não recebeu **nenhum** | troque o arquivo/template, não o pedido |
+| 5 | genérica | `:1494` | rodada em branco de verdade (EOS na primeira peça) | repetir o pedido ou trocar o modelo |
+
+O que faz de cada linha uma medida, e não uma opinião:
+
+- **2 e 3** vêm do parser. `extrair` marca o bloco não terminado como texto escondido **sem** devolver
+  chamada (`chat.rs:347`), e `chamada_pendente` recusa retomar nome que não está conectado
+  (`chat.rs:318`): o turno pediu, e a tela descreve como se não tivesse. O predicate 3 não pergunta *por
+  que* nada rodou — corpo cortado e nome inventado têm o mesmo resultado na tela, e a frase nomeia as
+  duas pontas em vez de escolher uma.
+- **4** é o par da contagem: `generated_tokens` conta também o token especial (`engine.rs:913`), enquanto
+  o `TextStream` visível pula os especiais (`engine.rs:213`) — só a vigia (`TextStream::bruto`) os vê.
+  `erros.respostaSemTextoVisivel` carrega `{tokens}`: «a placa gerou 40 e você recebeu 0» é conferível.
+- **5** só alcança `gerados == 0`.
+- Não há asserção de **ordem** entre os ramos porque as formas se excluem: a 2 exige o texto depois do
+  fecho do pensamento vazio, a 3 exige marcador de chamada nesse mesmo texto, e a 4 exige `raw` em
+  branco. Uma prova de ordem seria uma asserção sobre código que não pode divergir.
+
+A frase 4 obrigou a régua a parar de mentir: o `GeradorDeTeste` devolvia `generated_tokens: 1` até para
+saída vazia — exatamente o caso que a frase nova distingue. O padrão passou a ser a conta honesta do
+falso (`session.rs:2938`: texto que chegou à tela vale 1, vazio vale 0) e a fila `gerados` serve para o
+teste mentir de propósito quando é disso que o laço precisa.
+
+### 13.2 Provas
+
+Unidade — `pensamento_que_gastou_o_teto_sem_resposta_tem_outro_motivo` (`:1770`, seis asserções, com
+cauda de espaço e os negativos `Eos` e pensamento desligado), `rodada_so_com_marcadores_nao_e_o_mesmo_que_modelo_mudo`
+(`:1796`), `a_chamada_que_nao_rodou_nao_e_rodada_em_branco` (`:1810`, sete asserções: corpo cortado com
+nome conectado e com nome inventado, nome partido antes do `>`, JSON de ferramenta que não existe,
+prosa, corda vazia e o marcador incompleto do fim da tela). Ponta a ponta, pelo cano `um_turno`
+(`:3181`) — `a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas` (`:3314`),
+`a_rodada_so_com_marcadores_chega_com_numero` (`:3328`), `o_pensamento_que_gastou_o_teto_nao_e_modelo_mudo`
+(`:3346`), `a_chamada_cortada_chega_com_a_frase_de_pedido_descartado` (`:3363`): cada um confere a frase
+exata, a diferença contra a genérica, quantas chamadas rodaram e que nada foi gravado na conversa.
+
+Mutações, cada uma aplicada literalmente no fonte, corrida contra o teste-vítima e revertida com md5
+conferido no fim (`05c3fc3b3985dc2e70df12fadd463b15`):
+
+| mutante | o que tira | vermelho medido |
+| --- | --- | --- |
+| M-B1 | o `gerados > 0` da conta de tokens invisíveis | `rodada_so_com_marcadores...` (`!rodada_sem_texto_visivel("", 0)`) e o E2E da rodada em branco |
+| M-B2 | o `stop != MaxTokens` do pensamento | `pensamento_que_gastou_o_teto...` (`:1790`, caso `Eos`) |
+| M-B3 | o ramo do pensamento na guarda | o E2E `o_pensamento_que_gastou_o_teto_nao_e_modelo_mudo` |
+| M-B4 | o ramo dos tokens invisíveis | o E2E `a_rodada_so_com_marcadores_chega_com_numero` |
+| M-B5 | o `trim()` depois do fecho do pensamento | `pensamento_que_gastou_o_teto...` (`:1777`, cauda de espaço) |
+| M-B6 | o ramo da chamada descartada na guarda | o E2E `a_chamada_cortada_chega_com_a_frase_de_pedido_descartado` |
+| M-B7 | o predicate da chamada sempre falso | a unidade `a_chamada_que_nao_rodou...` **e** o E2E da frase |
+| M-B8 | exige só «sobrou texto» em vez do marcador de chamada | a unidade, na asserção da prosa |
+
+Gates desta passada: `cargo test --lib` → **1.457 testes na suíte, 35 ignorados, zero avisos** em
+11,34 s. A corrida paralela devolveu 1.456 verdes e um falso-vermelho que não é desta frente:
+`mcp::execucao::o_parar_derruba_o_processo_do_comando` (`execucao.rs:998`) marcou «o comando sobreviveu
+ao Parar». A régua do fixture é apertada contra a máquina: o `ping -n 2` que ele roda escreve a marca
+cerca de 1,1 s depois do spawn, o cancelamento entra em 120 ms, e a derrubada da árvore
+(`terminal.rs:70`, um `taskkill /T /F` síncrono) não coube nos ~900 ms que sobram quando a máquina tem
+oito builds de mutação competindo. Isolado, verde em 3 corridas de 1,75 s. Nada aqui mexe nele; o que
+fica medido é que o teste confunde «a árvore caiu tarde» com «não caiu», e abrir isso é trabalho de
+outra passada.
+Catálogo: **1.822** chaves em cada língua, `erros` de **442 → 446** (a do §12 e as três novas:
+`respostaSoPensamento`, `respostaSemTextoVisivel`, `respostaChamadaDescartada`), com a varredura que
+exige toda `tr("literal")` publicada nos dois idiomais verde.
+
+### 13.3 O log colado, medido nos sondas
+
+As linhas são o `sched_reserve` do carregamento, não o turno. Nos oito registros de sonda do mesmo
+arquivo (`scratch/alojar_ornith*.txt`), de 32.768 a 262.144 de janela, o grafo é sempre
+`nodes = 1905, splits = 2, input objects = 4, input tensors = 10` e a família
+`... is used by node ...` tem **564** linhas em todos eles — o tamanho da janela não muda o tamanho do
+grafo nem o volume da conversa. O custo é de uma vez só por carga:
+
+| janela | `reserve took` | `Vulkan0 compute buffer` |
+| --- | --- | --- |
+| 32.768 | 50,55 ms | 549,02 MiB |
+| 65.536 | 56,51 ms | 581,02 MiB |
+| 131.072 | 88,71 ms | — |
+| 262.144 | 665,98 ms | 773,02 MiB |
+
+A conta que explica o crescimento está no próprio log: a máscara larga é `n_ctx × 512 × 2 B` — 32 MiB
+em 32K, 64 MiB em 64K, 256 MiB em 262K — e os deltas medidos do *compute buffer* (581,02 − 549,02 = 32
+MiB; 773,02 − 581,02 = 192 MiB) batem com os deltas dela (64 − 32 e 256 − 64) sem sobra. O `512` é o
+`n_batch` da biblioteca, que o caminho do produto nunca mexe (`ffi.rs:703`–`:716`), e o produto usa
+`Afinacao::nenhuma()`. Na mesma sonda de 64K: KV de 2.048 MiB, 34 de 34 camadas na placa, 7.602 MiB
+livres dos 15.445 MiB. Nada ali diz respeito a uma rodada vazia nem a resposta lenta: é reserva de
+buffer, uma vez por carga. O app não chama `llama_log_set` em lugar nenhum, então essa conversa inteira
+sai no stderr do processo — quem a vê é quem roda pelo `start.bat`, não quem usa a janela.
+
+### 13.4 A lentidão, medida no registro do app
+
+Fechando a dívida do §11: no `acoes.sqlite` de `%LOCALAPPDATA%\ai.aether.core`, a ação `completar` (uma
+volta de modelo) tem mediana de **3,4 s** em 418 registros, e o corpo dela melhorou depois de 867e900 —
+p95 de 56.985 ms em 13/12 para 5.837 ms em 14/12. Todo o resto do registro fica abaixo de 1 s, com uma
+exceção medida: um `escrever_arquivo` de 47 s. Ou seja, o turno lento é soma de voltas de modelo, não
+de app.
+
+**Não medido.** A rodada específica que ele perdeu: nada no registro guarda o motivo de parada de um
+turno que falhou — `acoes` é de chamada de ferramenta e de conclusão (`registro.rs:624`–`:643`,
+`ponte.rs:1245`–`:1275`), e a `Medicao` só é emitida no `Done`, nunca na saída de erro. As cinco frases
+cobrem as formas que o fonte consegue distinguir; qual delas foi a daquele turno não tem como saber
+depois. Se acontecer de novo, a tela agora diz qual história foi.
+
+### 13.5 Dois vermelhos que a suíte devia
+
+- **A ordem do lote paralelo** (`a_ordem_devolvida_e_a_pedida_mesmo_com_o_termino_invertido`,
+  `session.rs:2378`) falhava às vezes com `["a","b","c"]` ou `["b","a","c"]`. A causa era da fixture, em
+  dois degraus: ela incrementava o contador de concluídas **antes** de registrar onde terminou — então a
+  thread de «a» podia ver o sinal de uma chamada que ainda não escreveu seu fim — e ordenava por
+  `Instant`, que empata na resolução do relógio quando as três fecham no mesmo tique. O registro passou a
+  ser por contador atômico e vem antes do aviso. Verde em 10 corridas isoladas e em 4 suítes completas
+  paralelas.
+- **A conta do GGUF em disco** (`o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo`,
+  `cabecalho.rs:1219`) cobrava `inicio_dos_dados + Σ fichas == tamanho`, e o `gemma-4-12b-it-Q6_K.gguf`
+  tem 1.344 B a mais que a soma: é o padding de `general.alignment` entre tensores, que o `llama.cpp`
+  escreve e peso nenhum ocupa. A régua passou a fechar o arquivo pelo fim do último tensor
+  (`máx(deslocamento + fichas)`) e a conferir que todo deslocamento é múltiplo do alinhamento — sem
+  isso, fechar por acaso não provaria nada. Medido: 4 GGUF inteiros em disco, 1.344 B de padding no
+  total, todos do gemma. Era a falha aberta em `IDE.md` §16.1; fecha aqui.
+

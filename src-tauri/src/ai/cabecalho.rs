@@ -1202,10 +1202,19 @@ mod tests {
     }
 
     /// A mesma identidade que a medida remota provou sobre 74 cabeçalhos, agora
-    /// com este leitor abrindo o disco: `inicio_dos_dados + Σ fichas == tamanho
-    /// do arquivo`. Um `.part` baixado pela metade não fecha por definição, e é
-    /// por isso que só entram os arquivos que têm o tamanho publicado inteiro — o
-    /// veredito que se confere é o de arquivo completo.
+    /// com este leitor abrindo o disco: o fim do último tensor cai no último byte
+    /// do arquivo — `inicio_dos_dados + máx(deslocamento + fichas) == tamanho`. Um
+    /// `.part` baixado pela metade não fecha por definição, e é por isso que só
+    /// entram os arquivos que têm o tamanho publicado inteiro — o veredito que se
+    /// confere é o de arquivo completo.
+    ///
+    /// A conta é pelo deslocamento declarado, não pela soma das fichas: `llama.cpp`
+    /// arredonda o começo de cada tensor para cima em múltiplos de
+    /// `general.alignment`, e os buracos entre eles são padding que peso nenhum
+    /// ocupa. Cobrar o tamanho pela soma chamaria de truncado um arquivo inteiro —
+    /// nos quatro GGUF medidos nesta máquina a soma fecha de sobra em três e fica
+    /// 1.344 bytes curta no gemma, que é justamente o padding que a régua de cima
+    /// mede e conta na saída.
     #[test]
     fn o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo() {
         let Some(local) = std::env::var("LOCALAPPDATA").ok() else {
@@ -1217,6 +1226,7 @@ mod tests {
             .chain(crate::ai::catalog::todos_de_embeddings())
             .collect::<Vec<_>>();
         let mut conferidos = 0usize;
+        let mut padding = 0u64;
         for spec in &specs {
             let caminho = crate::ai::catalog::model_dir(&raiz, spec).join(spec.weights_file);
             let Ok(metadata) = std::fs::metadata(&caminho) else { continue };
@@ -1224,27 +1234,47 @@ mod tests {
                 continue;
             }
             let c = ler(&caminho).unwrap_or_else(|e| panic!("{}: {e}", caminho.display()));
+            let fichas = c
+                .bytes_por_tensor()
+                .unwrap_or_else(|e| panic!("{}: {e}", caminho.display()));
             // Pela conta que nomeia o tensor: se o catálogo oferecesse um tipo sem
             // medida, o pânico diria qual ficha, não só que a soma saiu `None`.
-            let soma: u64 = c
-                .bytes_por_tensor()
-                .unwrap_or_else(|e| panic!("{}: {e}", caminho.display()))
-                .iter()
-                .fold(0u64, |total, bytes| total.saturating_add(*bytes));
+            let soma: u64 =
+                fichas.iter().fold(0u64, |total, bytes| total.saturating_add(*bytes));
             assert_eq!(c.pesos(), Some(soma), "{}: `pesos` é a dobra da conta ficha a ficha", caminho.display());
+            // O deslocamento alinhado é o que separa "o arquivo tem padding" de
+            // "o leitor leu torto": sem ele, fechar o tamanho por acaso não prova
+            // nada sobre as fichas.
+            for tensor in &c.tensores {
+                assert_eq!(
+                    tensor.deslocamento % c.alinhamento,
+                    0,
+                    "{}: {} começa em {}, fora do alinhamento {}",
+                    caminho.display(),
+                    tensor.nome,
+                    tensor.deslocamento,
+                    c.alinhamento
+                );
+            }
+            let fim = c
+                .tensores
+                .iter()
+                .zip(fichas.iter())
+                .fold(0u64, |maior, (t, b)| maior.max(t.deslocamento.saturating_add(*b)));
             assert_eq!(
-                c.inicio_dos_dados.saturating_add(soma),
+                c.inicio_dos_dados.saturating_add(fim),
                 metadata.len(),
                 "{}: as {} fichas não fecham o tamanho do arquivo",
                 caminho.display(),
                 c.tensores.len()
             );
+            padding += metadata.len().saturating_sub(c.inicio_dos_dados.saturating_add(soma));
             conferidos += 1;
         }
         // Quantos foram conferidos, dito em voz alta: um "ok" com zero arquivos
         // na mão não é evidência de nada.
         eprintln!(
-            "{conferidos} de {} specs do catálogo têm GGUF inteiro em disco e fecharam a conta",
+            "{conferidos} de {} specs do catálogo têm GGUF inteiro em disco e fecharam a conta, com {padding} bytes de padding de alinhamento fora das fichas",
             specs.len()
         );
     }

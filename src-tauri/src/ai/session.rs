@@ -932,6 +932,53 @@ fn corte_em_pensamento_aberto(raw: &str, thinking_ligado: bool, stop: StopReason
         && !raw.contains(THINK_CLOSE)
 }
 
+/// O turno gastou o teto de tokens dentro de um pensamento que fechou, sem
+/// sobrar palavra depois dele? É a outra metade do corte acima: ali o bloco nunca
+/// terminou, aqui terminou e a resposta não veio. O `answer` é exatamente o texto
+/// depois de `THINK_CLOSE`, então pensamento completo sem prosa é uma rodada
+/// vazia com explicação: a placa escreveu texto que nunca foi resposta.
+///
+/// Só o teto ganha frase própria. Parado por EOS ou por marcador, o modelo
+/// encerrou sozinho sem dizer nada — e aí «repita o pedido ou troque o modelo» é
+/// de fato o que cabe; subir o limite não enche uma resposta que ele escolheu não
+/// dar. O erro genérico neste caso manda o usuário procurar o problema na peça
+/// errada: o que falta é espaço depois do pensamento, ou o pensamento nas Escalas.
+fn pensamento_sem_resposta(raw: &str, thinking_ligado: bool, stop: StopReason) -> bool {
+    if !thinking_ligado || stop != StopReason::MaxTokens {
+        return false;
+    }
+    match raw.find(THINK_CLOSE) {
+        Some(fecho) => raw[fecho + THINK_CLOSE.len()..].trim().is_empty(),
+        None => false,
+    }
+}
+
+/// A rodada abriu o pedido de uma ferramenta e nada dele virou execução? Esta
+/// pergunta só é feita dentro de `calls.is_empty()`, então um marcador de chamada
+/// no texto que sobrou é uma de duas formas: o corpo cortado pelo teto antes do
+/// primeiro argumento inteiro, ou o nome de uma ferramenta que não está conectada.
+/// Nas duas, `extrair` esconde o bloco da tela (`chat.rs:347`) e nada roda — com o
+/// nome solto, `chamada_pendente` ainda recusa retomar, porque continuar uma
+/// alucinação é só gastar a placa (`chat.rs:318`). A frase genérica conta «sem
+/// texto nenhum e sem pedir ferramenta», e isso é mentira nas duas pontas: o pedido
+/// existiu, e repetir o pedido não muda o que faltou. O corte não fica no nome da
+/// ferramenta nem no tamanho do corpo: fica em dar espaço para a chamada inteira,
+/// ou não pedir uma ferramenta que o app não tem.
+fn chamada_descartada(answer: &str) -> bool {
+    answer.contains(CALL_OPEN)
+}
+
+/// A placa gerou tokens e a pessoa não recebeu nenhum? O texto que a tela lê é o
+/// `Emission::Delta` do stream visível, e esse stream esconde os tokens especiais
+/// — é `TextStream::bruto`, o da vigia, que os vê. Um turno com `gerados > 0` e
+/// `raw` em branco é o modelo devolvendo marcadores em vez de prosa, e não há
+/// pedido do usuário que explique isso. A frase genérica («troque o modelo») deixa
+/// o usuário procurando a resposta no lugar errado: o que está mudo aqui é o
+/// encaixe entre o arquivo e o template do chat, não a vontade do modelo.
+fn rodada_sem_texto_visivel(raw: &str, gerados: usize) -> bool {
+    gerados > 0 && raw.trim().is_empty()
+}
+
 /// O que uma dobra de fato fez, dito pela rodada que a escreveu — não reconstruído
 /// depois. `lidas` é o número da tela e do registro na `.aether`; `descartadas` é
 /// a parte do trecho que não coube na régua do resumo e por isso não foi lida por
@@ -1429,14 +1476,25 @@ pub fn run_turn(
             }
             let text = emendar(&resposta_parcial, &answer, &trecho).trim().to_string();
             if text.is_empty() {
-                // Duas histórias, duas frases: falar de «limite de ferramentas» num
-                // turno que não chegou perto do teto seria mentir sobre o que houve.
+                // Cinco histórias, cinco frases: falar de «limite de ferramentas»
+                // num turno que não chegou perto do teto seria mentir sobre o que
+                // houve, e cada ponta restante tem um remédio que a frase genérica
+                // não dá — mais limite para o pensamento que comeu o teto, mais
+                // limite ainda para a chamada cortada no meio, outro arquivo para a
+                // rodada que só devolveu marcadores.
                 let chave = if sintese_sem_ferramentas {
                     "erros.respostaFinalVazia"
+                } else if pensamento_sem_resposta(&raw, config.enable_thinking, generation.stop) {
+                    "erros.respostaSoPensamento"
+                } else if chamada_descartada(&answer) {
+                    "erros.respostaChamadaDescartada"
+                } else if rodada_sem_texto_visivel(&raw, generation.generated_tokens) {
+                    "erros.respostaSemTextoVisivel"
                 } else {
                     "erros.respostaEmBranco"
                 };
-                bail!(tr(chave, &[]));
+                let gerados = generation.generated_tokens.to_string();
+                bail!(tr(chave, &[("tokens", &gerados)]));
             }
             // Contra o histórico da rodada, não contra o disco: o que trava é o
             // que o modelo está lendo agora, e é de lá que o eco tira exemplo.
@@ -1706,6 +1764,71 @@ mod tests {
         assert!(!corte_em_pensamento_aberto(&aberto, true, StopReason::Eos));
         // Pensamento desligado: prosa truncada é resposta parcial legítima.
         assert!(!corte_em_pensamento_aberto(&aberto, false, StopReason::MaxTokens));
+    }
+
+    #[test]
+    fn pensamento_que_gastou_o_teto_sem_resposta_tem_outro_motivo() {
+        let pensado = format!("{THINK_OPEN}\ngastei o limite aqui{THINK_CLOSE}");
+        // O bloco fechou e não sobrou palavra: a rodada não foi muda, foi cara.
+        // A frase genérica mandaria trocar de modelo onde falta limite.
+        assert!(pensamento_sem_resposta(&pensado, true, StopReason::MaxTokens));
+        // Espaço depois do bloco continua sendo nenhum texto — é o `text.trim()`
+        // do laço que decide, e é contra ele que esta ponta é medida.
+        assert!(pensamento_sem_resposta(&format!("{pensado}  \n"), true, StopReason::MaxTokens));
+        // Sobrou resposta: o turno termina nela, não há falha a nomear.
+        let com_resposta = format!("{THINK_OPEN}\npensei{THINK_CLOSE}Paris.");
+        assert!(!pensamento_sem_resposta(&com_resposta, true, StopReason::MaxTokens));
+        // Bloco aberto pertence a `corte_em_pensamento_aberto`: as duas frases não
+        // podem reivindicar o mesmo turno.
+        assert!(!pensamento_sem_resposta(
+            &format!("{THINK_OPEN}\nsem fim"),
+            true,
+            StopReason::MaxTokens
+        ));
+        // Parado por EOS o modelo encerrou sozinho sem responder: aí o conselho
+        // genérico é de fato o certo, e a frase nova não lhe rouba o caso.
+        assert!(!pensamento_sem_resposta(&pensado, true, StopReason::Eos));
+        // Pensamento desligado: não existe bloco a culpar.
+        assert!(!pensamento_sem_resposta(&pensado, false, StopReason::MaxTokens));
+    }
+
+    #[test]
+    fn rodada_so_com_marcadores_nao_e_o_mesmo_que_modelo_mudo() {
+        // O stream da pessoa esconde os tokens especiais e a placa os conta: é
+        // assim que um turno que trabalhou sem responder deixa de ser confundido
+        // com um modelo que não teve nada a dizer.
+        assert!(rodada_sem_texto_visivel("", 1));
+        assert!(rodada_sem_texto_visivel(" \n", 40));
+        // Nada gerado não é marcador invisível: é a rodada em branco de sempre, e
+        // a frase nova não tem número nenhum para afirmar.
+        assert!(!rodada_sem_texto_visivel("", 0));
+        // Um caractere que chegou já é resposta — não é este o caso.
+        assert!(!rodada_sem_texto_visivel("olá", 3));
+    }
+
+    #[test]
+    fn a_chamada_que_nao_rodou_nao_e_rodada_em_branco() {
+        // Corpo cortado pelo teto logo depois do nome: `chat.rs:347` esconde o
+        // bloco e nada executa — com a ferramenta conectada ou não.
+        let inventada =
+            format!("{CALL_OPEN}\n<function=computador__editar_tudo>\n<parameter=caminho>");
+        let minha = format!("{CALL_OPEN}\n<function=test__echo>\n<parameter=message>");
+        assert!(chamada_descartada(&inventada));
+        assert!(chamada_descartada(&minha), "a retoma que não coube virou mudez");
+        // Nome partido antes do `>` que fecha a etiqueta: continua sendo o marcador
+        // de uma chamada que o app não conseguiu retomar.
+        assert!(chamada_descartada(&format!("{CALL_OPEN}\n<function=computador__editar")));
+        // JSON que não vira chamada: ali o nome está inteiro e não foi o teto — é a
+        // outra ponta, e a frase tem de servir para as duas.
+        assert!(chamada_descartada(&format!(
+            "Vou ler.{CALL_OPEN}{{\"name\":\"desconhecida\",\"arguments\":{{}}}}"
+        )));
+        // Prosa sem marcador é a rodada em branco de sempre.
+        assert!(!chamada_descartada("Paris fica na França."));
+        assert!(!chamada_descartada(""));
+        // Marcador incompleto no fim do texto é o que `partial_marker` segura na
+        // tela, não uma chamada que o app tenha jogado fora.
+        assert!(!chamada_descartada("<tool_ca"));
     }
 
     /// O que a injeção produz, visto de fora: a sequência de papéis e textos,
@@ -2257,7 +2380,14 @@ mod tests {
         let indices = vec![0usize, 1usize, 2usize];
         let cancel = AtomicBool::new(false);
         let concluidas = AtomicUsize::new(0);
-        let fins = Mutex::new(Vec::<(String, std::time::Instant)>::new());
+        // A ordem de término é contada, não cronometrada. O carimbo de `Instant`
+        // empata quando as três threads fecham no mesmo tick do relógio, e ordenar
+        // por um empate devolve a ordem em que o vetor foi preenchido — que é a
+        // ordem do pedido, e é ela que a asserção queria invertida. Registrar antes
+        // de avisar é a outra metade: sem isso, a thread de «a» vê o sinal de uma
+        // chamada que ainda não escreveu onde terminou.
+        let fins = Mutex::new(Vec::<(String, usize)>::new());
+        let marcas = AtomicUsize::new(0);
 
         let executora = |call: &ToolCall| -> Result<ToolOutcome> {
             if call.name == "a" {
@@ -2266,10 +2396,13 @@ mod tests {
                 assert!(esperou, "a fixture não inverteu o término: b e c não concluíram antes de a");
             } else {
                 let largura = ofega(120_000);
-                concluidas.fetch_add(1, Ordering::SeqCst);
                 std::hint::black_box(largura);
             }
-            fins.lock().unwrap().push((call.name.clone(), std::time::Instant::now()));
+            let marca = marcas.fetch_add(1, Ordering::SeqCst);
+            fins.lock().unwrap().push((call.name.clone(), marca));
+            if call.name != "a" {
+                concluidas.fetch_add(1, Ordering::SeqCst);
+            }
             Ok(ToolOutcome { text: call.name.clone(), vista: None })
         };
 
@@ -2284,7 +2417,7 @@ mod tests {
         // E a inversão aconteceu mesmo, senão o teste de cima não provou nada.
         let ordem_de_fim = {
             let mut marcadas = fins.lock().unwrap().clone();
-            marcadas.sort_by_key(|(_, fim)| *fim);
+            marcadas.sort_by_key(|(_, marca)| *marca);
             marcadas.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()
         };
         assert_eq!(
@@ -2749,7 +2882,26 @@ mod tests {
     struct GeradorDeTeste {
         saidas: std::collections::VecDeque<String>,
         paradas: std::collections::VecDeque<StopReason>,
+        /// Tokens que a placa contou, saída por saída. Vazio = a conta honesta do
+        /// falso, que não tem tokens especiais nenhum: um texto que chegou à tela
+        /// vale um token, um texto vazio vale zero — o modelo devolvendo EOS na
+        /// primeira peça. A fila existe para o teste mentir de propósito quando é
+        /// disso que o laço precisa: `gerado: 40` com texto vazio é a rodada que
+        /// escreveu só especiais, e é outra frase na tela.
+        gerados: std::collections::VecDeque<usize>,
         prompts: Vec<String>,
+    }
+
+    impl GeradorDeTeste {
+        /// Só as saídas, com a parada e a conta da placa vindo depois no deque.
+        fn de(saidas: &[&str]) -> Self {
+            Self {
+                saidas: saidas.iter().map(|s| s.to_string()).collect(),
+                paradas: std::collections::VecDeque::new(),
+                gerados: std::collections::VecDeque::new(),
+                prompts: Vec::new(),
+            }
+        }
     }
 
     impl Gerador for GeradorDeTeste {
@@ -2783,13 +2935,14 @@ mod tests {
                 .pop_front()
                 .expect("o teste ficou sem saída programada");
             let stop = self.paradas.pop_front().unwrap_or(StopReason::Eos);
+            let gerado = self.gerados.pop_front().unwrap_or(if text.is_empty() { 0 } else { 1 });
             emit(Emission::Delta(text.clone()));
             Ok(Generation {
                 text,
                 prompt_tokens: prompt.ids.len(),
                 reused_tokens: 0,
                 recorte_recusado: false,
-                generated_tokens: 1,
+                generated_tokens: gerado,
                 prompt_ms: 0,
                 decode_ms: 0,
                 stop,
@@ -2805,6 +2958,7 @@ mod tests {
                 .map(str::to_string)
                 .collect(),
             paradas: [StopReason::MaxTokens, StopReason::Eos].into_iter().collect(),
+            gerados: std::collections::VecDeque::new(),
             prompts: Vec::new(),
         };
         let template = ChatTemplate::from_string(
@@ -2859,6 +3013,7 @@ mod tests {
         let mut gerador = GeradorDeTeste {
             saidas: ["ROTAGRATIS4".to_string()].into_iter().collect(),
             paradas: [StopReason::Eos].into_iter().collect(),
+            gerados: std::collections::VecDeque::new(),
             prompts: Vec::new(),
         };
         let template = ChatTemplate::from_string(
@@ -2940,6 +3095,7 @@ mod tests {
         let mut gerador = GeradorDeTeste {
             saidas,
             paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
             prompts: Vec::new(),
         };
         let template = ChatTemplate::from_string(
@@ -3016,5 +3172,205 @@ mod tests {
         let historia = history.lock().unwrap();
         assert_eq!(historia.last().unwrap().content, outcome.text);
         assert!(!historia.last().unwrap().content.contains(CALL_OPEN));
+    }
+
+    /// O cano de um turno sobre `GeradorDeTeste`: o mesmo template, a mesma
+    /// `test__echo` conectada, o mesmo histórico de um pedido só. Devolve os prompts
+    /// na ordem, quantas chamadas executaram, o histórico final e o desfecho — o que
+    /// muda entre um teste e outro é só o que o gerador ia dizer.
+    fn um_turno(
+        gerador: &mut GeradorDeTeste,
+        teto: usize,
+        thinking: bool,
+    ) -> (Vec<String>, usize, Vec<ChatMessage>, Result<TurnOutcome>) {
+        let template = ChatTemplate::from_string(
+            "{{ messages | tojson }}\nTOOLS={{ tools | tojson }}{% if add_generation_prompt %}assistant{% endif %}",
+            "teste",
+        )
+        .unwrap();
+        let tools = vec![ToolSpec {
+            name: "test__echo".into(),
+            description: "eco".into(),
+            parameters: serde_json::json!({ "type": "object" }),
+            alvo: super::super::chat::Alvo::default(),
+        }];
+        let params = SamplingParams::default();
+        let config = TurnConfig {
+            tools: &tools,
+            params: &params,
+            enable_thinking: thinking,
+            max_rounds: teto,
+            resumo: None,
+            memoria: None,
+            objetivo: None,
+            pastas: None,
+            derrame: None,
+        };
+        let history = Mutex::new(vec![ChatMessage::new("user", "Faça o trabalho.")]);
+        let executadas = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = run_turn(
+            gerador,
+            &template,
+            &history,
+            &config,
+            1,
+            &AtomicBool::new(false),
+            &HashSet::new(),
+            |_| {},
+            |_| {
+                executadas.fetch_add(1, Ordering::Relaxed);
+                Ok(ToolOutcome { text: "resultado concluído".into(), vista: None })
+            },
+            |_, _| Ok(()),
+        );
+        (
+            std::mem::take(&mut gerador.prompts),
+            executadas.load(Ordering::Relaxed),
+            history.into_inner().unwrap(),
+            outcome,
+        )
+    }
+
+    /// Leva um turno até `voltas` chamadas de `test__echo` — distintas, então o que
+    /// corta é o teto, não a guarda de laço — e entrega o que sobrou para as
+    /// asserções: os prompts na ordem, quantas chamadas executaram, o histórico
+    /// final e o desfecho.
+    fn ate_a_sintese(
+        teto: usize,
+        voltas: usize,
+        ditas: &[&str],
+    ) -> (Vec<String>, usize, Vec<ChatMessage>, Result<TurnOutcome>) {
+        let mut saidas: std::collections::VecDeque<String> =
+            (0..voltas).map(|i| chamada_de_teste(i)).collect();
+        for dita in ditas {
+            saidas.push_back((*dita).to_string());
+        }
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        um_turno(&mut gerador, teto, false)
+    }
+
+    /// A rodada de síntese sem uma vírgula de prosa: o modelo imitou a chamada de
+    /// novo. Ele tem uma segunda chance, com a instrução dita em voz alta, e nada
+    /// executa durante ela — o que estava recusado continua recusado.
+    #[test]
+    fn a_sintese_sem_prosa_tenta_de_novo_em_voz_alta_e_nao_executa() {
+        let (prompts, executadas, historia, outcome) = ate_a_sintese(
+            12,
+            13,
+            &[
+                chamada_de_teste(99).as_str(),
+                "Fiz as etapas até a gravação; a verificação final ficou pendente.",
+            ],
+        );
+        let saida = outcome.unwrap();
+        assert_eq!(saida.text, "Fiz as etapas até a gravação; a verificação final ficou pendente.");
+        assert_eq!(executadas, 12, "a chamada imitada na síntese executou");
+        assert_eq!(prompts.len(), 15, "faltou a segunda rodada de síntese");
+        assert_eq!(prompts[13].matches("TOOLS=[]").count(), 1, "a primeira síntese não estava sem ferramentas");
+        assert!(prompts[13].contains(&tr("conversa.finalizacaoSemFerramentas", &[])));
+        assert!(prompts[14].contains("TOOLS=[]"), "a retomada devolveu as ferramentas");
+        assert!(
+            prompts[14].contains(&tr("conversa.finalizacaoSoEmProsa", &[])),
+            "a retomada não subiu o tom da instrução"
+        );
+        let ultima = historia.last().unwrap();
+        assert_eq!(ultima.role, "assistant");
+        assert_eq!(ultima.content, saida.text);
+        assert!(!ultima.content.contains(CALL_OPEN), "a chamada imitada ficou no histórico");
+    }
+
+    /// A mesma rodada com prosa junto da chamada: a prosa é a resposta. O trabalho
+    /// das voltas anteriores é real e o que ele escreveu responde ao pedido — jogar
+    /// isso fora em erro perdia o turno inteiro por uma linha de sintaxe.
+    #[test]
+    fn a_sintese_com_prosa_devolve_a_prosa_e_para_ali() {
+        let com_chamada = format!(
+            "Concluí as duas etapas de leitura.\n{}",
+            chamada_de_teste(99)
+        );
+        let (prompts, executadas, historia, outcome) =
+            ate_a_sintese(12, 13, &[com_chamada.as_str(), "não deveria chegar aqui"]);
+        let saida = outcome.unwrap();
+        assert_eq!(saida.text, "Concluí as duas etapas de leitura.");
+        assert_eq!(executadas, 12, "a chamada imitada na síntese executou");
+        assert_eq!(prompts.len(), 14, "pediu de novo o que já tinha prosa");
+        assert!(
+            !prompts.iter().any(|p| p.contains(&tr("conversa.finalizacaoSoEmProsa", &[]))),
+            "subiu o tom quando a prosa já estava lá"
+        );
+        let ultima = historia.last().unwrap();
+        assert_eq!(ultima.content, saida.text);
+        assert!(!ultima.content.contains(CALL_OPEN), "a chamada imitada ficou no histórico");
+    }
+
+    /// Num turno que nunca chegou perto do teto, a frase não pode acusar o limite
+    /// de ferramentas: o que houve foi uma rodada em branco.
+    #[test]
+    fn a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas() {
+        let (_, executadas, historia, outcome) = ate_a_sintese(12, 0, &[""]);
+        let erro = format!("{}", outcome.unwrap_err());
+        assert_eq!(erro, tr("erros.respostaEmBranco", &[]));
+        assert_ne!(erro, tr("erros.respostaFinalVazia", &[]));
+        assert_eq!(executadas, 0);
+        assert_eq!(historia.len(), 1, "gravou uma resposta vazia na conversa");
+    }
+
+    /// A placa conta o token especial que o texto da pessoa nunca viu: a rodada
+    /// trabalhou e não respondeu. Confundir isso com o modelo mudo de cima manda o
+    /// dono repetir um pedido que já foi respondido — o que está quebrado ali é o
+    /// encaixe entre o arquivo e o template, e o número na tela é a prova.
+    #[test]
+    fn a_rodada_so_com_marcadores_chega_com_numero() {
+        let mut gerador = GeradorDeTeste::de(&[""]);
+        gerador.gerados.push_back(40);
+        let (prompts, executadas, historia, outcome) = um_turno(&mut gerador, 12, false);
+        let erro = format!("{}", outcome.unwrap_err());
+        assert_eq!(prompts.len(), 1, "reinvestiu a rodada em branco");
+        assert_eq!(executadas, 0);
+        assert_eq!(erro, tr("erros.respostaSemTextoVisivel", &[("tokens", "40")]));
+        assert!(erro.contains("40"), "perdeu a conta da placa: {erro}");
+        assert!(!erro.contains("limite de ferramentas"), "culpou o teto de rodadas: {erro}");
+        assert_eq!(historia.len(), 1, "gravou a rodada vazia na conversa");
+    }
+
+    /// Pensamento ligado, bloco fechado e teto estourado sem sobrar palavra: a
+    /// placa não esteve muda, esteve sem espaço depois do raciocínio. Dizer
+    /// «troque o modelo» aqui é apontar para a peça errada — o remédio é o limite
+    /// ou o próprio pensamento nas Escalas.
+    #[test]
+    fn o_pensamento_que_gastou_o_teto_nao_e_modelo_mudo() {
+        let pensado = format!("{THINK_OPEN}\npreciso revisar cada arquivo antes{THINK_CLOSE}");
+        let mut gerador = GeradorDeTeste::de(&[pensado.as_str()]);
+        gerador.paradas.push_back(StopReason::MaxTokens);
+        let (_, executadas, historia, outcome) = um_turno(&mut gerador, 12, true);
+        let erro = format!("{}", outcome.unwrap_err());
+        assert_eq!(erro, tr("erros.respostaSoPensamento", &[]));
+        assert_ne!(erro, tr("erros.respostaEmBranco", &[]), "deu o conselho do modelo mudo");
+        assert_eq!(executadas, 0);
+        assert_eq!(historia.len(), 1, "gravou o pensamento como resposta");
+    }
+
+    /// A volta que abriu uma ferramenta e teve o corpo cortado pelo teto some da
+    /// tela com o bloco: nada roda, nada aparece, e a frase genérica jura que o
+    /// modelo não pediu nada. Repetir o pedido não conserta o que faltou — a frase
+    /// tem de dizer que houve um pedido descartado.
+    #[test]
+    fn a_chamada_cortada_chega_com_a_frase_de_pedido_descartado() {
+        let cortada =
+            format!("{CALL_OPEN}\n<function=computador__editar_tudo>\n<parameter=caminho>");
+        let mut gerador = GeradorDeTeste::de(&[cortada.as_str()]);
+        gerador.paradas.push_back(StopReason::MaxTokens);
+        let (prompts, executadas, historia, outcome) = um_turno(&mut gerador, 12, false);
+        let erro = format!("{}", outcome.unwrap_err());
+        assert_eq!(erro, tr("erros.respostaChamadaDescartada", &[]));
+        assert_ne!(erro, tr("erros.respostaEmBranco", &[]), "disse que não pediu nada");
+        assert_eq!(executadas, 0, "rodou a ferramenta que não existe");
+        assert_eq!(prompts.len(), 1, "reinvestiu a rodada que pediu o que não tem");
+        assert_eq!(historia.len(), 1, "gravou a chamada cortada na conversa");
     }
 }

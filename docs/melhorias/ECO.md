@@ -94,9 +94,10 @@ mesmo que os dois sejam idênticos.
 
 ## 4. Por que o veredito vem antes de gravar
 
-A fiação está em `session.rs:1383-1391`, entre o `bail` de resposta vazia e o
-`texto_historico`. Ela olha o histórico **da rodada** (`conversa`, clonado em
-`:1118`), não o disco: o que trava é o que o modelo está lendo agora, e é de lá
+A fiação está em `session.rs:1501-1509` — re-derivada em 2026-12-15, depois da
+passagem que abriu cinco causas no `bail` de resposta vazia —, entre esse `bail` e
+o `texto_historico`. Ela olha o histórico **da rodada** (`conversa`, clonado em
+`:1238`), não o disco: o que trava é o que o modelo está lendo agora, e é de lá
 que o eco tira exemplo.
 
 ```rust
