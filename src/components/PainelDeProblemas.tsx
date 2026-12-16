@@ -6,7 +6,11 @@ import { Icon } from "./Icon";
 
 interface Props {
   sinal: number;
+  /** A raiz de verdade, para limpar a fila só quando o projeto troca. */
+  raiz: string | null;
   onPular: (caminho: string, linha: number, coluna: number) => void;
+  /** A fila inteira, para o editor pintar a ondulina do arquivo aberto. */
+  onProblemas?: (lista: Problema[]) => void;
 }
 
 const ORDEM: Record<string, number> = { error: 0, warning: 1, note: 2 };
@@ -14,13 +18,18 @@ const ORDEM: Record<string, number> = { error: 0, warning: 1, note: 2 };
 /// Os problemas que o próprio projeto confessa. Nada aqui é opinião do modelo:
 /// é a saída do compilador que a pasta já usa, linha por linha, clicável até o
 /// ponto exato. Um diagnóstico inventado custaria uma edição no lugar errado.
-export function PainelDeProblemas({ sinal, onPular }: Props) {
+export function PainelDeProblemas({ sinal, raiz, onPular, onProblemas }: Props) {
   const t = useT();
   const [portador, setPortador] = useState<string | null>(null);
   const [problemas, setProblemas] = useState<Problema[]>([]);
   const [rodando, setRodando] = useState(false);
   const [codigo, setCodigo] = useState<number | null>(null);
   const [saida, setSaida] = useState<string | null>(null);
+  // A plaquinha do portador que falou sem laudo: ela não é deduzida da lista
+  // vazia — saída muda também é lista vazia, e aí «nenhum problema» é verdade. O
+  // veredito vem de trás, onde o código de saída é conhecido: fala crua no stdout
+  // ou corrida que terminou sem zero e sem diagnóstico é a mesma mentira de sempre.
+  const [semLaudo, setSemLaudo] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [filtro, setFiltro] = useState<string | null>(null);
 
@@ -40,6 +49,7 @@ export function PainelDeProblemas({ sinal, onPular }: Props) {
   // que permite ver a lista crescer enquanto o compilador ainda trabalha.
   const receber = useCallback((corrida: CorridaDeProblemas) => {
     const lote = corrida.problemas ?? [];
+    setSemLaudo(corrida.estado === "pronto" && !!corrida.semLaudo);
     if (corrida.estado === "pronto") {
       setRodando(false);
       setCodigo(corrida.codigo ?? null);
@@ -69,6 +79,7 @@ export function PainelDeProblemas({ sinal, onPular }: Props) {
     setErro(null);
     setSaida(null);
     setCodigo(null);
+    setSemLaudo(false);
     setProblemas([]);
     setRodando(true);
     try {
@@ -81,14 +92,23 @@ export function PainelDeProblemas({ sinal, onPular }: Props) {
   }
 
   // Trocar de projeto deixa a lista do outro para trás: problema de outra pasta
-  // não é problema desta IDE.
+  // não é problema desta IDE. É a raiz que importa, e não o `sinal` — medido na
+  // janela, um `sinal` a cada arquivo criado no projeto apagava a fila inteira
+  // junto da ondulina, e gravar o arquivo é justamente o que dispara o vigia.
   useEffect(() => {
     setProblemas([]);
     setRodando(false);
     setCodigo(null);
     setSaida(null);
+    setSemLaudo(false);
     setErro(null);
-  }, [sinal]);
+  }, [raiz]);
+
+  // A fila sobe para a tela na mesma medida em que cresce: limpar no começo da
+  // corrida e trocar de raiz apagam a ondulina junto da lista, sem caminho próprio.
+  useEffect(() => {
+    onProblemas?.(problemas);
+  }, [problemas, onProblemas]);
 
   const contagem = useMemo(() => {
     const c = { error: 0, warning: 0, note: 0 };
@@ -166,8 +186,12 @@ export function PainelDeProblemas({ sinal, onPular }: Props) {
       )}
 
       {portador && !rodando && !visiveis.length && !erro && (
-        <p className="ide-vazio">
-          {codigo === null ? t("ide.nuncaRodado") : t("ide.nenhumProblema")}
+        <p className={semLaudo ? "ide-erro" : "ide-vazio"}>
+          {semLaudo
+            ? t("ide.portadorSemLaudo")
+            : codigo === null
+              ? t("ide.nuncaRodado")
+              : t("ide.nenhumProblema")}
         </p>
       )}
 

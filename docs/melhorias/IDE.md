@@ -20,32 +20,48 @@ do git como aba de duas colunas com as duas bases nomeadas mais as insígnias A/
 Nada de código dos dois referenciais entrou na árvore: o openbot é PolyForm Noncommercial, e
 o que se aproveitou dele foram as ideias de multipessoas, que moram em outra frente.
 
-O censo do que esta árvore tem hoje: `src-tauri/src/ide/` são **3.474 linhas** em sete
-arquivos (`arvore.rs` 889, `busca.rs` 555, `git.rs` 767, `terminal.rs` 392,
-`problemas.rs` 493, `projeto.rs` 314, `mod.rs` 64), **75 testes**; a tela nova são
-**3.038 linhas** em onze arquivos (`Ide.tsx` 889, `PainelGit.tsx` 305,
-`ArvoreDeArquivos.tsx` 372, `EditorDeCodigo.tsx` 297, `PainelDeBusca.tsx` 265,
-`DiffDeCodigo.tsx` 265, `PainelDeTerminal.tsx` 212, `PainelDeProblemas.tsx` 208,
-`SeletorDeArquivos.tsx` 121, `lib/gramaticas.ts` 88, `lib/caminhos.ts` 16).
-Tocados por fora: `commands.rs` (as 25 portas em `:3341-3743`), `lib.rs`
-(`:302-326` registro, `:53-55` estado, `:473` encerramento), `App.tsx`, `src/lib/api.ts`
-(`:162-213`), `src/lib/types.ts` (`:1501-1720`), `src/styles.css` (o bloco
-`7372`→`8847` = 1.476 linhas, mais `.stage--ide` em `:4583-4595`), `vite.config.ts`
-(`:36-79`), `package.json` (`:8` o gate, `:25` a dependência do diff) e os dois
-`locales/*.json` (98 chaves no bloco `ide`, 110 folhas contando os grupos aninhados,
-`app.ide` à parte).
+O censo do que esta árvore tem hoje, **recontado em 2026-12-15** — o número de antes
+(3.474 linhas em sete arquivos, 75 testes, 3.038 linhas na tela) estava três lotes atrás:
+`src-tauri/src/ide/` são **5.651 linhas** em dez arquivos (`vigia.rs` 1.202,
+`arvore.rs` 902, `problemas.rs` 900, `git.rs` 767, `busca.rs` 555, `terminal.rs` 392,
+`projeto.rs` 314, `assistente.rs` 257, `contexto.rs` 208, `mod.rs` 154) e **116
+testes**; a tela nova são **4.188 linhas** em onze arquivos (`Ide.tsx` 1.343,
+`EditorDeCodigo.tsx` 661, `lib/gramaticas.ts` 396, `ArvoreDeArquivos.tsx` 372,
+`PainelDeGit.tsx` 305, `PainelDeBusca.tsx` 265, `DiffDeCodigo.tsx` 265,
+`PainelDeProblemas.tsx` 232, `PainelDeTerminal.tsx` 212, `SeletorDeArquivos.tsx` 121,
+`lib/caminhos.ts` 16).
+Tocados por fora, com os intervalos re-derivados no mesmo dia: `commands.rs` (4.517
+linhas; as **29 portas** da IDE no bloco `:3723-4247`, de `ide_estado` a
+`ide_vigia_estado`, mais `ide_editar` em `:2649`), `lib.rs` (531 linhas; `:293` o
+`invoke_handler`, `:315-343` o registro das portas da IDE, `:366` o `ide_editar`,
+`:54-67` o estado, `:494-498` o encerramento), `App.tsx`, `src/lib/api.ts` (492
+linhas; `:178-239` as portas da IDE, `:146` o `ideEditar`, e os três `listen` em
+`:216`, `:231` e `:239`), `src/lib/types.ts` (1.837 linhas; `:1540-1837`, de
+`EstadoDaIde` a `SituacaoDoVigia`), `src/styles.css` (9.041 linhas; o bloco da IDE
+`:7443-9041` = 1.599 linhas, mais `.stage--ide` em `:4643`), `vite.config.ts` (85
+linhas; o `codeSplitting` em `:36-81`), `package.json` (54 linhas; `:8` o gate de
+160.000 B, `:32` a dependência do diff) e os dois `locales/*.json` (**127 folhas** no
+bloco `ide` — 115 entradas diretas, com os grupos aninhados `portador`=4, `acao`=3,
+`base`=2 e `codigo`=7 — e `app.ide` à parte).
 
-Nenhuma dependência de peso entrou sem medida: `@codemirror/*` — nove pacotes de gramática
-(`src/lib/gramaticas.ts:32-58`), `state`, `view`, `commands`, `language`, `search`,
-`autocomplete` e, desde a aba de diff, `@codemirror/merge ^6.13.0` declarado em
-`package.json:25` — e `@xterm/*` no front; no Rust, `portable-pty = "0.9.0"`
-(`Cargo.toml:106`) e `regex = "1"` (`:68`) declarado em vez de herdado de transitivo. Nada
-de Monaco, nada de LSP, nada de tree-sitter. ~~Nada de `notify` tampoco: a vigia do disco não
-existe (§14).~~ Corrigido por leitura em 2026-12-14: `notify = 6.1` está em
-`src-tauri/Cargo.toml:79` e a vigia mora em `src-tauri/src/ide/vigia.rs` (1.202 linhas), com o
-evento `ide-vigia` ouvido pela tela (§16). E `@codemirror/lint` não está no manifesto — ele só aparece em `node_modules`
+Nenhuma dependência de peso entrou sem medida: `@codemirror/*` — **23 pacotes** em
+`package.json:13-35`, sendo 14 `lang-*` mais `state`, `view`, `commands`, `language`,
+`search`, `autocomplete`, `legacy-modes`, `lint` e, desde a aba de diff, `merge ^6.13.0`
+em `:32` — e `@xterm/*` no front (`:39-40`); a tabela que casa sufixo com gramática é
+`GRAMATICAS` em `src/lib/gramaticas.ts:49-197`, **70 chaves**, cada uma com `import()`
+para não pesar no chunk de entrada, e `POR_NOME` em `:203` cobre os nomes sem sufixo.
+No Rust, `portable-pty = "0.9.0"` (`Cargo.toml:118`) e `regex = "1"` (`:68`) declarado em
+vez de herdado de transitivo. Nada de Monaco, nada de LSP, nada de tree-sitter.
+~~Nada de `notify` tampoco: a vigia do disco não existe (§14).~~ Corrigido por leitura em
+2026-12-14: `notify = 6.1` está em `src-tauri/Cargo.toml:79` e a vigia mora em
+`src-tauri/src/ide/vigia.rs` (1.202 linhas), com o evento `ide-vigia` ouvido pela tela
+(§16). ~~E `@codemirror/lint` não está no manifesto — ele só aparece em `node_modules`
 como transitivo do `autocomplete`, o que quer dizer que diagnóstico inline ainda é um
-`import()` que a casa não pode fazer sem declarar antes.
+`import()` que a casa não pode fazer sem declarar antes.~~ Corrigido por medida em
+2026-12-15: `@codemirror/lint ^6.9.8` está declarado em `package.json:31` e é o que a
+ondulina usa — `EditorDeCodigo.tsx:42` importa `linter`, `lintGutter` e `forceLinting`, o
+`linter(...)` com `delay: 0` mora em `:317` e a raia é montada por `reconfigure` em
+`:543`. É por isso que a fila de problemas pinta ondulina e marca de raia (§19.5).
 
 ## 1. O que o referencial tem, e o que ele não tem
 
@@ -233,14 +249,17 @@ adivinhação; a lista de problemas é o que o compilador daquele projeto confes
 `.cmd`, e um `.cmd` não é executável — chamar `npx` direto é o «não encontrado» que a tela
 leria como projeto quebrado, por isso `npx.cmd` (`cfg!(windows)`).
 
-`rodar` (`problemas.rs:232`) solta o processo, lê stdout/stderr linha a linha e emite o
+`rodar` (`problemas.rs:384`) solta o processo e entrega a colheita a `colher` (`:325`), que lê
+stdout e stderr **ao mesmo tempo** — o stderr numa thread própria, porque os dois tubos do Windows
+têm dezenas de quilobytes e um `cargo check` grande passa disso só de JSON (§19.2) — e emite o
 evento `ide-problemas` (`problemas.rs:16`) com `Corrida` (`:108`) dentro: `andamento` com o
-que já foi traduzido, `pronto` com o código de saída. A lista cresce enquanto o compilador
+que já foi traduzido, `pronto` com o código de saída e com o veredito de `sem_laudo` (`:123`).
+A lista cresce enquanto o compilador
 trabalha — é por isso que um `cargo check` de um minuto não é uma tela parada.
-`ler_cargo` (`:134`) entende o JSON do `--message-format=json`, com o `span` primário
-mandando sobre os filhos; `ler_tsc` (`:192`) entende `file(line,col): error TSxxxx: texto`;
-`ler_linha` (`:222`) escolhe o analisador pelo portador, e nada que não se encaixe vira
-linha na lista (o teste `texto_solto_na_saída_nao_vira_problema`, `:449`, fecha isso). Uma
+`ler_cargo` (`:139`) entende o JSON do `--message-format=json`, com o `span` primário
+mandando sobre os filhos; `ler_tsc` (`:197`) entende `file(line,col): error TSxxxx: texto`;
+`ler_linha` (`:227`) escolhe o analisador pelo portador, e nada que não se encaixe vira
+linha na lista (o teste `texto_solto_na_saída_nao_vira_problema`, `:571`, fecha isso). Uma
 linha clicável que levasse a posição errada custaria uma edição no lugar errado.
 
 ## 8. A tela, ao lado da conversa
@@ -314,7 +333,7 @@ módulo isolado (`cargo test --lib ide::git`): 20 testes, 1 vermelho.
 | **M-I1** | o `continue` dos cabeçalhos em `contar_linhas` (`git.rs:398-400`) | `contar_nao_confunde_cabeçalho_com_conteúdo`, `git_real_roda_e_a_tela_lê_o_que_ele_fez`, `um_arquivo_novo_entra_todo_somado` — 3 vermelhos, 65 verdes |
 | **M-I2** | o corte em `LARGURA_DA_PREVIA` (`busca.rs:139-142`) | `a_previa_de_uma_linha_enorme_e_cortada_e_marcada` — 1 vermelho, 67 verdes |
 | **M-I3** | `eh_ignorada` virando sempre falsa (`arvore.rs:80`) | `um_nivel_da_arvore_vem_pastas_primeiro_e_sem_o_barulho`, `mostrar_ignoradas_devolve_o_barulho_com_o_sinal_ligado`, `o_seletor_de_arquivos_prioriza_o_nome_e_o_comeco`, `node_modules_so_entra_quem_pediu` — 4 vermelhos, 64 verdes |
-| **M-I4** | `Cargo.toml` conferido depois de `tsconfig.json` (`problemas.rs:58-63`) | `a_raiz_decide_quem_é_chamado` — `left: Some(Tsc), right: Some(Cargo)` em `problemas.rs:343`. **Não pegou de primeira**: ver o texto abaixo |
+| **M-I4** | `Cargo.toml` conferido depois de `tsconfig.json` (`problemas.rs:58-63`) | `a_raiz_decide_quem_é_chamado` — «o portador compilado manda sobre o interpretado», `left: Some(Tsc)`, `right: Some(Cargo)` em `problemas.rs:475` (re-medido em 2026-12-15, depois da colheita do §19; a linha que estava aqui, `:465`, é o `assert` da raiz vazia e não pode dar `Some(Tsc)`). **Não pegou de primeira**: ver o texto abaixo |
 | **M-I5** | o degrau `pwsh` de `casca` (`terminal.rs:79`) | `casca_escolhe_o_powershell_moderno` — 1 vermelho, 67 verdes |
 | **M-I6** | o `truncate(TETO_RECENTES)` (`projeto.rs:108`) | `recentes_nao_passam_do_teto` — 1 vermelho, 67 verdes |
 | **M-I7** | os dois prefixos de `Base` trocados em `original` (`git.rs:365-366`): cabeça virou `":caminho"` e índice virou `"HEAD:caminho"` | `git_real_roda_e_a_tela_lê_o_que_ele_fez` — `assertion \`left == right\` failed: encenado é o índice, que já levou o 2`, `left: "1\n"`, `right: "2\n"` em `git.rs:751` — 1 vermelho, 19 verdes. Revertido pelo backup, o `sha256sum` voltou `42905a46…a14a98` e o módulo fechou `20 passed; 0 failed` |
@@ -322,7 +341,7 @@ módulo isolado (`cargo test --lib ide::git`): 20 testes, 1 vermelho.
 M-I4 saiu **verde** na primeira aplicação, e isso era um buraco nosso, não do mutante: o
 teste de detecção escrevia `package.json` e depois `Cargo.toml`, nunca `tsconfig.json` — a
 prioridade entre o projeto compilado e o projeto tipado não estava segurada por nada. O
-teste (`problemas.rs:330`) foi estendido com o `tsconfig.json` sozinho (responde tsc) e com
+teste (`problemas.rs:461`) foi estendido com o `tsconfig.json` sozinho (responde tsc) e com
 a raiz que tem os dois, que é exatamente a forma de um repositório Rust com front TypeScript.
 Reaplicado o mutante: o vermelho acima, com nome e `left/right`. A suíte voltou a 68 verdes
 com o portador no lugar. Aproveitou-se e pôs-se `remove_dir_all` antes do `create_dir_all`
@@ -482,11 +501,21 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
   (`Ide.tsx:710-721`) — e um `cargo` rodando no terminal ao lado, que só lê, passa despercebido.
   Não há watcher de eventos em lugar nenhum: `notify` não está em `src-tauri/Cargo.toml`. É a
   primeira linha da tarefa 34.
-- **Sem diagnóstico inline**: a lista de Problemas existe (§7) e é clicável até a linha, mas o
-  editor não pinta a ondulina embaixo do erro. `@codemirror/lint` não está declarado em
-  `package.json` — ele só aparecia no grafo transitoriamente, pelo `@codemirror/autocomplete`, e
-  contar com um pacote que o manifesto não nomeia é o tipo de dependência que some numa
-  atualização de outra coisa.
+- ~~**Sem diagnóstico inline**~~ — **corrigido, medido na janela em 2026-12-14 (§18)**: a fila do
+  portador desenha a ondulina e a marca de raia no arquivo aberto, na linha e coluna nomeadas.
+  `@codemirror/lint@^6.9.8` agora está declarado em `package.json:31`; antes ele só aparecia no
+  grafo de carona no `@codemirror/autocomplete`, e contar com um pacote que o manifesto não nomeia
+  é o tipo de dependência que some numa atualização de outra coisa.
+- ~~**O portador pode ser um impostor silencioso**~~ — **corrigido, medido na janela em 2026-12-15
+  (§19)**: sem o compilador instalado, o `npx.cmd tsc` caía no pacote-brincadeira `tsc`, falava no
+  stdout e a tela anunciava «Nenhum problema relatado» sobre um laudo que nenhuma ferramenta
+  escreveu. A colheita agora mede o que nenhuma régua traduziu (`problemas.rs:292`), guarda essas
+  linhas no rodapé (`:248`) e manda o veredito `sem_laudo` (`:265`) para a placa do painel
+  (`PainelDeProblemas.tsx:189`). Na mesma função foi achado um buraco pior — o stderr era lido até
+  o fim antes do stdout, o que trava qualquer `cargo check` grande no tubo (§19.2) — e ele também
+  está fechado. O texto abaixo é o de quando o buraco existia: `rodar` guardava só o stderr como
+  `saida` (forma antiga de `problemas.rs`, re-derivada no §19), e o código de saída 0 parecia um
+  laudo limpo. Medido em §18.2.
 - **Sem formatar-ao-salvar**: o salvar escreve byte por byte o que o buffer tem; não há
   chamada a formatador nenhum, e a tecla não existe em lugar algum da tela. Um formatador por
   linguagem é runtime emprestado de fora, e o núcleo deste aplicativo é ser dono do que roda na
@@ -511,7 +540,7 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
 - **Substituir é em disco**, com o resumo devolvido; não há prévia por arquivo antes de
   aplicar.
 
-Nada disso foi escondido atrás de botão desabilitado: as nove linhas acima são escolhas
+Nada disso foi escondido atrás de botão desabilitado: as dez linhas acima são escolhas
 escritas, e as que o dono pedir viram tarefa com porta no mesmo `src-tauri/src/ide/`.
 
 ## 15. A passada 39: o sufixo que mentia e a tecla que faltava
@@ -854,3 +883,337 @@ de um lado só, zero placeholders divergentes.
 **Não medido.** Nenhuma proposta real foi pedida ao motor daqui — exigiria digitar na janela. A
 qualidade do código que o 9B devolve, o tempo de uma proposta e o desenho dos botões por bloco na
 tela são o teste dele.
+
+## 18. A ondulina: o que o portador falou chega escrito embaixo do código (2026-12-14)
+
+A fila de Problemas era clicável até a linha, mas o editor não pintava nada — a pessoa tinha de
+ler a lista num painel e procurar o lugar no outro. Agora a mesma fila desenha a ondulina no
+arquivo aberto, na linha e coluna que o compilador nomeou, com a mensagem pendurada na marca da
+raia. Nada aqui é opinião do modelo: é a saída da ferramenta que a pasta já usa (§7).
+
+**A dependência, dessa vez nomeada.** `@codemirror/lint@^6.9.8` entrou no manifesto
+([`package.json:31`](file:///C:/Aether%20AI/package.json#L31)). O pacote já aparecia no grafo, mas
+só de carona no `@codemirror/autocomplete`; a linha anterior deste documento (§14) dizia exatamente
+isso, e contar com o que o manifesto não nomeia é depender da sorte de outra pessoa.
+
+**O mapeamento** ([`EditorDeCodigo.tsx:227`](file:///C:/Aether%20AI/src/components/EditorDeCodigo.tsx#L227)):
+`diagsDoPortador` pega a fila do arquivo e devolve `Diagnostic[]` — linha e coluna aparadas no que o
+buffer tem (a fila é de antes da última tecla), severidade traduzida, o código do compilador
+acrescentado à mensagem (`[TS2322]`) e a ferramenta como `source`. Com o `tsc` o trecho sublinhado é
+de **uma célula**: o portador roda `tsc --noEmit --pretty false` (`problemas.rs:93`), cuja saída nomeia
+uma posição e fecha `fim: None` (`:218`), e uma ondulina de largura zero não aparece na tela. Onde a
+ferramenta nomeia o fim — o `column_end` do cargo, `:186` — a ondulina vai até ele. Inventar o resto
+do intervalo seria adivinhar onde o compilador queria dizer.
+
+**Quem corre é o compilador, não o editor**
+([`:536`](file:///C:/Aether%20AI/src/components/EditorDeCodigo.tsx#L536)): o `linter` montado aqui não
+analisa nada — ele só entrega a lista que já chegou (`:312`). Ele vive num `Compartment` (`:310`)
+que fica vazio enquanto a aba não tem problema, então uma aba limpa é pixel por pixel o editor de
+ontem, sem raia extra e sem custo no boot; a troca de arquivo derruba o estado montado (`:476`).
+
+**A fila sobe e desce pelo caminho certo.** O painel publica a lista inteira
+([`PainelDeProblemas.tsx:110`](file:///C:/Aether%20AI/src/components/PainelDeProblemas.tsx#L110)),
+`Ide` guarda em `fila` (`Ide.tsx:154`) e filtra pela aba ativa (`:235`).
+
+### 18.1 As duas mentiras que só a janela real contou
+
+Nada disso apareceu no `tsc`: as duas linhas compilam e passam. Foram medidas na janela, e as duas
+estavam erradas.
+
+**A junção.** `Problema.arquivo` vem relativo à raiz (`problemas.rs:23` — «src/ondulina.ts») e a
+`chave` da aba é o caminho absoluto que o núcleo respondeu ao `arquivo_abrir` (`Ide.tsx:293`).
+Comparar as duas strings direto, como a primeira versão fazia, deixa o painel cheio e o editor em
+branco: **medido 0 ondulinas com 2 problemas na fila**. A correção é o truque que o vigia já usa
+para achar a aba de um arquivo modificado (`Ide.tsx:588`): `absolutoDaRaiz` + `chaveDeCaminho`
+(`src/lib/caminhos.ts:7`, `:14`), que também equaliza a caixa e o separador no Windows. Depois:
+**2 ondulinas e 2 marcas de raia nas linhas 2 e 8**, exatamente as que o `tsc` nomeou, e a aba sem
+problema do mesmo projeto continua com **zero** com a fila em 2.
+
+**A limpeza.** O painel zerava a fila no efeito indexado pelo `sinal`, e o `sinal` sobe a cada
+mudança da árvore — inclusive a do próprio Ctrl+S, que chama `setSinal` ao gravar (`Ide.tsx:329`).
+O resultado medido: nascer um arquivo no projeto apagava a fila inteira e a ondulina junto, no meio
+do trabalho de quem estava lendo. A guarda agora é a raiz de verdade
+([`PainelDeProblemas.tsx:105`](file:///C:/Aether%20AI/src/components/PainelDeProblemas.tsx#L105)); o
+`raiz` veio como prop nova (`:10`, montado em `Ide.tsx:1171`). Re-medido: criar
+`src/novo-sonda.ts` com a corrida já feita deixa fila 2 e ondulinas 2 intactas.
+
+### 18.2 Como foi medido, e por que não foi neste projeto
+
+O plano era apontar a IDE para o próprio `C:\Aether AI` e pintar a ondulina de um arquivo-sonda em
+`src/`. A janela recusou, e a recusa é a regra: `recusa_da_abertura` (`commands.rs:3746`) fecha a
+porta para o fonte do aplicativo («`...` é o fonte do próprio Aether», `ide.raizEFonte`,
+`locales/pt-BR.json:1981`) — ler o fonte continua livre, o que não pode é ele virar raiz. A medida
+foi então para um projeto de fora: `Temp/aether-sonda/projeto`, com `package.json`, `tsconfig.json`
+em `strict`, `src/ondulina.ts` recebendo `string` num `number` (linha 2) e `number` num `string`
+(linha 8), `src/limpo.ts` sem nada, e **typescript instalado ali**. A receita está no topo de
+[`scratch/cdp-ondulina.mjs`](file:///C:/Aether%20AI/scratch/cdp-ondulina.mjs), que roda a sequência
+pela janela — porta da IDE digitando a raiz, rail «Problemas», botão do portador, paleta «Ir ao
+arquivo», leitura do `cm-lintRange` e do `cm-lint-marker` — e não por montagem: nenhum clique de SO,
+nenhuma captura de tela.
+
+**A folga do portador, descoberta no caminho.** Sem o typescript instalado no projeto, o
+`npx.cmd tsc` do portador não acha o compilador e cai no pacote-brincadeira chamado `tsc`, que
+imprime «this is not the tsc command you are looking for», sai com código **0** e não compila nada.
+O painel mostrou «Nenhum problema relatado». Isso era um buraco de honestidade aberto naquela data:
+`rodar` manda o stdout direto para o parser (`problemas.rs:278`) e guarda só o stderr como `saida`
+(`:263`, `:305`), então o que a ferramenta falsificada grita nunca chega à tela, e um código de saída
+0 parece um laudo limpo. Não foi consertado aqui porque a escolha não é de linha de código — é
+quanto do que a ferramenta falou vale mostrar. Está na lista do §14.
+**Fecho e correção de ponteiro (2026-12-15):** os três números acima são da forma antiga do
+arquivo. Onde cada coisa está hoje: o stdout ia e vai direto para a régua do portador —
+`colher` (`:325`) lê linha por linha em `:352` e entrega cada uma a `ler_cargo` (`:139`) ou
+`ler_tsc` (`:197`), sem intermediário; o stderr fica guardado em `Colhida.stderr` (`:240`),
+preenchido em `:377`, e só se torna rodapé por `saida()` (`:248`). O que mudou desde esta medida é
+que o stdout agora alimenta também o registro de fala crua em `:355`, então a fala do impostor não
+fica mais sem lugar: ela desce ao rodapé e a placa diz «sem laudo» (`sem_laudo()`, `:265`) — medido
+no §19. E a saída do impostor foi remedida no mesmo projeto: o banner vai ao stdout e o processo sai
+com código **1** (não 0) — o que só reforça que o código de saída sozinho não segura nada, e é a fala
+crua que entrega o impostor.
+
+### 18.3 Provas
+
+Medidas na janela, nesta ordem: fila 2 → ondulinas 2 / marcas 2 / linhas [2, 8] / texto sublinhado
+["c", "t"]; aba limpa do mesmo projeto → 0 com fila 2; de volta → 2; hover na marca →
+«Type 'string' is not assignable to type 'number'. [TS2322] tsc»; corrigido o arquivo no disco e
+rodada de novo → fila 0 e ondulinas 0. O vermelho das duas junções está registrado acima (0 com
+fila 2 antes da correção; fila 0 depois de nascer um arquivo), e ele é a prova de mutação deste
+capítulo: as duas versões erradas estavam compilando e buildando verdes.
+
+Gates: `npm run build` → `tsc` limpo, entrada **119.044 B** ≤ 160.000 B, 430 ms. Nenhuma linha Rust
+mexeu nesta passada, então a suíte de `src-tauri` não foi re-rodada aqui (o último estado contado é
+o do §17.1 do `ROTA.md` e o §16.1 deste arquivo). Estado da janela devolvido como estava: `ide.json`
+e os dois arquivos de conversa restaurados byte a byte dos backups em `Temp`, e a IDE reaberta em
+`E:\teste` com a aba `landing_page.html` — conferido pelo CDP antes do fechamento.
+
+**Medido no §19.5, depois desta passada.** O `cargo` como portador: a fila de um projeto Rust
+**pinta** ondulina e marca de raia com a aba aberta — medido 1 e 1 em `src/lib.rs` na janela real,
+em 2026-12-15. Com o arquivo fechado a contagem é 0: a ondulina só aparece quando o editor tem o
+buffer do arquivo na tela, e a frase que estava aqui não dizia qual das duas metades era.
+
+**Não medido.** A ondulina em arquivo com o buffer sujo — linha e coluna
+são as do disco, e aparar no tamanho do texto evita o estouro, mas o deslocamento depois de uma
+edição não foi perseguido — e o desenho da tooltip em tela de toque. Também não foi medida a
+regra do parágrafo anterior com o `tsc` ausente: a janela que mostrou «Nenhum problema relatado»
+era a mesma que, dois minutos depois, com o compilador instalado, mostrou as duas ondulinas.
+
+## 19. A colheita: o impostor perde a máscara e o tubo deixa de prender (2026-12-15)
+
+O buraco do §14 tinha uma linha de descrição e um parágrafo de medida (§18.2). Ao fechar a linha, a
+mesma função revelou um defeito maior que o registrado: ela lia o stderr **até o fim** antes de abrir
+o stdout. Os dois tubos de um processo no Windows têm dezenas de quilobytes; um `cargo check
+--message-format=json` de projeto grande passa disso só de JSON. O filho fica preso na escrita do
+stdout porque ninguém lê, o stderr nunca fecha porque o filho não morre, e a placa fica em
+«compilando» para sempre — sem lista, sem rodapé, sem erro. Não foi inventado caso: é a forma como
+`colher` foi escrita e lida em [`problemas.rs:325`](file:///C:/Aether%20AI/src-tauri/src/ide/problemas.rs#L325).
+
+### 19.1 O que foi medido na ferramenta, antes de escrever a régua
+
+A régua de «linha crua» dependia de saber o que o `tsc --noEmit --pretty false` realmente fala. As
+quatro formas abaixo foram medidas no comando, na máquina do dono, em três pastas de fora
+([`scratch/sonda-fixtures.sh`](file:///C:/Aether%20AI/scratch/sonda-fixtures.sh), typescript 7.0.2
+instalado ali com `npm install` — a quarta linha é a pasta `limpo` com um `tsconfig` que o compilador
+não entende). Rodar o script de novo imprime as quatro linhas da tabela; foi o que ele devolveu em
+2026-12-15:
+
+| corrida | código | stdout | stderr |
+| --- | --- | --- | --- |
+| projeto limpo | 0 | **0 B** — nada | 81 B: duas linhas `npm notice run …` |
+| dois erros de tipo | 1 | 172 B: `src/ondulina.ts(2,7): error TS2322: …` (2 linhas localizadas) | 81 B: os mesmos notices |
+| opção mal escrita no `tsconfig` | 1 | 69 B: `tsconfig.json(1,60): error TS5023: Unknown compiler option 'modulo'.` | idem |
+| sem compilador no projeto | 1 | 544 B: o banner `This is not the tsc command you are looking for` com sequências ANSI, mais as três linhas de conselho | 84 B: os mesmos notices, três bytes maiores pelo nome do pacote |
+
+Duas suposições minhas caíram nessa medição, e as duas estavam no código que eu tinha escrito:
+
+- **Não existe «Found N errors» no stdout** com `--pretty false`. Eu tinha aberto um ramo na régua
+  para tratar essa frase como contabilidade do compilador. Como ela não acontece, o ramo era código
+  morto — saiu, e a regra do `tsc` ficou a mais simples que a saída permite: **linha não vazia que
+  nenhuma régua traduziu é fala crua** (`problemas.rs:314`).
+- **O erro de configuração nomeia arquivo.** `tsconfig.json(1,60)` cai na lista como linha clicável,
+  não no rodapé. A régua não precisa de exceção para ele.
+
+A quarta linha da tabela é o impostor do §18.2, e ela é pior do que foi registrado: o `npx` **não**
+respeita o compilador instalado à mão. Com `node_modules/typescript` copiado e um `.bin/tsc.cmd`
+escrito por mim, `npx.cmd tsc` ainda caiu no pacote-brincadeira (cache `_npx` da corrida anterior).
+Só com o install de verdade — `.bin/tsc`, `.bin/tsc.cmd`, `.bin/tsc.ps1` e `package-lock.json` — o
+compilador do projeto venceu. Ninguém precisa disso para consertar a tela, mas explica por que a
+saída do impostor aparece em pastas que «têm typescript»: o portador deste aplicativo chama `npx`, e
+quem decide o binário é o npm.
+
+### 19.2 O conserto, em três partes
+
+**As duas pontas, ao mesmo tempo** (`problemas.rs:331`). O stderr vai para uma
+`std::thread::spawn` própria antes de qualquer leitura no stdout; a mãe fica no stdout traduzindo
+lote a lote. A thread devolve o eco já podado, e o `join` só acontece depois que o filho terminou.
+O teto de 400 linhas continua, e o corte de bytes ganhou função própria (`podar`, `:279`) porque
+fatiar no meio de um caractere UTF-8 panicaria a thread da colheita — e o preço do panic seria
+perder justamente o texto que explica a falha.
+
+**O registro do que não foi lido** (`Colhida`, `:238`). Cada linha de stdout que não virou
+diagnóstico e que a régua do portador não sabe explicar (`fala_nao_lida`, `:292`) entra em
+`nao_lidas`, com cap de `2 * FALA_GUARDADA` (`:273`, `:352`) — as últimas 80, porque as que explicam
+são as do fim. `saida()` (`:248`) emite o stderr primeiro e a fala crua depois: o que vem do stderr
+é falha do portador, o que vem do stdout é eco dele.
+
+**O veredito.** `sem_laudo` (`:265`) responde «a lista vazia desta corrida é laudo ou é mudez de
+leitor?»: é verdade quando há fala crua **ou** quando o código de saída não é zero. A cláusula do
+código não é decoração — o impostor de hoje sai com 1 e o do §18.2 saiu com 0; as duas máscaras
+existem, e só a primeira seria pega sem ela. O campo sobe no `pronto` (`:437`, `Corrida.sem_laudo`
+`:123`), chega ao front como `semLaudo` (`types.ts:1764`), é guardado no estado do painel
+(`PainelDeProblemas.tsx:52`) e decide a placa de vazio (`:189`): «a corrida terminou e nada do que o
+portador falou foi entendido como diagnóstico» em vez de «Nenhum problema relatado»
+(`locales/pt-BR.json:2029`, espelhado em `en-US.json`). A frase é a mesma para as duas causas porque
+a causa única é uma só: quem falou não foi o compilador.
+
+### 19.3 As seis provas que nasceram desta passada
+
+Todas em [`problemas.rs`](file:///C:/Aether%20AI/src-tauri/src/ide/problemas.rs), módulo `testes`
+(`:445`), e cada uma com o mutante que a desliga:
+
+| teste | o que segura |
+| --- | --- |
+| `a_fala_que_nenhum_leitor_entende_esta_medida_por_portador` (`:627`) | a régua por portador: banner do impostor, prosa de shell e JSON sem `reason` são fala crua; linha em branco e JSON com `reason` não |
+| `saida_crua_anuncia_que_o_laudo_nao_existe` (`:658`) | ordem do rodapé (grito antes do eco) e os quatro casos de `sem_laudo`, inclusive **código 0 sobre fala crua** — a máscara medida em 2026-12-14 |
+| `o_stdout_que_enche_o_tubo_nao_prende_a_corrida` (`:702`) | 20.000 linhas (~800 KB) por `cmd /c type`, com teto de 15 s (`:698`) contado por `mpsc::recv_timeout`, não por sono: a espera diz «travou no tubo» se travar, e «a colheita morreu» se o worker panejar |
+| `a_linha_que_virou_problema_nao_volta_como_fala_crua` (`:759`) | a fronteira do registro: `src/lib.rs(12,5)` vira linha clicável e não sobe para o rodapé; só a linha do impostor sobe |
+| `o_grito_do_portador_chega_na_colheita` (`:864`) | o stderr do processo chega em `Colhida`, com fixture real (`cmd /c echo … 1>&2 & exit 1`) |
+| `o_corte_do_eco_nao_cai_no_meio_de_um_acento` (`:887`) | `podar` num eco de 24.001 B onde o corte cai no meio de um `€`: a string cortada abre no caractere, não depois dele |
+
+O script [`scratch/mut-portador-sem-laudo.sh`](file:///C:/Aether%20AI/scratch/mut-portador-sem-laudo.sh)
+aplica cada mutação literal no fonte, corre a vítima e devolve o arquivo da cópia pristine. Quatorze
+mutantes, quatorze vermelhos — as linhas abaixo são do batimento de 2026-12-15, re-derivado depois
+de o dedup do §19.5 ter encostado o arquivo:
+
+| mutante | corte | vermelho devolvido |
+| --- | --- | --- |
+| M-P1 | `Portador::Tsc => false` | `assertion failed: fala_nao_lida(Portador::Tsc,` em `:631` |
+| M-P2 | `Err(_) => false` no JSON inválido | `assertion failed: fala_nao_lida(Portador::Cargo,` em `:652` |
+| M-P3 | JSON válido sempre «explicado» (mata a checagem de `reason`) | pânico em `:653` |
+| M-P4 | linha em branco passa a ser fala crua | `assertion failed: !fala_nao_lida(Portador::Tsc, "")` em `:643` |
+| M-P5 | cai a guarda `novos.is_empty() &&` | `só sobe para o rodapé o que nenhuma régua leu` em `:787` |
+| M-P6 | cap do registro desligado | `o rodapé cresceu sem régua` em `:749` |
+| M-P7 | stderr lido até o fim antes do stdout | **15,02 s** e «a colheita travou no tubo» em `:745` (o mutante acrescenta seis linhas acima; no fonte pristine o pânico é `:739`) |
+| M-P8 | `stderr: String::new()` na `Colhida` | pânico em `:880` |
+| M-P9 | volta do limite de caractere desligada | pânico de fatiamento em `:287` (`eco[corte..]`) |
+| M-P9b | andar para a frente em vez de para trás | `starts_with('€')` em `:896` |
+| M-P10 | `nao_lidas.join("\n")` virando vazio | `left == right` em `:679` |
+| M-P11 | `sem_laudo()` sempre falsa | pânico em `:669` |
+| M-P12 | `sem_laudo()` só com a fala crua (sem o código de saída) | pânico em `:669` |
+| M-P13 | `if true \|\| vistos.insert(…)` — o dedup desligado | `left == right` em `:846` com **quatro** problemas na fila: linha 2, 3, 2, 3 — os dois diagnósticos, cada um dito duas vezes |
+| M-P14 | `… && lote.len() < 1` — o dedup engolindo o distinto | pânico em `:846` com **um** problema só |
+
+As duas mutações do dedup quase não entraram, e é isso que a tabela guarda: `if true {` e `if false {`
+não compilam — o `HashSet` só aprende o tipo do elemento na chamada `insert`, e sem ela o rustc
+devolve `E0282: type annotations needed`. A primeira versão de M-P13 foi `false &&`, que também
+compila mas **desliga o `push`** junto com o dedup: a fila veio vazia, e um vermelho por um motivo
+que não é o dedup não prova o dedup. O que vale é a guarda sempre verdadeira com o `insert` ainda no
+código (`||` de curto-circuito nunca o roda, mas o tipo fica inferível).
+
+O batimento do §19 terminou com o `md5sum` do fonte igual ao do início
+(`648eb01d3b980357f3237cf2b9c46639`), e o batimento de 2026-12-15, com os quatorze, terminou igual
+ao dele (`cc61b9666d2e1c3e495fbb9548303b0c`) — o que prova que nenhuma mutação ficou no arquivo.
+M-P7 foi o mutante que quase não entrou: a primeira versão esperava o handle do stderr fechar, e como o `cmd` do
+fixture quase não fala no stderr o ciclo fechava rápido demais; a mutação certa é o `read_to_string`
+na ponta antes do stdout, que é exatamente o bug que estava lá.
+
+### 19.4 A janela real, e o que ela mostrou
+
+O app nativo de debug, com o vite de pé e `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`,
+lido por CDP em [`scratch/cdp-portador-sem-laudo.mjs`](file:///C:/Aether%20AI/scratch/cdp-portador-sem-laudo.mjs):
+nenhum clique de SO, nenhuma captura de tela, nenhuma montagem — a pasta é digitada na porta da IDE,
+a corrida é o botão do painel, e o `npx` roda de verdade.
+
+| raiz aberta | fila | chips | placa de vazio | rodapé |
+| --- | --- | --- | --- | --- |
+| `aether-sonda/impostor` | 0 | `0`/`0` | `ide-erro`: «a corrida terminou e nada do que o portador falou foi entendido como diagnóstico…» | 750 B, com as três linhas do npm e o banner `This is not the tsc command you are looking for` |
+| `aether-sonda/projeto` | 2 | `2`/`0` | nenhuma (a lista manda) | 206 B de notices do npm |
+| `aether-sonda/limpo` | 0 | `0`/`0` | `ide-vazio`: «Nenhum problema relatado.» | 206 B |
+
+Com `src/ondulina.ts` aberto no projeto que compila: **ondulinas 2, marcas de raia 2** — a régua do
+§18 continua desenhando onde o `tsc` nomeou, e o campo novo não mexeu nela. A máscara velha aparece
+na primeira linha da tabela: antes desta passada, era «Nenhum problema relatado.» ali.
+
+**Gates.** `cargo test --lib` → **1.463 passed, 0 failed, 35 ignored** em 11,13 s (eram 1.457 no
+fechamento do §13 do `ROTA.md`; os seis testes novos são os da tabela acima). O falso-vermelho
+isolado daquela passada, `mcp::execucao::o_parar_derruba_o_processo_do_comando`, correu verde nesta
+corrida paralela — o diagnóstico de flake externo se sustenta. `cargo check --lib` com o fonte
+tocado: **zero avisos**. `npm run build` → `tsc` limpo, chunk de entrada **119.044 B** ≤ 160.000 B,
+406 ms. Catálogo de idioma: **1.823 chaves** nos dois idiomas, paridade conferida, JSON parseia. O
+estado da janela foi devolvido como estava: `ide.json` restaurado byte a byte do backup
+`%TEMP%/ide.json.medbak` (raiz `E:\teste`, aba `landing_page.html`), conferido com `cmp`; a árvore do
+`tauri dev` desta medição foi derrubada e as portas 5173 e 9222 voltaram a estar livres. Duas coisas
+que só o teardown ensinou: enquanto a janela tem uma das pastas aberta, o `rm -rf` do `sonda-fixtures.sh`
+recusa o diretório (`Device or resource busy`), então a régua só roda depois de fechar o app; e o laço
+precisa do `|| codigo=$?`, porque com `set -eu` o impostor — que sai 1 de propósito — derrubava o script
+antes de imprimir a primeira linha.
+
+**Não medido.** O `clippy` como portador numa corrida grande de verdade — o `cargo` foi medido no
+§19.5, e o `clippy` é o mesmo caminho de JSON com outro comando (`problemas.rs:82-88`), mas a
+corrida dele nunca foi contada. As sequências ANSI do banner aparecem no texto do rodapé e não
+são filtradas: na tela elas são invisíveis, e o recorte visual não foi perseguido. O impostor com
+código 0 não voltou a acontecer nesta máquina (só com 1), então aquela máscara está segurada pelo
+teste de unidade, não pela janela. E o `tsc` fora do Windows não foi rodado.
+
+### 19.5 O `cargo` numa corrida grande de verdade, e o eco que a fila contava duas vezes (2026-12-15)
+
+O §19.4 deixava o `cargo` como portador na lista do «não medido»: a trava do tubo tinha sido provada
+com `cmd /c type` de 800 KB, que é a mesma forma de saída aos tubos, mas não com o JSON de um
+projeto desta casa. A régua é [`scratch/portador-cargo.sh`](file:///C:/Aether%20AI/scratch/portador-cargo.sh):
+monta `%TEMP%/aether-cargo/projeto` fora do fonte do Aether — a janela recusa o próprio checkout
+(`recusa_da_abertura`, [`commands.rs:3746`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L3746)) —
+com vinte e uma dependências em faixa solta e um erro único de propósito em `src/lib.rs:11`, e roda o
+comando exato do portador (`problemas.rs:75-81`) frio, depois de `cargo clean`. A faixa solta não é
+estilo: `serde = "=1.0.229"` devolve «version 1.0.229 is yanked» e a corrida morre antes do
+compilador — código 101 em 1 s, medido.
+
+**A corrida fria.** Código **101**, stdout **115.002 B** em **145 linhas**, stderr **4.079 B**,
+**17.868 ms**. O histograma dos `reason` é **121** `compiler-artifact`, **19** `build-script-executed`,
+**4** `compiler-message`, **1** `build-finished`. Os 115 KB passam dos ~64 KB do tubo anônimo do
+Windows: é o caso que prendia a colheita antes do §19.2, e a colheita não prendeu — a corrida
+terminou e a fila recebeu o que tinha que receber.
+
+**O que os quatro `compiler-message` dizem.** `error E0308 src\lib.rs:11:23 mismatched types`
+**duas vezes, byte por byte**, e «For more information about this error…» duas vezes como
+`failure-note` sem span. O `ler_cargo` (`:139`) descartou os dois `failure-note` — não há span
+primário (`:174`) — e traduziu os dois E0308. O `tests/fio.rs`, que também tem erro de propósito,
+não apareceu: com erro na lib, o `--all-targets` para nos alvos de baixo, e bin e teste nunca foram
+checados.
+
+**O defeito.** A cópia byte por byte é do `--all-targets`, que checa a lib duas vezes — a lib e a
+lib de teste — e cada diagnóstico sai duas vezes. Nada deduplicava: o `colher` empurrava cada
+`Problema` traduzido e `PainelDeProblemas.receber` só soma lotes
+([`PainelDeProblemas.tsx:57`](file:///C:/Aether%20AI/src/components/PainelDeProblemas.tsx#L57) e
+`#L64`). Na janela real, com um erro único na fila, a contagem era **fila=2, chips `2`/`0`** —
+medido antes do conserto, com o rodapé de 11.978 B de progresso do cargo.
+
+**O conserto.** Dedup por corrida dentro do `colher` (`problemas.rs:349` e `:361-365`): um
+`HashSet<Problema>` local à colheita, e `Problema` ganhou `Eq, Hash` (`:20`). O lugar é depois da
+régua da fala crua (`:355`) de propósito: aquela classificação olha a linha crua antes de ela virar
+problema, e uma cópia repetida não pode virar eco sem tradução. É por corrida, não global — o
+painel esvazia no primeiro `rodando` de cada corrida (`problemas.rs:405-415`,
+[`PainelDeProblemas.tsx:63`](file:///C:/Aether%20AI/src/components/PainelDeProblemas.tsx#L63)), então
+não há o que acumular entre duas.
+
+**A prova.** `o_diagnostico_repetido_do_cargo_vira_um_problema` (`problemas.rs:801`) roda o `cargo`
+de verdade num projetinho sem dependências, com dois erros distintos, e conta primeiro o que o
+portador disse (`ditas > 2`) para não virar vaca se o cargo um dia deixar de repetir. As duas
+mutações que a desligam estão na tabela do §19.3.
+
+**Depois, na janela.** Mesma pasta, mesma régua por CDP
+([`scratch/cdp-portador-sem-laudo.mjs`](file:///C:/Aether%20AI/scratch/cdp-portador-sem-laudo.mjs)):
+corrida fria → **fila=1, chips `1`/`0`**, rodapé 11.919 B; corrida quente → **fila=1**, rodapé
+420 B. Com `lib.rs` aberto no editor: **ondulinas 1, marcas de raia 1** — a fila Rust pinta, e a
+frase do §18 que dizia o contrário está corrigida lá. Dois detalhes do pallete que a medição
+trouxe: o item se chama pelo nome do arquivo («lib.rs»; o caminho relativo «src/lib.rs» devolveu
+«pallete sem o item»), e o menu do projeto precisa de espera por polling — 400 ms fixos já falharam
+com o projeto grande aberto.
+
+**Gates.** `cargo test --lib` → **1.464 passed, 0 failed, 35 ignored** em 11,60 s (eram 1.463 no
+§19.4; o teste novo é o sétimo da colheita). `cargo check --lib` com o fonte tocado: **zero
+avisos**. O estado da janela foi devolvido como estava: `ide.json` restaurado byte a byte do backup
+`%TEMP%/ide.json.medbak` (raiz `E:\teste`, aba `landing_page.html`), conferido com `cmp`; a árvore
+do `tauri dev` desta medição foi derrubada, as portas 5173 e 9222 voltaram a estar livres e o
+`target` do fixture — 164 MiB da corrida quente — foi removido no fim.
+
+**Não medido.** A árvore do próprio Aether como portador: um `cargo check` frio dela seria de
+vários gigabytes e o C: está em 99% com 11 GB livres — a régua foi montada numa pasta de fora
+justamente por isso. O `clippy` continua sem corrida contada.

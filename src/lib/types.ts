@@ -1756,6 +1756,12 @@ export interface CorridaDeProblemas {
   problemas?: Problema[];
   codigo?: number;
   saida?: string;
+  /**
+   * `true` quando a corrida terminou com saída que nenhum leitor daqui traduz.
+   * Sem ela a tela teria de chamar «nenhum problema» a um turno em que nenhuma
+   * ferramenta respondeu à pergunta.
+   */
+  semLaudo?: boolean;
 }
 
 // --- O vigia de disco da IDE -------------------------------------------

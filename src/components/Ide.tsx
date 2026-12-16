@@ -12,6 +12,7 @@ import type {
   MudancaGit,
   OriginalGit,
   Ponto,
+  Problema,
   SelecaoDoEditor,
 } from "../lib/types";
 import { absolutoDaRaiz, chaveDeCaminho } from "../lib/caminhos";
@@ -40,6 +41,10 @@ function gravarQuebra(ligada: boolean): void {
 
 /// Partilhar o editor com o assistente é escolha da pessoa e sobrevive à sessão.
 const CHAVE_PARTILHAR = "aether.ide.partilhar";
+
+/// O vazio de identidade estável: sem aba aberta, o editor recebe sempre o mesmo
+/// array e não reacende o lint a cada render da tela.
+const NENHUM: Problema[] = [];
 
 interface Props {
   /** O que a IDE mostra agora, para ir junto com o próximo pedido. `null` é
@@ -144,6 +149,9 @@ export function Ide({ onContexto, onPerguntar, pedido, pasta, onPasta }: Props) 
   const [instrucao, setInstrucao] = useState("");
   const [gerando, setGerando] = useState(false);
   const [proposta, setProposta] = useState<PropostaDeEdicao | null>(null);
+  // A fila do portador, espelhada do painel: o editor pinta a ondulina do arquivo
+  // aberto com a mesma lista que a pessoa lê embaixo, e nenhuma das duas inventa.
+  const [fila, setFila] = useState<Problema[]>([]);
   // Quebra suave é escolha da pessoa e sobrevive à sessão: o arquivo de 400
   // colunas que ela abriu uma vez não precisa ser relido na horizontal.
   const [quebra, setQuebra] = useState(lerQuebra);
@@ -218,6 +226,17 @@ export function Ide({ onContexto, onPerguntar, pedido, pasta, onPasta }: Props) 
     () => abas.find((aba) => aba.chave === ativa) ?? null,
     [abas, ativa],
   );
+
+  // O `arquivo` que o portador devolve é relativo à raiz, e a chave da aba é o
+  // caminho absoluto que o núcleo respondeu ao `arquivo_abrir`. As duas pontas só
+  // se encontram pelo mesmo truque do vigia: absoluto da raiz e `chaveDeCaminho`.
+  // Medido na janela: comparar as duas strings direto deixa a fila cheia e a
+  // ondulina ausente — o painel mostra o problema, o editor não pinta nada.
+  const problemasDaAba = useMemo(() => {
+    if (!raiz || !abaAtiva) return NENHUM;
+    const alvo = chaveDeCaminho(abaAtiva.chave);
+    return fila.filter((p) => chaveDeCaminho(absolutoDaRaiz(raiz, p.arquivo)) === alvo);
+  }, [fila, abaAtiva, raiz]);
 
   // O que vai junto com o próximo pedido. A conta é toda daqui, e o `App` só
   // guarda num ref: um setState lá a cada tecla repintaria a conversa inteira.
@@ -1093,6 +1112,7 @@ export function Ide({ onContexto, onPerguntar, pedido, pasta, onPasta }: Props) 
                 setPedindo({ ...alvo, chave: abaAtiva.chave });
               }}
               proposta={proposta?.chave === abaAtiva.chave ? proposta : null}
+              problemas={problemasDaAba}
               onPropostaFim={(como) => {
                 setProposta(null);
                 if (como === "trecho-mudou") setErro(t("ide.editarTrechoMudou"));
@@ -1148,7 +1168,12 @@ export function Ide({ onContexto, onPerguntar, pedido, pasta, onPasta }: Props) 
                 pessoa foi olhar os problemas. */}
             <PainelDeTerminal raiz={raiz} visivel={rodape === "terminal"} />
             {rodape === "problemas" && (
-              <PainelDeProblemas sinal={sinal} onPular={pular} />
+              <PainelDeProblemas
+                sinal={sinal}
+                raiz={raiz}
+                onPular={pular}
+                onProblemas={setFila}
+              />
             )}
           </div>
         )}

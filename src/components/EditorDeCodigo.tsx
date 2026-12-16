@@ -39,9 +39,10 @@ import {
 } from "@codemirror/search";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { getChunks, rejectChunk, unifiedMergeView } from "@codemirror/merge";
+import { forceLinting, lintGutter, linter, type Diagnostic } from "@codemirror/lint";
 import { FRASES, gramaticaDe, realce } from "../lib/gramaticas";
 import { useT } from "../lib/i18n";
-import type { AlvoDeEdicao, Ponto, PropostaDeEdicao, SelecaoDoEditor } from "../lib/types";
+import type { AlvoDeEdicao, Ponto, Problema, PropostaDeEdicao, SelecaoDoEditor } from "../lib/types";
 import { Icon } from "./Icon";
 
 /// Texto colado no trecho, de cada lado, que vai com o pedido de edição. O Rust corta
@@ -216,6 +217,35 @@ function gcd(a: number, b: number): number {
   return b ? gcd(b, a % b) : a;
 }
 
+/** O vazio com identidade estável: um `[]` novo a cada render reacenderia o efeito
+ * do lint sem nada para pintar. */
+const NENHUM_PROBLEMA: Problema[] = [];
+
+/** O diagnóstico do portador no ponto do documento. A linha chega 1-based da saída
+ * do compilador e o documento pode ter andado desde a corrida: o que cai fora do
+ * texto não pinta, e a lista do painel continua mostrando o que o portador falou. */
+function diagsDoPortador(estado: EditorState, lista: readonly Problema[]): Diagnostic[] {
+  const saem: Diagnostic[] = [];
+  for (const p of lista) {
+    if (p.linha < 1 || p.linha > estado.doc.lines) continue;
+    const linha = estado.doc.line(p.linha);
+    const cola = (coluna: number) =>
+      Math.max(linha.from, Math.min(linha.from + Math.max(0, coluna - 1), linha.to));
+    const de = cola(p.coluna);
+    // Una célula o mais: o `tsc` aponta a coluna e não fecha intervalo, e uma
+    // ondulina de largura zero não aparece na tela.
+    const ate = Math.max(de + 1, p.fim ? cola(p.fim) : de);
+    saem.push({
+      from: de,
+      to: Math.min(ate, linha.to),
+      severity: p.severidade === "error" ? "error" : p.severidade === "warning" ? "warning" : "info",
+      message: p.codigo ? `${p.mensagem} [${p.codigo}]` : p.mensagem,
+      source: p.origem,
+    });
+  }
+  return saem;
+}
+
 interface Props {
   /** Identidade da aba: é o caminho do arquivo, e trocar de aba troca o
    * documento e o histórico junto. */
@@ -241,6 +271,8 @@ interface Props {
   onEditar?: (alvo: AlvoDeEdicao) => void;
   /** A proposta para revisar bloco a bloco, nesta aba. */
   proposta?: PropostaDeEdicao | null;
+  /** Os diagnósticos do portador para este arquivo, na fila do painel. */
+  problemas?: Problema[];
   /** A revisão acabou, ou não pôde começar porque o trecho mudou no meio-tempo. */
   onPropostaFim?: (como: "revisada" | "trecho-mudou") => void;
   onSalvar: () => void;
@@ -260,6 +292,7 @@ export function EditorDeCodigo({
   onPerguntar,
   onEditar,
   proposta = null,
+  problemas = NENHUM_PROBLEMA,
   onPropostaFim,
   onSalvar,
 }: Props) {
@@ -272,6 +305,17 @@ export function EditorDeCodigo({
   // atravessa a proposta e volta ao texto de antes dela.
   const revisao = useRef(new Compartment());
   const revisando = useRef(false);
+  // O lint mora em compartimento próprio: entrar e sair dele não toca no documento
+  // nem no desfazer, e sem problemas a tela fica exatamente como era antes.
+  const raia = useRef(new Compartment());
+  const lintMontado = useRef(false);
+  const aosProblemas = useRef<readonly Problema[]>(NENHUM_PROBLEMA);
+  aosProblemas.current = problemas;
+  // Uma vez só: o `linter` é uma extensão, e recriá-la a cada render reacenderia o
+  // lint do editor inteiro. A lista entra pela ref, não pelo fechamento.
+  const [lintador] = useState(() =>
+    linter((v) => diagsDoPortador(v.state, aosProblemas.current), { delay: 0 }),
+  );
   /** Blocos ainda por decidir; `null` fora da revisão. */
   const [blocos, setBlocos] = useState<number | null>(null);
   const caixas = useRef<HTMLDivElement | null>(null);
@@ -429,6 +473,7 @@ export function EditorDeCodigo({
     // Um editor novo nasce com o compartimento da revisão vazio.
     revisando.current = false;
     setBlocos(null);
+    lintMontado.current = false;
     publicado.current = conteudo;
     const recuo = indentUnit.of(recuoDoArquivo(conteudo, linguagem));
     const instancia = new EditorView({
@@ -447,6 +492,7 @@ export function EditorDeCodigo({
           idioma.current.of(gramatica.current),
           quebraAtual.current.of(quebraLigada.current ? EditorView.lineWrapping : []),
           revisao.current.of([]),
+          raia.current.of([]),
           // `readOnly` e não `editable: false`: o cursor continua andando e o
           // texto continua selecionável para copiar — o que some é a tecla
           // escrever, que é exatamente o que se quer de uma aba trancada.
@@ -483,6 +529,22 @@ export function EditorDeCodigo({
     });
     instancia.focus();
   }, [conteudo]);
+
+  // A fila do painel vira ondulina. O `linter` aqui não corre nada: ele só entrega
+  // a lista que o portador já falou — quem mede é o compilador do projeto, e a
+  // tecla que escreve continua sendo a de quem lê.
+  useEffect(() => {
+    const instancia = view.current;
+    if (!instancia) return;
+    const quer = problemas.length > 0;
+    if (quer !== lintMontado.current) {
+      lintMontado.current = quer;
+      instancia.dispatch({
+        effects: raia.current.reconfigure(quer ? [lintador, lintGutter()] : []),
+      });
+    }
+    if (quer) forceLinting(instancia);
+  }, [problemas, chave]);
 
   // A gramática deste arquivo: o sufixo primeiro e, quando o sufixo não existe,
   // o nome inteiro — é o `Dockerfile` e o `.env` da raiz, que o Rust devolve sem
