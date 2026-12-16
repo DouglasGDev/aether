@@ -17,7 +17,6 @@ use crate::ide::{arvore, busca};
 use crate::idiomas::{self, tr};
 use crate::ligacoes;
 use crate::local::{self, pastas::Pastas};
-use crate::mcp::catalog::CatalogBudget;
 use crate::mcp::instalador::{self, ServidorEvent};
 use crate::mcp::manager::McpManager;
 use crate::mcp::{servidor, tool::ToolInfo};
@@ -187,21 +186,6 @@ pub fn connected_connectors(state: State<'_, AppState>) -> Vec<String> {
     let mut ids = state.manager.connected_ids();
     ids.sort();
     ids
-}
-
-#[tauri::command]
-pub fn connector_tools(state: State<'_, AppState>, id: String) -> Vec<ToolInfo> {
-    state.manager.tools(&id)
-}
-
-#[tauri::command]
-pub fn tool_catalog(state: State<'_, AppState>) -> String {
-    state.manager.catalog(&CatalogBudget::default())
-}
-
-#[tauri::command]
-pub fn resolve_intent(state: State<'_, AppState>, query: String) -> Vec<ToolInfo> {
-    state.manager.search_tools(&query)
 }
 
 #[tauri::command]
@@ -1462,11 +1446,6 @@ pub async fn model_load(state: State<'_, AppState>, id: String) -> Result<String
 pub fn model_solto(state: State<'_, AppState>) -> Result<geracao::Ajustes, String> {
     let ajustes = geracao::Ajustes { modelo: String::new(), ..state.ai.ajustes() };
     state.ai.ajustar(ajustes).map_err(report)
-}
-
-#[tauri::command]
-pub fn chat_history(state: State<'_, AppState>) -> Vec<ChatMessage> {
-    session::trava_historico(&state.ai.history).clone()
 }
 
 #[tauri::command]
@@ -4610,6 +4589,84 @@ mod tests {
         assert_eq!(
             recusa_da_abertura(fora, None, true, Abertura::Seguindo),
             None
+        );
+    }
+
+    /// Superfície de IPC sem dono. Um comando registrado em `lib.rs` que nenhum
+    /// arquivo da frente pede por `invoke("…")` continua respondendo a qualquer
+    /// coisa que alcance a janela — foi assim que `connector_tools`,
+    /// `tool_catalog`, `resolve_intent` e `chat_history` viveram registrados sem
+    /// chamador até saírem do núcleo (`MCP.md`).
+    ///
+    /// A leitura é literal de propósito: procura o nome entre aspas em qualquer
+    /// `.ts`/`.tsx` de `src/`. Um comando que só se chamasse com o nome montado
+    /// em runtime não seria visto; hoje nenhum é.
+    ///
+    /// Mutação dita aqui e provada na mão: registrar um comando fantasma em
+    /// `src/lib.rs`, sem nenhum `invoke` na frente, deixa este teste vermelho com
+    /// o nome e a linha do registro — e a árvore volta byte por byte (sha256 de
+    /// `lib.rs` antes e depois).
+    #[test]
+    fn todo_comando_registrado_tem_um_chamador_na_frente() {
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let registrador = std::fs::read_to_string(raiz.join("src/lib.rs")).expect("li src/lib.rs");
+        let registrados: Vec<(String, usize)> = registrador
+            .lines()
+            .enumerate()
+            .filter_map(|(i, linha)| {
+                let nome = linha.trim().strip_prefix("commands::")?.trim_end_matches(',');
+                let parece_nome = !nome.is_empty()
+                    && nome
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit());
+                parece_nome.then_some((nome.to_string(), i + 1))
+            })
+            .collect();
+        assert!(
+            registrados.len() > 150,
+            "a varredura leu só {} registros de comando em lib.rs: o leitor quebrou",
+            registrados.len()
+        );
+
+        let frente = raiz.join("../src");
+        let mut pendentes = vec![frente];
+        let mut codigo = String::new();
+        let mut lidos = 0usize;
+        while let Some(atual) = pendentes.pop() {
+            let Ok(entradas) = std::fs::read_dir(&atual) else {
+                continue;
+            };
+            for entrada in entradas.flatten() {
+                let caminho = entrada.path();
+                if caminho.is_dir() {
+                    pendentes.push(caminho);
+                } else if caminho.extension().is_some_and(|e| e == "ts" || e == "tsx") {
+                    codigo.push_str(
+                        &std::fs::read_to_string(&caminho)
+                            .unwrap_or_else(|e| panic!("não li {}: {e}", caminho.display())),
+                    );
+                    lidos += 1;
+                }
+            }
+        }
+        assert!(lidos > 50, "a varredura leu só {lidos} arquivos da frente: o leitor quebrou");
+
+        let sem_chamador: Vec<String> = registrados
+            .iter()
+            .filter(|(nome, _)| !codigo.contains(&format!("\"{nome}\"")))
+            .map(|(nome, linha)| {
+                format!("src/lib.rs:{linha} registra {nome}, que nenhum arquivo da frente pede")
+            })
+            .collect();
+        assert!(
+            sem_chamador.is_empty(),
+            "comandos registrados sem chamador na frente:\n{}",
+            sem_chamador.join("\n")
+        );
+        eprintln!(
+            "{} comandos registrados em lib.rs, todos pedidos literalmente em {} arquivos da frente",
+            registrados.len(),
+            lidos
         );
     }
 }

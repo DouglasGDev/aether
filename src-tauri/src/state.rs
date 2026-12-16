@@ -22,9 +22,9 @@ use tokio_util::sync::CancellationToken;
 /// aborta o processo em vez de fazer unwind. `into_inner` devolve, portanto, o
 /// estado de verdade.
 ///
-/// A outra opção era panicar, e ela cai na thread errada: `ai_status`,
-/// `chat_history` e `adaptadores_estado` são comandos **síncronos**, que correm
-/// na thread da janela e não têm `Result` na assinatura. Um panic neles não
+/// A outra opção era panicar, e ela cai na thread errada: `ai_status` e
+/// `adaptadores_estado` são comandos **síncronos**, que correm na thread da
+/// janela e não têm `Result` na assinatura. Um panic neles não
 /// devolve um motivo à tela — fecha a aplicação inteira no meio de um clique,
 /// com a conversa intacta escrita no disco ao lado. Recuperação silenciosa não
 /// é: o que se perde aqui é a marca de que um panic aconteceu, e o que se

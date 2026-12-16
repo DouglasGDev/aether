@@ -1,5 +1,4 @@
 use super::approval::{ApprovalBroker, ApprovalRequest};
-use super::catalog::{CatalogBudget, CatalogEntry, render};
 use super::execucao::{Execucao, resultado_local};
 use super::servidor::{self, Publicador};
 use super::tool::ToolInfo;
@@ -310,29 +309,6 @@ impl McpManager {
             .get(connector_id)
             .map(|c| c.anunciadas.clone())
             .unwrap_or_default()
-    }
-
-    pub fn search_tools(&self, query: &str) -> Vec<ToolInfo> {
-        let tools: Vec<ToolInfo> = self
-            .connected_ids()
-            .into_iter()
-            .flat_map(|id| self.tools(&id))
-            .collect();
-        super::intent::rank(&tools, query)
-    }
-
-    pub fn catalog(&self, budget: &CatalogBudget) -> String {
-        let entries: Vec<CatalogEntry> = self
-            .connected_ids()
-            .into_iter()
-            .flat_map(|id| self.tools(&id))
-            .map(|t| CatalogEntry {
-                qualified_name: t.qualified_name,
-                connector_id: t.connector_id,
-                description: t.description,
-            })
-            .collect();
-        render(&entries, budget)
     }
 
     pub async fn connect(&self, connector_id: &str) -> Result<Vec<ToolInfo>> {

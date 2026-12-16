@@ -567,9 +567,9 @@ fn assistente_da_chamada(answer: &str, calls: &[ToolCall], nomes: &[&str]) -> Ch
 /// em vez de fazer unwind). O que um panic segurando esta trava pode deixar é a
 /// conversa como ela estava.
 ///
-/// E o panic cairia na thread errada: `chat_history` e `ai_status` são comandos
-/// síncronos que leem esta mesma trava sem `Result` na assinatura — recuperar é
-/// a única saída que devolve alguma coisa à tela. Onde o estado **não** é
+/// E o panic cairia na thread errada: `ai_status` é um comando síncrono que lê
+/// esta mesma trava sem `Result` na assinatura — recuperar é a única saída que
+/// devolve alguma coisa à tela. Onde o estado **não** é
 /// recuperável (o motor, com pesos que podem ter sido montados pela metade) a
 /// política é outra, e está documentada em `state::AiRuntime::trava_motor`.
 pub fn trava_historico(history: &Mutex<Vec<ChatMessage>>) -> MutexGuard<'_, Vec<ChatMessage>> {
@@ -1666,10 +1666,10 @@ mod tests {
     /// derrubava a thread. O histórico é `Vec<ChatMessage>` e toda mutação feita
     /// sob esta trava é uma operação **inteira** do vetor (`push`, `pop`,
     /// `clear`, atribuição): um panic segurando-a não deixa lista pela metade,
-    /// deixa a conversa. E o panic cairia na thread errada — `chat_history` e
-    /// `ai_status` são comandos síncronos que leem esta mesma trava sem `Result`
-    /// na assinatura, então não há motivo real a devolver: o que há é a
-    /// conversa, e é ela que tem de voltar.
+    /// deixa a conversa. E o panic cairia na thread errada — `ai_status` é um
+    /// comando síncrono que lê esta mesma trava sem `Result` na assinatura, então
+    /// não há motivo real a devolver: o que há é a conversa, e é ela que tem de
+    /// voltar.
     #[test]
     fn o_historico_envenenado_devolve_a_conversa_em_vez_de_panicar() {
         let historia = std::sync::Arc::new(Mutex::new(vec![ChatMessage::new(

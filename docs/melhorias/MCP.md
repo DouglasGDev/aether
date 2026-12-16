@@ -385,3 +385,86 @@ passou a 879 e as portas medidas são as daquele bloco, não as de agora. O reco
 das rodadas seguintes, não desta lista de correções. Continua sem medição o que
 o M5 já declarava: nenhum servidor MCP real foi conectado e nenhuma janela foi
 aberta.
+
+## Sétima leitura (2026-12-16): a superfície de IPC morta sai do núcleo
+
+**O que estava pendente.** `FRONT2.md:286-296` e o item 2 da lista de follow-up
+(`FRONT2.md:479-481`) registravam quatro comandos sem chamador na frente —
+`connector_tools`, `tool_catalog`, `resolve_intent`, `chat_history` — e
+entregavam o assunto à auditoria do núcleo, porque `src-tauri/` era intocável
+naquela frente. O item nunca chegou ao `PLANO.md`: A9 trata de
+`Motor::versao`/`Ggml::versao`, não destes quatro.
+
+**O que foi medido antes de mexer.** Censo dos registros de `lib.rs` contra a
+frente: 183 comandos registrados, quatro sem nenhum `invoke("…")` em `src/` —
+exatamente os quatro nomeados acima. A cadeia que só eles mantinham viva, lida
+linha a linha:
+
+| peça | onde estava | quem mais usa |
+|---|---|---|
+| `connector_tools` → `McpManager::tools` | `commands.rs:193` | `tools` tem outros chamadores (`all_tools`, `anunciadas`) — **fica** |
+| `tool_catalog` → `McpManager::catalog` | `commands.rs:198`, `manager.rs:324` | nenhum outro — **sai** |
+| `resolve_intent` → `search_tools` → `intent::rank` | `commands.rs:203`, `manager.rs:315`, `intent.rs:13` | `rank` só tinha este chamador — **sai** |
+| `chat_history` → `session::trava_historico` | `commands.rs:1468`, `session.rs:575` | a trava tem quinze chamadores — **fica** |
+| `mcp/catalog.rs` (`CatalogBudget`, `CatalogEntry`, `render`, `estimate_tokens`) | 140 linhas, 6 testes | `render` só era chamado por `manager.rs:335` — **sai** |
+| `mcp/intent.rs` (`tokens`, `rank`) | 117 linhas, 7 testes | só `manager.rs:321` — **sai** |
+
+`crate::ai::catalog` é outro catálogo — o dos modelos GGUF — e não foi tocado: as
+cinquenta e tantas citações a `catalog::` nesse sentido são dele, e a varredura
+que separou as duas coisas foi lida antes de qualquer `rm`.
+
+**O que saiu.** Os quatro `#[tauri::command]` de `commands.rs` e os quatro
+registros de `lib.rs`; `McpManager::search_tools` e `McpManager::catalog`
+(`manager.rs:315-336`) com o `use super::catalog::{CatalogBudget, CatalogEntry,
+render}` (`manager.rs:2`); os módulos `mcp/catalog.rs` e `mcp/intent.rs`, com os
+`pub mod` e o `pub use catalog::{CatalogBudget, CatalogEntry}` de `mcp/mod.rs`
+(16 linhas para 12); e o `use crate::mcp::catalog::CatalogBudget` de
+`commands.rs:20`. Antes de apagar os dois arquivos, os dois foram conferidos em
+`git ls-files --error-unmatch` e limpos no índice — a remoção é reversível pelo
+git, não só por cópia.
+
+**Os comentários que citavam o comando morto.** Três doc comments usavam
+`chat_history` como exemplo de comando síncrono que lê a trava do histórico sem
+`Result` na assinatura: `state.rs:25-26`, `ai/session.rs:570` e
+`ai/session.rs:1669`. O que sobra vivo é `ai_status` (`commands.rs:1181`,
+síncrono, sem `Result`, lendo `trava_historico(&ai.history).len()` em
+`commands.rs:1194`) e `adaptadores_estado` (`commands.rs:3355`). Os três foram
+reescritos para citar só o que existe — um comentário que aponta para um comando
+apagado é o mesmo erro que o `cargo` não vê, citado na sexta leitura acima.
+
+**A guarda do censo** — `todo_comando_registrado_tem_um_chamador_na_frente`
+(`commands.rs:4610`) lê os `commands::<nome>,` de `src/lib.rs` com a linha de cada
+registro, caminha `src/**/*.ts{,x}` e exige que o nome apareça entre aspas em
+algum deles. Os dois andares têm piso de sanidade (150 registros, 50 arquivos da
+frente) para que um leitor quebrado não passe vermelho por não ler nada. Medido
+hoje:
+
+```
+$ cd src-tauri && cargo test --lib commands::tests::todo_comando_registrado_tem_um_chamador_na_frente -- --nocapture
+179 comandos registrados em lib.rs, todos pedidos literalmente em 77 arquivos da frente
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1512 filtered out
+```
+
+Mutação dita no comentário do teste e provada na mão: `comando_fantasma`
+registrado em `lib.rs:315` sem nenhum `invoke` na frente deixa o teste vermelho
+com o registro nomeado —
+
+```
+comandos registrados sem chamador na frente:
+src/lib.rs:315 registra comando_fantasma, que nenhum arquivo da frente pede
+```
+
+— e os dois arquivos voltam byte por byte (sha256 `3d193f50…` de `lib.rs` e
+`2dc1e1cf…` de `commands.rs`, antes e depois). O limite da guarda é honesto: um
+comando chamado com o nome montado em runtime não seria visto. Hoje nenhum é.
+
+**Gate.** `cargo test --lib` → **1478 passaram, 0 falharam, 35 ignored**: 1477
+depois de saírem os 13 testes dos dois módulos mortos (6 de `catalog.rs`, 7 de
+`intent.rs`), mais 1 da guarda nova. `cargo check --all-targets` → zero warnings,
+zero erros. `npm run build` → OK (`✓ built in 866 ms`, chunk de entrada 120102 B
+≤ teto 160000 B).
+
+**Registros que não foram reescritos.** `CONC2.md:69` e `CONC2.md:185` citam
+`chat_history` com os ponteiros daquela árvore (`commands.rs:773`); são o censo
+de um lote fechado e continuam dizendo o que foi medido então. O que mudou é o
+hoje, e é este parágrafo que o diz.

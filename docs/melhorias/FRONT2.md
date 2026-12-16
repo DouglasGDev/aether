@@ -295,6 +295,14 @@ que o plano registra hoje é A9 (`PLANO.md:208-209`), e ele trata de
 `Motor::versao`/`Ggml::versao`, não destes quatro comandos: esses ainda não têm
 item próprio no plano, e é isso que esta linha deixa como pendência.
 
+**Resolvido no núcleo (2026-12-16).** Os quatro saíram: os `#[tauri::command]` e
+os registros de `lib.rs`, `McpManager::search_tools`/`catalog`, e os módulos
+`mcp/catalog.rs` e `mcp/intent.rs` (13 testes foram junto). A superfície
+registrada ficou com 179 comandos, todos com chamador literal na frente, e um
+teste cobra isso a cada lote — `MCP.md`, "Sétima leitura". Os ponteiros desta
+linha (`lib.rs:153,154,155,191` e `commands.rs:106,111,116,773`) são os da árvore
+medida aqui e não foram re-derivados: eles apontam para o que já não existe.
+
 ## FU7 — code-splitting: os chunks medidos (era `PLANO.md:217`, "Chunk JS >500 kB")
 
 ### ANTES — `npm run build` na árvore de `HEAD`
@@ -476,9 +484,13 @@ alegação já está em `README.md:3-5`).
 
 1. `servidores.catalogoNota` órfã nos dois locales + `.sheet-hint` órfão em
    `src/styles.css:1436` (FU1).
-2. `connector_tools`, `tool_catalog`, `resolve_intent`, `chat_history` seguem
+2. ~~`connector_tools`, `tool_catalog`, `resolve_intent`, `chat_history` seguem
    registrados em `src-tauri/src/lib.rs:153,154,155,191` sem chamador na frente
-   (FU6; é o terreno da frente A9/dead code no Rust).
+   (FU6; é o terreno da frente A9/dead code no Rust).~~ **Fechado no núcleo em
+   2026-12-16** — os quatro saíram, com `mcp/catalog.rs`, `mcp/intent.rs`,
+   `McpManager::search_tools`/`catalog` e os registros de `lib.rs`; a guarda
+   `todo_comando_registrado_tem_um_chamador_na_frente` (`commands.rs:4610`)
+   segura a superfície em 179 comandos com chamador (`MCP.md`).
 3. `vozFalar` (`src/lib/api.ts:114`) é a única chave do `api` sem nenhuma menção
    fora de `api.ts` na árvore de hoje; deixei viva por risco de colisão com a
    frente que está em `VozDialog.tsx` agora (FU6).
