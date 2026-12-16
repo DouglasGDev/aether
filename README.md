@@ -13,8 +13,8 @@ inferência é parte deste repositório, e o aplicativo é o dono da placa.
 ## A tela
 
 As capturas abaixo são do aplicativo real rodando no Windows com a placa Vulkan,
-em 18 de novembro de 2026. Nada nelas é montado: as medidas saem do motor e da
-bancada.
+tiradas entre 18 de novembro e 16 de dezembro de 2026. Nada nelas é montado: as
+medidas saem do motor e da bancada.
 
 **O núcleo** — o orbe, as ferramentas do conector embutido com o efeito de
 cada uma (`Só lê`, `Altera`, `Pode apagar`) e a faixa de conectores embaixo. Na
@@ -23,8 +23,8 @@ do aplicativo está no menu.
 
 ![Tela inicial do Aether](docs/capturas/tela-inicial.png)
 
-**O menu** — as doze telas de ajuste em quatro seções: motor, conexões, local e
-sistema. O ponto verde marca a tela cujo ajuste está valendo agora.
+**O menu** — as dezessete telas de ajuste em quatro seções: motor, conexões, local
+e sistema. O ponto verde marca a tela cujo ajuste está valendo agora.
 
 ![Menu de configurações do Aether](docs/capturas/menu.png)
 
@@ -50,6 +50,14 @@ aplicativo segurou a execução até alguém aprovar; o card diz de onde veio a
 chamada (`Origem · Aether (MCP local)`) e o que o efeito dela é.
 
 ![Card de aprovação de uma chamada recebida pelo servidor MCP local](docs/capturas/mcp-aprovacao.png)
+
+**Os canais de fora** — cada canal liga uma plataforma de fora a um agente, e
+cada sessão do canal guarda a chave que vem de fora e a instrução que a pessoa
+passou para ela. A porta é uma só para todos os canais, o segredo é por canal e
+só existe em memória. A captura é a folha na primeira execução: nenhuma porta
+ligada, o formulário do canal novo e a porta de fora fechada.
+
+![Folha dos canais de fora do Aether](docs/capturas/canais.png)
 
 **A bancada** — a suíte que roda dentro do aplicativo. O caso `Conexão MCP
 local` mede a porta sorteada, quantas ferramentas o fio anuncia contra o catálogo
@@ -486,6 +494,8 @@ src-tauri/src/       núcleo Rust
   bancada.rs         os nove casos medidos dentro do aplicativo
   bancos/            cadastro de conexões, os seis motores de banco de dados
                      e as 9 ferramentas, com a política por tabela
+  canais/            registro dos canais e a porta HTTP que recebe a mensagem
+                     de fora, com o segredo por canal só em memória
   mcp/               cliente MCP, catálogo instalável, gate de aprovação e o
                      servidor que publica as ferramentas do próprio Aether
   local/             ferramentas locais e contenção de pastas
@@ -501,7 +511,8 @@ src-tauri/vendor/    cabeçalhos, licenças e somas dos binários de terceiros
 ## Estado em disco
 
 O aplicativo grava em `%APPDATA%\ai.aether.core` (ajustes, conectores,
-allowlists, pastas concedidas, grafo, voz, RAG e o cadastro de bancos de dados),
+allowlists, pastas concedidas, grafo, voz, RAG, o cadastro de bancos de dados e o
+cadastro de canais),
 em `%APPDATA%\ai.aether.core\conversas` (o índice e as mensagens de cada
 conversa), em `%LOCALAPPDATA%\ai.aether.core\models` (pesos, índice e os pacotes
 de runtime instalados) e em `%LOCALAPPDATA%\ai.aether.core\resultados` (os corpos
@@ -516,6 +527,12 @@ token; reabrir a conexão gera outro. O `bancos.json` segue a mesma regra por
 outro caminho: a senha de cada conexão é cifrada pelo DPAPI do Windows no escopo
 do usuário — a cifra não abre em outra máquina nem em outro usuário — e o valor
 real só existe na memória do aplicativo, na hora de abrir a conexão.
+
+O `canais.json` segue a mesma regra pelo terceiro caminho: ele guarda a lista das
+portas e as instruções de cada sessão, mas o segredo de um canal nasce na hora de
+publicar o webhook do canal e vive só em memória — fechar a porta esquece todos os
+tokens, e enquanto a porta está de pé pedir o mesmo canal de volta devolve o mesmo
+token, sem sortear outro.
 
 ## Limites conhecidos
 

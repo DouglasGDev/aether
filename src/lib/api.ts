@@ -15,6 +15,10 @@ import type {
   ChatMessage,
   ClipboardItem,
   Compactacao,
+  CanalCartao,
+  SessaoCanal,
+  TipoCanal,
+  WebhookCanal,
   ConexaoBanco,
   ConexaoRegistro,
   Connector,
@@ -41,6 +45,7 @@ import type {
   TrocaDeBusca,
   EstadoAdaptadores,
   EstadoBase,
+  EstadoCanais,
   EstadoConversas,
   EstadoLigacoes,
   EstadoMemoria,
@@ -254,6 +259,22 @@ export const api = {
   pontePublicar: () => invoke<EstadoPonte>("ponte_publicar"),
   ponteFechar: () => invoke<boolean>("ponte_fechar"),
   ponteToken: () => invoke<string | null>("ponte_token"),
+  canaisListar: () => invoke<CanalCartao[]>("canais_listar"),
+  canaisSessoes: (id: string) => invoke<SessaoCanal[]>("canais_sessoes", { id }),
+  canaisCriar: (id: string, nome: string, tipo: TipoCanal, instrucoes: string) =>
+    invoke<CanalCartao>("canais_criar", { id, nome, tipo, instrucoes }),
+  canaisRemover: (id: string) => invoke<void>("canais_remover", { id }),
+  canaisDefinirInstrucoes: (id: string, texto: string) =>
+    invoke<CanalCartao>("canais_definir_instrucoes", { id, texto }),
+  canaisDefinirAtivo: (id: string, ativo: boolean) =>
+    invoke<CanalCartao>("canais_definir_ativo", { id, ativo }),
+  canaisVincularAgente: (id: string, agente: string | null) =>
+    invoke<CanalCartao>("canais_vincular_agente", { id, agente }),
+  canaisDefinirInstrucoesSessao: (canalId: string, chave: string, texto: string) =>
+    invoke<SessaoCanal>("canais_definir_instrucoes_sessao", { canalId, chave, texto }),
+  canaisEstado: () => invoke<EstadoCanais>("canais_estado"),
+  canaisPublicar: (canalId: string) => invoke<WebhookCanal>("canais_publicar", { canalId }),
+  canaisDerrubar: () => invoke<boolean>("canais_derrubar"),
   opencodeEstado: () => invoke<DescobertaOpencode>("opencode_estado"),
   opencodeServindo: () => invoke<ServindoOpencode | null>("opencode_servindo"),
   opencodeSaida: () => invoke<string[]>("opencode_saida"),

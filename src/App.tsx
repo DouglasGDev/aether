@@ -80,6 +80,9 @@ const BancosDialog = lazy(() =>
 const BaseDialog = lazy(() =>
   import("./components/BaseDialog").then((m) => ({ default: m.BaseDialog })),
 );
+const CanaisDialog = lazy(() =>
+  import("./components/CanaisDialog").then((m) => ({ default: m.CanaisDialog })),
+);
 const GeracaoDialog = lazy(() =>
   import("./components/GeracaoDialog").then((m) => ({ default: m.GeracaoDialog })),
 );
@@ -230,6 +233,9 @@ export default function App() {
   /// ver antes de abrir a folha que ela descreve.
   const [selo, setSelo] = useState<Conferencia | null>(null);
   const [showAgentes, setShowAgentes] = useState(false);
+  /// A folha dos canais de fora. Fica ao lado da dos agentes porque é ela que liga um
+  /// agente a cada sessão de entrada — as duas telas são metades da mesma decisão.
+  const [showCanais, setShowCanais] = useState(false);
   /// A linha da rodada na conversa. Ocultar não apaga a medição: a folha continua
   /// com os mesmos números, e a próxima rodada faz a linha voltar sozinha.
   const [rodadaOculta, setRodadaOculta] = useState(false);
@@ -1585,6 +1591,7 @@ export default function App() {
       runtime: () => setShowRuntime(true),
       geracao: () => setShowGeracao(true),
       ajuste: () => setShowAjuste(true),
+      canais: () => setShowCanais(true),
       servidores: () => setShowServers(true),
       bancos: () => setShowBancos(true),
       rede: () => setShowRede(true),
@@ -2583,6 +2590,16 @@ export default function App() {
                 onClose={() => setShowAgentes(false)}
                 onAbrirConversa={(id) => {
                   setShowAgentes(false);
+                  void abrirConversa(id);
+                }}
+              />
+            )}
+
+            {showCanais && (
+              <CanaisDialog
+                onClose={() => setShowCanais(false)}
+                onAbrirConversa={(id) => {
+                  setShowCanais(false);
                   void abrirConversa(id);
                 }}
               />

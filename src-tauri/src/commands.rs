@@ -10,6 +10,7 @@ use crate::ai::session::{self, SessionEventKind, TurnConfig, TurnOutcome};
 use crate::ai::chat::ChatTemplate;
 use crate::ai::provedores::Fonte;
 use crate::ai::{Alvo, ChatMessage, ToolCall, ToolSpec};
+use crate::canais::{self, CanalCartao, Sessao, Tipo};
 use crate::connectors::Connector;
 use crate::conversas;
 use crate::ide::{arvore, busca};
@@ -4247,6 +4248,103 @@ pub fn ide_vigia_desligar(state: State<'_, AppState>) -> Result<crate::ide::vigi
 pub fn ide_vigia_estado(state: State<'_, AppState>) -> crate::ide::vigia::Situacao {
     let raiz = raiz_do_projeto(&state).ok();
     crate::ide::vigia::situacao(&state.vigia, raiz.as_ref().map(std::path::Path::new))
+}
+
+// ---------------------------------------------------------------------------
+// Os canais de fora: a ponta de entrada
+//
+// Um canal é uma porta, não um processo: a escuta é única para todos os canais, como
+// a da ponte, e publicar um canal é dar a ele um endereço e um segredo. Nada aqui
+// abre um processo por plataforma — as plataformas oficiais entrariam como tipos
+// novos de canal, e nenhuma muda estas linhas.
+// ---------------------------------------------------------------------------
+
+/// Os canais ligados, em cartão: conta as sessões, não as traz. A tela relê isto a
+/// cada pintura, e cartão é índice — não tem campo para o corpo de uma sessão.
+#[tauri::command]
+pub fn canais_listar() -> Vec<CanalCartao> {
+    canais::listagem()
+}
+
+/// As sessões de um canal, com as instruções de cada uma. Sob demanda: é a leitura
+/// que a tela faz quando alguém escolhe um canal para ver quem fala com ele.
+#[tauri::command]
+pub fn canais_sessoes(id: String) -> Vec<Sessao> {
+    canais::sessoes(&id)
+}
+
+/// Um canal novo. O id é escrito pela pessoa e conferido no registro: é um slug, e
+/// um id que atravessa a barra apontaria para outro lugar no disco.
+#[tauri::command]
+pub fn canais_criar(
+    id: String,
+    nome: String,
+    tipo: Tipo,
+    instrucoes: String,
+) -> Result<CanalCartao, String> {
+    canais::criar(&id, &nome, tipo, &instrucoes).map_err(report)
+}
+
+#[tauri::command]
+pub fn canais_remover(id: String) -> Result<(), String> {
+    canais::remover(&id).map_err(report)
+}
+
+/// A ordem do canal: o que o agente cumpre em toda sessão dele.
+#[tauri::command]
+pub fn canais_definir_instrucoes(id: String, texto: String) -> Result<CanalCartao, String> {
+    canais::definir_instrucoes(&id, &texto).map_err(report)
+}
+
+/// Ligar e desligar um canal. Desligar fecha a porta da recusa, não apaga nada: as
+/// sessões e as conversas continuam lá.
+#[tauri::command]
+pub fn canais_definir_ativo(id: String, ativo: bool) -> Result<CanalCartao, String> {
+    canais::definir_ativo(&id, ativo).map_err(report)
+}
+
+/// Ligar um agente ao canal. `None` desliga o agente: um canal sem agente recusa em
+/// vez de deixar a mensagem de fora cair no chão.
+#[tauri::command]
+pub fn canais_vincular_agente(id: String, agente: Option<String>) -> Result<CanalCartao, String> {
+    canais::vincular_agente(&id, agente).map_err(report)
+}
+
+/// As instruções que a pessoa passou para uma sessão do canal. A sessão tem de já
+/// existir: uma instrução escrita para uma chave que nunca mandou mensagem valeria
+/// para uma conversa que ninguém teve.
+#[tauri::command]
+pub fn canais_definir_instrucoes_sessao(
+    canal_id: String,
+    chave: String,
+    texto: String,
+) -> Result<Sessao, String> {
+    canais::definir_instrucoes_sessao(&canal_id, &chave, &texto).map_err(report)
+}
+
+/// Onde a porta está de pé, para onde ela escuta e quantas recusas de estado
+/// devolveu. Leitura: nada aqui levanta nada.
+#[tauri::command]
+pub fn canais_estado() -> canais::Estado {
+    canais::porta::estado()
+}
+
+/// Dar um endereço a um canal, com o segredo que a plataforma de fora precisa
+/// trazer. O segredo só existe enquanto a porta está de pé, e se copia uma vez — o
+/// mesmo acordo do token da ponte e do servidor MCP.
+#[tauri::command]
+pub async fn canais_publicar(canal_id: String) -> Result<canais::Webhook, String> {
+    canais::porta::publicar(&canal_id)
+        .await
+        .map(|(_estado, webhook)| webhook)
+        .map_err(report)
+}
+
+/// Fechar a porta com o que já estava conectado. Devolve se ela estava de pé:
+/// fechar uma porta que já caiu não é erro, é o estado que a pessoa pediu.
+#[tauri::command]
+pub async fn canais_derrubar() -> Result<bool, String> {
+    canais::porta::derrubar().await.map_err(report)
 }
 
 #[cfg(test)]

@@ -27,8 +27,11 @@ impl McpConfig {
     pub fn save(&self, path: &Path) -> Result<()> {
         let caminho = path.display().to_string();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                tr("erros.falhaCriarPasta", &[("caminho", &parent.display().to_string())])
+            std::fs::create_dir_all(parent).map_err(|e| {
+                anyhow::anyhow!(tr(
+                    "erros.falhaCriarPasta",
+                    &[("caminho", &parent.display().to_string()), ("detalhe", &e.to_string())]
+                ))
             })?;
         }
         let text = serde_json::to_string_pretty(self)

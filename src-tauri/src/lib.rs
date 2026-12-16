@@ -3,6 +3,7 @@ pub mod agentes;
 pub mod agenda;
 pub mod bancada;
 pub mod bancos;
+pub mod canais;
 pub mod clipboard;
 pub mod commands;
 pub mod config;
@@ -98,6 +99,15 @@ pub fn run() {
             let conversas = Arc::new(conversas::Conversas::novo(
                 app.path().app_config_dir()?.join("conversas"),
             ));
+            // Os canais de fora — a ponta de entrada do caminho do LangBot, que aqui
+            // é uma porta e não um processo. O registro nasce neste ponto, e não no
+            // bloco das outras `instalar` lá embaixo, porque `conversas` é movido para
+            // o estado logo abaixo: uma sessão de canal nasce com conversa de verdade,
+            // e a conversa é da casa das conversas.
+            canais::registro::instalar(
+                app.path().app_config_dir()?.join("canais.json"),
+                Arc::clone(&conversas),
+            )?;
             // O registro das compactações automáticas vai para a pasta padrão do
             // Aether (`~/.aether/compactacoes`), e não para dentro do dado do
             // aplicativo: é o arquivo que alguém abre de fora para conferir o que
@@ -227,6 +237,11 @@ pub fn run() {
                 &handle,
                 app.path().app_config_dir()?.join("agentes.json"),
             )?;
+            // A porta de fora, com o mesmo acordo: um registro para o aplicativo
+            // inteiro, nascido aqui. A folha do portão de permissões é entregue à mão
+            // porque o estado não guarda registro nenhum — é o que `Ponte::novo`,
+            // `McpManager::new` e `Maquina::novo` também recebem desta variável.
+            canais::porta::instalar(&handle, Arc::clone(&registro))?;
             let mut events = manager.subscribe();
             let relogio = handle.clone();
             let clip_handle = handle.clone();
@@ -463,6 +478,17 @@ pub fn run() {
             commands::sistema_info,
             commands::sistema_rede,
             commands::sistema_processos,
+            commands::canais_listar,
+            commands::canais_sessoes,
+            commands::canais_criar,
+            commands::canais_remover,
+            commands::canais_definir_instrucoes,
+            commands::canais_definir_ativo,
+            commands::canais_vincular_agente,
+            commands::canais_definir_instrucoes_sessao,
+            commands::canais_estado,
+            commands::canais_publicar,
+            commands::canais_derrubar,
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Aether")
@@ -488,6 +514,11 @@ pub fn run() {
                     // megabytes donos de uma porta e de uma senha que ninguém mais tem.
                     let _ = tokio::time::timeout(PRAZO_DESLIGAR, state.opencode.fechar()).await;
                     let _ = tokio::time::timeout(PRAZO_DESLIGAR, ponte.fechar()).await;
+                    // A porta dos canais é o mesmo resto na ponta de entrada: uma
+                    // escuta com um segredo que a tela já não conhece, e um turno de
+                    // agente que pode estar no meio. `derrubar` espera o que já estava
+                    // conectado, com o mesmo teto dos vizinhos.
+                    let _ = tokio::time::timeout(PRAZO_DESLIGAR, canais::porta::derrubar()).await;
                 // As cascas de terminal são o último tipo de resto: uma `pwsh`
                 // aberta continua sendo um processo com o PATH e o histórico do
                 // dono, vivo depois da janela que o chamou.

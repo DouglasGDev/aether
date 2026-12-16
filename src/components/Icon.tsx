@@ -53,6 +53,8 @@ const PATHS: Record<string, string> = {
   sino: "M6 15.4V9a6 6 0 0 1 12 0v6.4l1.6 2.2H4.4L6 15.4ZM9.6 17.6a2.4 2.4 0 0 0 4.8 0",
   camera:
     "M3 8.5h4l1.6-2.5h6.8L17 8.5h4v11H3v-11Zm9 3.2a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6Z",
+  /// A moldura aberta com a flecha que entra: um canal é a ligação, não um processo.
+  porta: "M14 3H6v18h8M21 12h-9m3-3-3 3 3 3",
 };
 
 interface Props {

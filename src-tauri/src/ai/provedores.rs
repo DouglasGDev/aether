@@ -576,8 +576,11 @@ pub fn carregar(caminho: &Path) -> (Ajustes, usize) {
 /// Escrita atômica: ou o JSON inteiro está no disco, ou fica o anterior.
 pub fn salvar(caminho: &Path, ajustes: &Ajustes) -> Result<()> {
     if let Some(pai) = caminho.parent() {
-        std::fs::create_dir_all(pai).with_context(|| {
-            tr("erros.falhaCriarPasta", &[("caminho", &pai.display().to_string())])
+        std::fs::create_dir_all(pai).map_err(|e| {
+            anyhow::anyhow!(tr(
+                "erros.falhaCriarPasta",
+                &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())]
+            ))
         })?;
     }
     let texto =

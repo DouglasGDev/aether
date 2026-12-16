@@ -726,8 +726,11 @@ pub fn carregar_preferencias(caminho: &Path) -> Preferencias {
 /// Escrita atômica: ou o JSON inteiro está no disco, ou fica o anterior.
 pub fn salvar_preferencias(caminho: &Path, preferencias: &Preferencias) -> Result<()> {
     if let Some(pai) = caminho.parent() {
-        std::fs::create_dir_all(pai).with_context(|| {
-            tr("erros.falhaCriarPasta", &[("caminho", &pai.display().to_string())])
+        std::fs::create_dir_all(pai).map_err(|e| {
+            anyhow::anyhow!(tr(
+                "erros.falhaCriarPasta",
+                &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())]
+            ))
         })?;
     }
     let texto = serde_json::to_string_pretty(preferencias)
@@ -943,7 +946,7 @@ async fn saida_do_catalogo(binario: &Path) -> Result<String> {
 /// Medido nesta máquina em 13/12/2026: o `opencode.exe` do censo abriu uma conexão
 /// `Established` para `104.18.11.66:443` nos 2,1 s do pedido, e devolveu 564 131 bytes /
 /// 30 375 linhas. O catálogo vem do registro de modelos, não do pacote — é mais um motivo
-/// para o censo rodar só no braço grátis (`opencode.rs:2197`), que já autorizou tráfego de
+/// para o censo rodar só no braço grátis (`opencode.rs:2525`), que já autorizou tráfego de
 /// fora: chamá-lo na placa mandaria um pedido para fora num braço que promete o contrário.
 pub async fn catalogar(binario: &Path) -> Result<Censo> {
     Ok(censo_da_saida(&saida_do_catalogo(binario).await?))
@@ -1208,7 +1211,7 @@ pub struct Andamento {
     pub falha: Option<String>,
 }
 
-/// As três famílias de evento que a rota lê, no nome exato que o servidor escreve.
+/// As famílias de evento que a rota lê, no nome exato que o servidor escreve.
 ///
 /// Nomes conferidos no `OpenAPI 3.1` que o próprio binário 1.19.6 serve em `/doc`:
 /// `message.part.delta` com `{sessionID, messageID, partID, field, delta}`,
@@ -1216,9 +1219,18 @@ pub struct Andamento {
 /// `session.next.step.ended` com `tokens{input, output, reasoning, cache{read, write}}`,
 /// `session.idle` com `{sessionID}`, `permission.asked` com
 /// `{id, sessionID, permission, patterns, metadata, always, tool}` e `session.error`.
+///
+/// O censo das duas voltas medidas (`scratch/probe-tokens.log`, `scratch/probe-cache.log`)
+/// acrescenta o que o schema não diz: chegaram treze famílias no `/event` do 1.19.6, e a
+/// rota lê três delas — `message.part.delta` (2), `message.updated` (6), `session.idle` (1) —
+/// enquanto `message.part.updated` (5) e `session.updated` (4) chegam sem régua. As outras seis
+/// são ruído do servidor, o maior deles `plugin.added` (45); o histograma inteiro está no log.
+/// Nenhum `session.next.*`, `permission.asked` nem `session.error` chegou, e a conta do turno
+/// vem de `message.updated`: as réguas de `session.next` ficam porque os nomes são do servidor.
 const DELTA_LEGADO: &str = "message.part.delta";
 const DELTA_NOVO: &str = "session.next.text.delta";
 const FIM_DE_PASSO: &str = "session.next.step.ended";
+const FIM_DE_MENSAGEM: &str = "message.updated";
 const OCIOSA: &str = "session.idle";
 const PERMISSAO: &str = "permission.asked";
 const ERRO: &str = "session.error";
@@ -1253,16 +1265,19 @@ pub fn absorver(valor: &Value, sessao: &str, andamento: &mut Andamento) -> Optio
             Some(delta.to_string())
         }
         FIM_DE_PASSO => {
-            // A conta do passo é a única saída real que o servidor dá: o `output` é o
-            // que o motor gerou e o `cache.read` é o que ele não recalculou — os dois
-            // papéis que a tela do Aether mostra para a placa.
-            let tokens = props.get("tokens");
-            andamento.entrada = número(tokens, "input");
-            andamento.saida = número(tokens, "output");
-            andamento.em_cache = tokens
-                .and_then(|t| t.get("cache"))
-                .map(|c| número(Some(c), "read"))
-                .unwrap_or(0);
+            registrar_conta(andamento, props.get("tokens"));
+            None
+        }
+        FIM_DE_MENSAGEM => {
+            // A conta que o 1.19.6 escreve de verdade: `info.tokens` da mensagem do
+            // assistente, acumulada no passo dela. O `message.updated` do pedido não tem
+            // campo `tokens` no censo, e o do assistente vem primeiro todo zero e depois
+            // com o número — por isso a régua do papel antes do número.
+            let info = props.get("info");
+            if info.and_then(|i| i.get("role")).and_then(Value::as_str) != Some("assistant") {
+                return None;
+            }
+            registrar_conta(andamento, info.and_then(|i| i.get("tokens")));
             None
         }
         OCIOSA => {
@@ -1304,13 +1319,36 @@ pub fn absorver(valor: &Value, sessao: &str, andamento: &mut Andamento) -> Optio
     }
 }
 
-/// Um número de um objeto JSON, zero quando o campo não está lá. Um servidor que não/// contou não pode virar `None` em cinco lugares da tela: zero é o que a régua lê.
+/// Um número de um objeto JSON, zero quando o campo não está lá. Um servidor que não
+/// contou não pode virar `None` em cinco lugares da tela: zero é o que a régua lê.
 fn número(objeto: Option<&Value>, campo: &str) -> usize {
     objeto
         .and_then(|o| o.get(campo))
         .and_then(Value::as_u64)
         .map(|n| n as usize)
         .unwrap_or(0)
+}
+
+/// Aplica ao andamento a conta de tokens de um evento do servidor, nos números cheios
+/// que a folha mostra. Medido em 2026-12-15 contra o 1.19.6 com um provedor de sonda que
+/// devolveu `prompt_tokens: 4242` dos quais `cached_tokens: 1000`, e `completion_tokens:
+/// 1717` dos quais `reasoning_tokens: 7`: o servidor escreve `input: 3242`, `output:
+/// 1710`, `reasoning: 7`, `cache.read: 1000`, `total: 5959`. O `input` dele é o que ele
+/// recalculou, não o pedido inteiro, e o `output` dele exclui o raciocínio. Somar as
+/// metades é o que faz a folha bater com o que o provedor cobrou — sem isso, um turno
+/// com cache mostra menos entrada do que entrou no modelo.
+///
+/// O `max`, e não a atribuição: o servidor repete o mesmo número (medido: dois
+/// `message.updated` idênticos no fim da volta) e um evento atrasado com zero não pode
+/// apagar a conta que já chegou.
+fn registrar_conta(andamento: &mut Andamento, tokens: Option<&Value>) {
+    let lidos = tokens
+        .and_then(|t| t.get("cache"))
+        .map(|c| número(Some(c), "read"))
+        .unwrap_or(0);
+    andamento.entrada = andamento.entrada.max(número(tokens, "input") + lidos);
+    andamento.saida = andamento.saida.max(número(tokens, "output") + número(tokens, "reasoning"));
+    andamento.em_cache = andamento.em_cache.max(lidos);
 }
 
 /// O ruleset de permissão que a rota manda ao criar a sessão.
@@ -3127,26 +3165,126 @@ mod tests {
     #[test]
     fn a_conta_vem_do_fim_do_passo_e_o_cache_vem_junto() {
         let mut andamento = Andamento::default();
+        // Os dois nomes abaixo são escritos à mão, e não copiados das constantes
+        // `FIM_DE_PASSO` e `FIM_DE_MENSAGEM`: o mutante que troca uma constante por um
+        // nome com um caractere a mais deixa de casar com nada, e um teste que cita a
+        // constante continua verde — provando nada. O que os testes seguram é o nome de
+        // fio que o servidor mandou, medido no censo de 2026-12-15
+        // (`scratch/probe-tokens.log`): `message.updated` chega, `session.next.*` não.
         let passo = evento(
-            FIM_DE_PASSO,
+            "session.next.step.ended",
             json!({"timestamp": 1, "sessionID": "ses_1", "assistantMessageID": "msg_1",
                    "finish": "stop", "cost": 0,
-                   "tokens": {"input": 120, "output": 34, "reasoning": 0,
+                   "tokens": {"input": 120, "output": 34, "reasoning": 7,
                               "cache": {"read": 96, "write": 0}}}),
         );
         assert_eq!(absorver(&passo, "ses_1", &mut andamento), None);
-        assert_eq!(andamento.entrada, 120);
-        assert_eq!(andamento.saida, 34);
+        // A mesma aritmética da mensagem do assistente: o `input` do servidor é o que ele
+        // recalculou, então o pedido inteiro é `input + cache.read` (216); o `output`
+        // exclui o raciocínio, então o gerado inteiro é `output + reasoning` (41).
+        assert_eq!(andamento.entrada, 216);
+        assert_eq!(andamento.saida, 41);
         // `cache.read` é o que o motor não recalculou: o mesmo papel do
         // `reused_tokens` da placa, contado do outro lado.
         assert_eq!(andamento.em_cache, 96);
     }
 
     #[test]
+    fn a_conta_chega_na_mensagem_do_assistente() {
+        let mut andamento = Andamento::default();
+        // O evento de verdade copiado de `scratch/probe-cache.log`: o 1.19.6 escreve a
+        // conta do turno em `message.updated`, e o `info` traz os números que ele tirou
+        // de um `usage` que pediu 4242 com 1000 de cache e 1717 com 7 de raciocínio.
+        let mensagem = evento(
+            "message.updated",
+            json!({"sessionID": "ses_1", "info": {"id": "msg_1", "role": "assistant",
+                    "sessionID": "ses_1", "finish": "stop", "cost": 0,
+                    "tokens": {"total": 5959, "input": 3242, "output": 1710, "reasoning": 7,
+                               "cache": {"read": 1000, "write": 0}}}}),
+        );
+        assert_eq!(absorver(&mensagem, "ses_1", &mut andamento), None);
+        // O pedido inteiro (4242) e o gerado inteiro (1717): o que o provedor cobrou, e
+        // não as metades que o servidor separou em `input` e `output`.
+        assert_eq!(andamento.entrada, 4242);
+        assert_eq!(andamento.saida, 1717);
+        assert_eq!(andamento.em_cache, 1000);
+        // Evento de conta não fala e não fecha a volta.
+        assert_eq!(andamento.texto, "");
+        assert!(!andamento.encerrado);
+    }
+
+    #[test]
+    fn a_mensagem_de_pedido_nao_faz_a_conta() {
+        let mut andamento = Andamento::default();
+        // O `message.updated` do pedido, como o censo o mostrou: sem campo `tokens`.
+        // O `tokens` aqui é sintético — é o que a régua do papel tem de recusar caso um
+        // servidor um dia escreva a conta na mensagem do usuário; sem ela esse número
+        // entraria como saída do motor.
+        let pedido = evento(
+            "message.updated",
+            json!({"sessionID": "ses_1", "info": {"id": "msg_u", "role": "user",
+                    "sessionID": "ses_1",
+                    "tokens": {"input": 99, "output": 99, "reasoning": 0,
+                               "cache": {"read": 0, "write": 0}}}}),
+        );
+        absorver(&pedido, "ses_1", &mut andamento);
+        assert_eq!((andamento.entrada, andamento.saida, andamento.em_cache), (0, 0, 0));
+        // A conta do assistente continua chegando depois do pedido.
+        absorver(
+            &evento(
+                "message.updated",
+                json!({"sessionID": "ses_1", "info": {"role": "assistant",
+                        "tokens": {"input": 5, "output": 2, "reasoning": 0,
+                                   "cache": {"read": 0, "write": 0}}}}),
+            ),
+            "ses_1",
+            &mut andamento,
+        );
+        assert_eq!((andamento.entrada, andamento.saida), (5, 2));
+    }
+
+    #[test]
+    fn a_conta_repetida_da_mensagem_nao_soma_nem_apaga() {
+        let mut andamento = Andamento::default();
+        let conta = || {
+            json!({"sessionID": "ses_1", "info": {"role": "assistant",
+                "tokens": {"input": 3242, "output": 1710, "reasoning": 7,
+                           "cache": {"read": 1000, "write": 0}}}})
+        };
+        // Medido: o 1.19.6 escreve `message.updated` primeiro com tudo zero e depois com
+        // o número, e repete o número — dois eventos idênticos no mesmo milissegundo.
+        absorver(&evento("message.updated", json!({"sessionID": "ses_1", "info": {
+            "role": "assistant", "tokens": {"input": 0, "output": 0, "reasoning": 0,
+                                            "cache": {"read": 0, "write": 0}}}})),
+            "ses_1",
+            &mut andamento
+        );
+        assert_eq!((andamento.entrada, andamento.saida), (0, 0));
+        absorver(&evento("message.updated", conta()), "ses_1", &mut andamento);
+        absorver(&evento("message.updated", conta()), "ses_1", &mut andamento);
+        assert_eq!((andamento.entrada, andamento.saida), (4242, 1717));
+        absorver(
+            &evento(
+                "message.updated",
+                json!({"sessionID": "ses_1", "info": {"role": "assistant",
+                    "tokens": {"input": 0, "output": 0, "reasoning": 0,
+                               "cache": {"read": 0, "write": 0}}}}),
+            ),
+            "ses_1",
+            &mut andamento,
+        );
+        assert_eq!(
+            (andamento.entrada, andamento.saida, andamento.em_cache),
+            (4242, 1717, 1000),
+            "o `max` é o que segura a conta contra um evento atrasado com zero"
+        );
+    }
+
+    #[test]
     fn um_servidor_que_nao_contou_devolve_zero_e_nao_finge_medida() {
         let mut andamento = Andamento::default();
         let passo = evento(
-            FIM_DE_PASSO,
+            "session.next.step.ended",
             json!({"timestamp": 1, "sessionID": "ses_1", "assistantMessageID": "msg_1"}),
         );
         absorver(&passo, "ses_1", &mut andamento);

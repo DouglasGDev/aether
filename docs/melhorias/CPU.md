@@ -573,7 +573,7 @@ entraria na conta como carga grátis. As duas features que isso exigiu entraram 
 `Cargo.toml` (`Win32_System_ProcessStatus`, `Win32_System_Threading`).
 
 Que a régua se mexe é o que `a_memoria_do_processo_cresce_com_o_que_o_processo_pisa`
-(`:1214`) cobra, e ela roda de verdade nesta máquina:
+(`alojamento.rs:1214`) cobra, e ela roda de verdade nesta máquina:
 
 ```
 test ai::alojamento::testes::a_memoria_do_processo_cresce_com_o_que_o_processo_pisa ... 256 MiB pisados: residente 8 MiB → 264 MiB (pico 8 → 264 MiB)

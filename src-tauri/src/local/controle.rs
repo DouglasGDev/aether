@@ -1322,8 +1322,16 @@ mod testes {
         let erro = volume_pelo(&poco, &mapa(json!({ "nivel": 10 }))).expect_err("sem endpoint");
         let texto = format!("{erro:#}");
         assert!(texto.contains("0x80070490"), "a resposta do sistema sumiu: {texto}");
+        // O buraco entra vazio porque o que se compara é a frase antes dos dois
+        // pontos — e um buraco esquecido num chamado é exatamente o que a guarda de
+        // idiomas cobra, chamado a chamado.
         assert!(
-            texto.contains(&tr("erros.controleFalhou", &[]).split(':').next().unwrap()),
+            texto.contains(
+                &tr("erros.controleFalhou", &[("motivo", "")])
+                    .split(':')
+                    .next()
+                    .unwrap()
+            ),
             "a frase da casa sumiu: {texto}"
         );
     }

@@ -1092,26 +1092,26 @@ em `MEM.md`.
   publicar. Chave i18n nova nos dois idiomas (`locales/pt-BR.json:1188` e
   `locales/en-US.json:1188`), colocada pelo maintainer, único escritor dos
   locales; o guarda de paridade continua verde.
-- **As recusas que sobraram não eram lock, e ficaram.** `apagar` (`:2737`) e
-  `soltar` (`:2767`) não descargam pesos no meio de uma leitura; `revogar`
-  (`:3025`), `fundir_conversas` (`:3124`) e `sincronizar_base` (`:3431`) cedem o
+- **As recusas que sobraram não eram lock, e ficaram.** `apagar` (`ai/memoria.rs:2737`) e
+  `soltar` (`ai/memoria.rs:2767`) não descargam pesos no meio de uma leitura; `revogar`
+  (`ai/memoria.rs:3025`), `fundir_conversas` (`ai/memoria.rs:3152`) e `sincronizar_base` (`ai/memoria.rs:3459`) cedem o
   índice à varredura, que é a dona dele naquele instante. A busca, não: o que ela
   responde é o snapshot publicado, renovado a cada `SALVAR_A_CADA` arquivos
-  (`:3813`).
+  (`ai/memoria.rs:3851`).
 - **O *Parar* obedece no meio de um arquivo.** O laço de peças verifica
-  `cancelado` antes de cada vetor (`:3792`) e sai por `'varredura` (`:3758`) sem
+  `cancelado` antes de cada vetor (`ai/memoria.rs:3830`) e sai por `'varredura` (`ai/memoria.rs:3832`) sem
   chamar `adicionar`: a assinatura do arquivo não é gravada, então ele volta
   inteiro na próxima varredura. Antes, o cancelamento só era visto na borda do
   arquivo em que a varredura parasse por sorte.
 - **Vermelho-primeiro com mutação medida.** `a_busca_responde_enquanto_a_varredura_corre`
-  (`memoria.rs:4125`) declara a varredura em curso e exige que `buscar` atravesse
+  (`ai/memoria.rs:4169`) declara a varredura em curso e exige que `buscar` atravesse
   o estado de `ocupado` e responda pelo que falta de verdade — nenhum codificador
   instalado. Vermelho reproduzido com o gate de volta em `:3274`: o erro devolvido
   era "a memória está indexando as pastas agora". Verde sem ele.
 - **Uma frase do dossiê estava falsa, e foi corrigida.** `MEM.md` afirmava que a
   varredura "segura `carregado` o tempo todo" como razão de ela não pegar a trava
   `escritores`. Com o empréstimo por peça a frase não descreve mais o código; a
-  razão verdadeira é a recusa dos escritores enquanto `ocupado` (`memoria.rs:2633`).
+  razão verdadeira é a recusa dos escritores enquanto `ocupado` (`ai/memoria.rs:2642`).
 - **Os ponteiros de `MEM.md`, re-derivados um por um** contra a árvore de hoje
   (`grep -n`, não o instrumento): M4 `:1275`/`:3195`/`:3228`/`:3242`, M2
   `:2013`/`:4054`, M1 `:2534`/`:2623`/`:2841`/`:3573`/`:4085`, M5

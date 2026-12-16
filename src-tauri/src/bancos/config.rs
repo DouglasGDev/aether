@@ -313,8 +313,11 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<()> {
         let caminho = path.display().to_string();
         if let Some(pai) = path.parent() {
-            std::fs::create_dir_all(pai).with_context(|| {
-                crate::idiomas::tr("erros.falhaCriarPasta", &[("caminho", &pai.display().to_string())])
+            std::fs::create_dir_all(pai).map_err(|e| {
+                anyhow::anyhow!(crate::idiomas::tr(
+                    "erros.falhaCriarPasta",
+                    &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())]
+                ))
             })?;
         }
         let texto = serde_json::to_string_pretty(self)

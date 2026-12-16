@@ -5,6 +5,7 @@ export type TelaAjuste =
   | "runtime"
   | "geracao"
   | "ajuste"
+  | "canais"
   | "servidores"
   | "bancos"
   | "rede"
@@ -41,6 +42,7 @@ export const SECOES: { chave: string; itens: Tela[] }[] = [
   {
     chave: "menu.conexoes",
     itens: [
+      { tela: "canais", chave: "canais.titulo", icon: "porta" },
       { tela: "servidores", chave: "servidores.titulo", icon: "plug" },
       { tela: "bancos", chave: "bancos.titulo", icon: "banco" },
       { tela: "rede", chave: "rede.titulo", icon: "globe" },

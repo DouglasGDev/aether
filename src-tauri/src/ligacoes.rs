@@ -85,8 +85,11 @@ impl Layout {
     pub fn guardar(&self, caminho: &std::path::Path) -> anyhow::Result<()> {
         use anyhow::Context;
         if let Some(pai) = caminho.parent() {
-            std::fs::create_dir_all(pai).with_context(|| {
-                tr("erros.falhaCriarPasta", &[("caminho", &pai.display().to_string())])
+            std::fs::create_dir_all(pai).map_err(|e| {
+                anyhow::anyhow!(tr(
+                    "erros.falhaCriarPasta",
+                    &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())]
+                ))
             })?;
         }
         let texto = serde_json::to_string_pretty(self)

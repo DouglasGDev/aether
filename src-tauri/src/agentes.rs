@@ -294,11 +294,11 @@ impl Registro {
 
     fn salvar_em(caminho: &Path, persistencia: &Persistencia) -> Result<()> {
         if let Some(pai) = caminho.parent() {
-            std::fs::create_dir_all(pai).with_context(|| {
-                tr(
+            std::fs::create_dir_all(pai).map_err(|e| {
+                anyhow::anyhow!(tr(
                     "erros.falhaCriarPasta",
-                    &[("caminho", &pai.display().to_string())],
-                )
+                    &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())],
+                ))
             })?;
         }
         let temporario = caminho.with_extension("json.tmp");
@@ -762,8 +762,22 @@ pub fn e_da_conversa(conversa: &str) -> bool {
 }
 
 /// O bloco, pelo registro do aplicativo.
+///
+/// A conversa de uma sessão de canal não é de agente nenhum — a sessão tem a sua
+/// própria conversa, criada quando a primeira mensagem daquela chave chega —, então
+/// o ramo do registro devolve `None` e a palavra passa para os canais, que compõem
+/// o bloco com o objetivo do agente ligado ao canal, a ordem do canal e a instrução
+/// que a pessoa passou para esta sessão. As duas metades são derivadas da ficha
+/// pela mesma razão dita em [`bloco_do`]: nada aqui é copiado para o histórico.
 pub fn bloco_da_conversa(conversa: &str) -> Option<String> {
-    bloco_do(bando(), conversa)
+    bloco_do(bando(), conversa).or_else(|| crate::canais::bloco_da_conversa(conversa))
+}
+
+/// O objetivo de um agente pelo **id** dele. A ficha é chaveada por conversa, e um
+/// canal tem uma conversa por sessão: o id é a chave que serve para as duas, e é o
+/// que a porta de um canal lê para saber o que o agente ligado a ele cumpre.
+pub fn objetivo_do(agente: &str) -> Option<String> {
+    bando().ficha_do(agente).map(|ficha| ficha.objetivo)
 }
 
 /// A conversa que criou agentes é a conversa ativa da vez: todo turno que pode

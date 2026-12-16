@@ -366,8 +366,12 @@ pub async fn instalar(
     cancel: &AtomicBool,
     on_line: impl FnMut(&str),
 ) -> Result<()> {
-    std::fs::create_dir_all(raiz)
-        .with_context(|| tr("erros.falhaCriarPasta", &[("caminho", &raiz.display().to_string())]))?;
+    std::fs::create_dir_all(raiz).map_err(|e| {
+        anyhow::anyhow!(tr(
+            "erros.falhaCriarPasta",
+            &[("caminho", &raiz.display().to_string()), ("detalhe", &e.to_string())],
+        ))
+    })?;
     // Reinstalar o que já está exatamente na versão pinçada não é refazer o
     // trabalho da rede: é o caminho do "Adicionar" de um servidor baixado antes.
     if esta_instalado(raiz, pronto) {

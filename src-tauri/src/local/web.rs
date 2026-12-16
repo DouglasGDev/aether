@@ -219,8 +219,11 @@ impl Rede {
     /// arquivo antigo inteiro, não um JSON pela metade.
     pub fn gravar(&self, caminho: &Path) -> Result<()> {
         if let Some(pai) = caminho.parent() {
-            std::fs::create_dir_all(pai).with_context(|| {
-                tr("erros.falhaCriarPasta", &[("caminho", &pai.display().to_string())])
+            std::fs::create_dir_all(pai).map_err(|e| {
+                anyhow::anyhow!(tr(
+                    "erros.falhaCriarPasta",
+                    &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())]
+                ))
             })?;
         }
         let texto = serde_json::to_string_pretty(self)

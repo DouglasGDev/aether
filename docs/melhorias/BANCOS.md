@@ -7,23 +7,23 @@ do maintainer achou). Executada pelo maintainer na sessão de 2026-11-20.
 
 A flag `tls_verificado` já existia no cadastro (`src-tauri/src/bancos/config.rs:171`,
 com `#[serde(default)]`, round-trip conferido pelos testes de
-`config.rs:547/577/603`) e os motores já obedeciam, cada um à sua maneira — a
+`bancos/config.rs:547/577/603`) e os motores já obedeciam, cada um à sua maneira — a
 tabela é o estado de 2026-11-20; a coluna do meio aponta o código de hoje:
 
 | motor | onde lê a flag | o que faz com ela ligada |
 |---|---|---|
-| sqlserver | `motor/mssql.rs:228` (`confianca_da`) | passa a conferir o certificado em vez de aceitar qualquer um |
-| mongo | `motor/mongo.rs:337` (`tls_da`) | `Tls::Enabled(TlsOptions::default())`, sem exceção de certificado |
-| oracle | `motor/oracle.rs:239` (`string_de_conexao`) | prefixo `tcps://` na string Easy Connect |
-| postgres | `motor/postgres.rs:165` (`ficha_de`) | à época `SslMode::Require` sobre um build que só tinha `NoTls`: a ligação **falhava** em vez de deslizar para texto puro. O aperto de mão chegou depois — `TlsDoSistema` (`motor/tls.rs:88`), com as raízes do Windows |
-| mysql | hoje `motor/mysql.rs:212` (`opcoes_de`) | à época **não havia leitura nenhuma**: a ligação ia adiante em claro. Hoje a marca manda `SslOpts` (`ssl_do_dono`, `mysql.rs:222`) |
+| sqlserver | `motor/mssql.rs:230` (`confianca_da`) | passa a conferir o certificado em vez de aceitar qualquer um |
+| mongo | `motor/mongo.rs:339` (`tls_da`) | `Tls::Enabled(TlsOptions::default())`, sem exceção de certificado |
+| oracle | `motor/oracle.rs:241` (`string_de_conexao`) | prefixo `tcps://` na string Easy Connect |
+| postgres | `motor/postgres.rs:172` (`ficha_de`) | à época `SslMode::Require` sobre um build que só tinha `NoTls`: a ligação **falhava** em vez de deslizar para texto puro. O aperto de mão chegou depois — `TlsDoSistema` (`motor/tls.rs:90`), com as raízes do Windows |
+| mysql | hoje `motor/mysql.rs:212` (`opcoes_de`) | à época **não havia leitura nenhuma**: a ligação ia adiante em claro. Hoje a marca manda `SslOpts` (`ssl_do_dono`, `mysql.rs:227`) |
 | sqlite | — | arquivo local: não há canal a conferir |
 
 O que faltava era a outra metade da promessa: nada, em `src/components/`,
 `src/lib/api.ts` ou `locales/`, citava o campo. `ConexaoView`
 (`src-tauri/src/commands.rs:483`) — a forma como a tela enxerga o cadastro —
 não tinha o campo, então `bancos_listar` devolvia uma conexão sem dizer se o
-canal era conferido, e `ConexaoRegistro` (`src/lib/types.ts:686`) não tinha para
+canal era conferido, e `ConexaoRegistro` (`src/lib/types.ts:1092`) não tinha para
 onde levar a marcação do dono. O interruptor existia no disco e não existia na
 interface: o motor obedecía a algo que ninguém podia ligar.
 
@@ -82,7 +82,7 @@ herdada.
   `bancos_listar`, `bancos_salvar` e `bancos_remover` passam pela mesma
   `vista_conexoes`, então os três devolvem o estado de uma vez.
 - `src-tauri/src/bancos/motor/mysql.rs:510` — `conferir_canal`, chamado na
-  primeira linha de `abrir` (`mysql.rs:261`), antes de qualquer rede: com a
+  primeira linha de `abrir` (`mysql.rs:307`), antes de qualquer rede: com a
   marca ligada, recusava com `erros.bancoSemTls` dizendo o tipo. Sem a marca,
   não negava nada (`mysql.rs:717`). **Estado de hoje:** a função virou costura
   que devolve `Ok` (`mysql.rs:552`), porque o canal cifrado passou a existir — a
@@ -103,12 +103,15 @@ herdada.
   `conexao.tipo !== "sqlite"` do campo: arquivo não tem canal, e exibir o estado
   seria chip mentindo. O de prazo saiu do gate em 2026-12-01 porque o relógio do
   arquivo passou a existir — é a §5.
-- `src/components/BancosDialog.tsx:334-346` — trocar o tipo limpa a marca. Sem
-  isso, escolher SQLite depois de marcar postgres deixaria salvo um estado que
-  a tela não mostra mais.
+- `src/components/BancosDialog.tsx:334-346` — cair em SQLite limpa a marca
+  (`:343-344`); entre os outros dois tipos ela fica como está, de propósito
+  (`:339-342`): rebaixar o canal para texto puro sem o dono ter pedido não é motivo.
+  Sem a primeira, escolher SQLite depois de marcar postgres deixaria salvo um estado
+  que a tela não mostra mais.
 
-**Idiomas** — `bancos.campoTls` (hoje `locales/pt-BR.json:1284` e
-`locales/en-US.json:1284`) e `erros.bancoSemTls` (`:1059` nos dois à época).
+**Idiomas** — `bancos.campoTls` (hoje `locales/pt-BR.json:1848` e
+`locales/en-US.json:1848`) e `erros.bancoSemTls` (`:1059` nos dois à época; a chave já
+saí, como conta o fim do parágrafo).
 Passam nos testes de paridade (`todos_os_idiomas_tem_exatamente_as_mesmas_chaves`,
 `idiomas.rs:150`; `toda_chave_pedida_pelo_codigo_existe_em_todo_idioma`,
 `idiomas.rs:250`). A segunda é de sentido único — o código pede, a chave tem de
@@ -158,27 +161,27 @@ quer dizer quando liga o interruptor.
 
 Fechado por `src-tauri/src/bancos/motor/tls.rs`, na regra que o texto pedia:
 `rustls` + `rustls-native-certs` em Rust puro, sem cliente TLS nativo no meio, e
-um `MakeTlsConnect` próprio (`TlsDoSistema`, `tls.rs:88`) entregue no
+um `MakeTlsConnect` próprio (`TlsDoSistema`, `tls.rs:90`) entregue no
 `ficha.connect(canal)` de `postgres.rs:224`. As raízes são as do Windows, lidas
-uma vez no processo (`RAIZES`/`CERTIFICADOS`, `tls.rs:30`/`:46`), e o provedor
+uma vez no processo (`RAIZES`/`CERTIFICADOS`, `tls.rs:30`/`:48`), e o provedor
 criptográfico é instalado antes de qualquer conexão (`instalar_provedor`,
 `tls.rs:37`) porque dois provedores é pânico, não aviso. O erro do canal não é
 mais o do banco: com a marca ligada, a cadeia de causas inteira vai junto em
-`erros.bancoTls` (`postgres.rs:242`), porque «error performing TLS handshake»
+`erros.bancoTls` (`postgres.rs:283`), porque «error performing TLS handshake»
 sozinho não diz o que consertar.
 
 O que mede isso, e o que continua alegado: `a_flag_de_tls_escolhe_o_modo_ssl_da_ficha`
 (`postgres.rs:635`) lê `Config::get_ssl_mode`, então é a postura do driver, não
 uma cópia da decisão; o aperto de mão de verdade está em
-`com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:786`), `#[ignore]`
+`com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:1137`), `#[ignore]`
 porque pede servidor. A rede que respondeu por ele foi o Postgres público da
 RNAcentral — o caso está escrito em `CONEXAO-BANCO.md:104-130`, e o teste é
-`o_caminho_inteiro_contra_o_postgres_publico` (`config.rs:704`): aquele servidor
+`o_caminho_inteiro_contra_o_postgres_publico` (`bancos/config.rs:704`): aquele servidor
 responde `N` ao pedido de TLS, e com a marca ligada a frase devolvida foi
 «o canal TLS desta conexão não fechou: error performing TLS handshake: server
 does not support TLS». O mysql fechou pela mesma porta com a feature certa
 (`default-rustls-ring`, `Cargo.toml:79`), com uma diferença escrita em
-`ssl_do_dono` (`mysql.rs:222`): as raízes são as embutidas do driver, não as do
+`ssl_do_dono` (`mysql.rs:223-235`): as raízes são as embutidas do driver, não as do
 Windows, porque o `PathOrBuf` de `with_root_certs` não é público.
 
 ---
@@ -200,12 +203,12 @@ solto em prosa se resolve sozinho na memória de quem o consertou.
 `abrir` de cada motor assíncrono: a thread, o reactor e o timer eram pagos por
 ferramenta, e o `block_on` de cada motor dependia do runtime que a própria
 chamada criou. Hoje há um agendador para o processo inteiro
-(`motor/mod.rs:108-137`, `OnceLock`, multi-thread, duas threads de trabalho, nome
+(`motor/mod.rs:272-301`, `OnceLock`, multi-thread, duas threads de trabalho, nome
 `aether-bancos`), e os motores guardam `&'static Runtime`. A busca por runtime
 próprio no diretório devolve uma linha só — o `Builder` de dentro de
 `agendador()` — e as provas são `o_agendador_nasce_uma_vez_para_o_processo_inteiro`
-(`motor/mod.rs:617`, com a régua `AGENDADORES_NASCIDOS` de `mod.rs:116`) e
-`nenhum_motor_monta_o_proprio_agendador` (`motor/mysql.rs:570`). Dois threads de
+(`motor/mod.rs:884`, com a régua `AGENDADORES_NASCIDOS` de `motor/mod.rs:280`) e
+`nenhum_motor_monta_o_proprio_agendador` (`motor/mysql.rs:647`). Dois threads de
 propósito: o que mora nelas é tarefa de soquete que espera, e uma consulta por
 vez é o que a ferramenta tem em voo.
 
@@ -222,7 +225,7 @@ declarações no arquivo de verdade). O contador é um `Cell` de thread local
 pendurado no `preparar` do sqlite (`sqlite.rs:38`, zerado por `leitura_zerada`,
 lido por `comandos_contados`), então o número é o que o driver executa, não o
 que o autor do teste contou com o dedo. Nos motores de rede a mesma regra vira
-teste de forma: `o_catalogo_de_uma_fonte_e_uma_ida_s` em `mssql.rs:687`,
+teste de forma: `o_catalogo_de_uma_fonte_e_uma_ida_s` em `mssql.rs:701`,
 `mysql.rs:636`, `oracle.rs:794`, `postgres.rs:733`.
 
 **3 — `SELECT *`.** Onde não havia pedido de colunas, a leitura trazia o
@@ -240,25 +243,25 @@ asterisco ainda aparece é no caminho do SQL livre do dono (`mysql.rs:510`), que
 (`PRAZO_DE_LEITURA`) saiu da árvore com `35ff7af`, em 2026-11-30: ele cortava a
 consulta legítima — a de um banco público, a de um relatório de verdade — antes
 de o servidor responder, e devolvia ao dono um erro no lugar do resultado. No
-lugar entrou um número por conexão, `Conexao::prazo_segundos` (`config.rs:152`):
+lugar entrou um número por conexão, `Conexao::prazo_segundos` (`bancos/config.rs:152`):
 vazio é sem prazo, e quem desiste é o dono, no Parar do turno; com número, o
-cadastro aparta entre 1 s e um dia (`config.rs:376`), provado por
-`o_prazo_da_conexao_e_opcional_e_tem_teto` (`config.rs:510`). Os relógios
+cadastro aparta entre 1 s e um dia (`bancos/config.rs:376`), provado por
+`o_prazo_da_conexao_e_opcional_e_tem_teto` (`bancos/config.rs:510`). Os relógios
 compartilhados vivem em `motor/mod.rs` e são todos `Option`: `prazo_de` (`:28`)
 lê o cadastro, `prazo_em_ms` (`:34`) é o texto que vai ao servidor,
-`prazo_de_espera` (`:57`) é o segundo a mais do cliente, `erro_de_prazo` (`:40`)
+`prazo_de_espera` (`:77`) é o segundo a mais do cliente, `erro_de_prazo` (`:40`)
 publica `erros.tempoEsgotado` com `{{segundos}}` — prazo sem número não diz o
 que ajustar. Que nada disso voltou a ser constante é o que mede
-`o_prazo_e_o_do_cadastro_e_nunca_um_numero_fixo` (`mod.rs:596`).
+`o_prazo_e_o_do_cadastro_e_nunca_um_numero_fixo` (`motor/mod.rs:777`).
 
 Cada motor aplica o que o próprio driver permite, e a diferença está escrita no
 código, não disfarçada:
 
 | motor | onde | o relógio |
 |---|---|---|
-| postgres | `postgres.rs:184` | viaja na ficha como `-c statement_timeout=<ms>` — morre no servidor; a espera do cliente bate UM SEGUNDO DEPOIS (`esperar_prazo`, `postgres.rs:200`), para o erro que chega primeiro ser o do banco, que sabe qual expiração foi |
-| oracle | `oracle.rs:274` | `set_call_timeout(prazo_de(ficha))` no motorista — o relógio é do driver, chamado a chamado, porque o thin mode não tem variável de sessão que faça isso |
-| mongo | `mongo.rs:344` | só o do cliente, e ele cobre a busca e o despejo do cursor na mesma viagem: o `maxTimeMS` saiu junto com o fixo e não voltou |
+| postgres | `postgres.rs:191` | viaja na ficha como `-c statement_timeout=<ms>` — morre no servidor; a espera do cliente bate UM SEGUNDO DEPOIS (`esperar_prazo`, `postgres.rs:210`), para o erro que chega primeiro ser o do banco, que sabe qual expiração foi |
+| oracle | `oracle.rs:279` | `set_call_timeout(prazo_de(ficha))` no motorista — o relógio é do driver, chamado a chamado, porque o thin mode não tem variável de sessão que faça isso |
+| mongo | `mongo.rs:351` | só o do cliente, e ele cobre a busca e o despejo do cursor na mesma viagem: o `maxTimeMS` saiu junto com o fixo e não voltou |
 | mysql | `mysql.rs:238` | só o prazo do cliente: o driver não expõe prazo de leitura e `MAX_EXECUTION_TIME` é do MySQL, não da MariaDB que este motor atende |
 | sqlserver | `mssql.rs:264` | só o prazo do cliente: o `tiberius` 0.12 não tem `set_query_timeout` |
 | sqlite | `sqlite.rs:97` | arquivo local, e ele tem relógio próprio desde a §5 abaixo: o `progress_handler` do SQLite (`sqlite.rs:134`) interrompe a varredura no meio e o `OperationInterrupted` que daí vem vira a frase do prazo (`falha`, `sqlite.rs:155`). O que espera por lock continua teto do motor (`ESPERA_BLOQUEIO` de 5 s, `sqlite.rs:24`), não número do dono |
@@ -267,27 +270,27 @@ A forma `esperar_prazo(runtime, prazo, futuro)` existe nos quatro motores
 assíncronos (`mongo.rs:344`, `mssql.rs:264`, `mysql.rs:238`, `postgres.rs:200`) e
 cria o `Sleep` **dentro** do `block_on` — fora de um agendador o
 `tokio::time::timeout` paniaria na primeira consulta. As provas, por nome:
-`a_espera_obedece_ao_prazo_do_cadastro` (`postgres.rs:755`) tem três metades —
+`a_espera_obedece_ao_prazo_do_cadastro` (`postgres.rs:801`) tem três metades —
 sem número a ida longa volta com o resultado; com 20 ms no cadastro uma ida de
 200 ms **continua** voltando, porque quem corta primeiro é o servidor; e um
 servidor mudo devolve a frase conferida byte a byte contra
 `erros.tempoEsgotado` com o número do cadastro, não o da espera do cliente. As
-outras: `uma_ida_longa_volta_com_o_resultado` (`mysql.rs:679`, `mssql.rs:715`),
-`sem_prazo_a_ida_longa_volta_e_com_prazo_o_relogio_e_o_do_dono` (`mongo.rs:801`),
-`a_ficha_nao_leva_prazo_para_o_servidor` (`postgres.rs:691` — sem número
+outras: `uma_ida_longa_volta_com_o_resultado` (`mysql.rs:756`, `mssql.rs:729`),
+`sem_prazo_a_ida_longa_volta_e_com_prazo_o_relogio_e_o_do_dono` (`mongo.rs:813`),
+`a_ficha_nao_leva_prazo_para_o_servidor` (`postgres.rs:737` — sem número
 escrito, nenhum `-c statement_timeout` entra na abertura) e, do outro lado do
-fio, `o_prazo_da_conexao_e_o_do_cadastro` (`oracle.rs:838`), que é `#[ignore]`
+fio, `o_prazo_da_conexao_e_o_do_cadastro` (`oracle.rs:931`), que é `#[ignore]`
 **e** `#[cfg(feature = "oracle-real")]`: o thin mode abre o TCP antes de
 entregar a conexão, e sem Oracle na rede o soquete morre antes de haver prazo em
 que ler.
 
 **5 — O corte era invisível.** Ler 200 linhas com um banco de 5 000 e dizer
 `truncado: false` mentia sobre o que o modelo viu. O teto agora é
-`limite + 1` (`teto_de_leitura`, `mod.rs:50`), a linha a mais é a prova de que
-sobrou banco, `colher_ate` (`mod.rs:83`) drena o cursor assíncrono até o teto e
-`aparar_no_teto` (`mod.rs:100`) aparando devolve `(linhas, truncado)`. Quem drena
+`limite + 1` (`teto_de_leitura`, `motor/mod.rs:70`), a linha a mais é a prova de que
+sobrou banco, `colher_ate` (`motor/mod.rs:247`) drena o cursor assíncrono até o teto e
+`aparar_no_teto` (`motor/mod.rs:264`) aparando devolve `(linhas, truncado)`. Quem drena
 recebe o «próximo» como fecho, não o cursor, para que a medida exista sem
-servidor: `o_teto_de_leitura_deixa_uma_linha_de_barriga` (`mod.rs:571`, com o
+servidor: `o_teto_de_leitura_deixa_uma_linha_de_barriga` (`motor/mod.rs:753`, com o
 `saturating_add` nos dois cantos), `a_leitura_pede_uma_linha_de_barriga`
 (`mysql.rs:664`, o SQL termina em `LIMIT 21` para limite 20 e `LIMIT 1` para
 limite 0), `a_leitura_para_no_teto_e_avisao_quando_sobra_linha` (`sqlite.rs:719`,
@@ -298,8 +301,8 @@ mongo por `.limit(teto_de_leitura(limite))` (`mongo.rs:511`).
 `Vec<Value>` da consulta num `Value` novo para então serializar a cópia — e a
 mesma grelha ainda era movida para a vista. Agora há um tipo que serializa por
 referência, `ConsultaSerializada<'a>` (`ferramentas.rs:403-409`), usado por
-`texto_da_consulta` (`ferramentas.rs:411`). A prova tem duas metades e as duas
-importam: `a_saida_da_leitura_nao_copia_a_grelha` (`ferramentas.rs:1333`)
+`texto_da_consulta` (`ferramentas.rs:412`). A prova tem duas metades e as duas
+importam: `a_saida_da_leitura_nao_copia_a_grelha` (`ferramentas.rs:1334`)
 constrói a saída antiga como referência e exige **texto igual byte a byte**
 (nada do que o modelo lê mudou de forma) e **≤ 32 alocações** para uma grelha de
 200×8. As alocações saem de uma régua `GlobalAlloc` local à linha
@@ -309,14 +312,14 @@ medido aqui; a régua delega tudo ao sistema e não toca em memória própria.
 
 **7 — Ler escrevia.** A ferramenta de leitura abria a mesma conexão que a de
 escrita. Hoje cada ferramenta pede a operação com que abre —
-`motor::abrir_para(&conexao, Operacao::…)` (`mod.rs:395`), chamada com
-`Operacao::Ler` em `ferramentas.rs:323`, `:440`, `:460` e com a operação devida
-nas escritas (`:491`, `:515`, `:538`, `:569`). No sqlite a alça de leitura liga
+`motor::abrir_para(&conexao, Operacao::…)` (`motor/mod.rs:562`), chamada com
+`Operacao::Ler` em `ferramentas.rs:324`, `:441`, `:461` e com a operação devida
+nas escritas (`:492`, `:516`, `:539`, `:570`). No sqlite a alça de leitura liga
 `PRAGMA query_only` (`sqlite.rs:106`), e as duas provas não são a mesma:
 `a_alca_de_leitura_nao_escreve_no_journal_padrao_nem_no_wal` (`sqlite.rs:620`)
 confere os dois modos de journal — no `wal` a escrita recusada é outra e o
 `query_only` precisa valer lá também — e
-`a_leitura_da_ferramenta_nao_deixa_rastro_no_arquivo` (`ferramentas.rs:1390`)
+`a_leitura_da_ferramenta_nao_deixa_rastro_no_arquivo` (`ferramentas.rs:1391`)
 roda a ferramenta e compara o arquivo antes e depois. A escrita pelo
 `bancos_sql` continua onde o dono ligou o SQL livre: a trava é da alça, não do
 banco.
@@ -328,8 +331,8 @@ e o teto só valem se o identificador continua vindo do esquema e o valor do
 parâmetro: `a_fonte_e_a_coluna_volvem_na_caixa_do_banco` (`sqlite.rs:825`),
 `o_filtro_vai_na_mesma_viagem_com_o_valor_ligado` (`sqlite.rs:846`),
 `o_nulo_do_filtro_e_is_null_na_mesma_viagem` (`sqlite.rs:871`),
-`o_nome_que_se_pede_ao_dicionario_e_cru` (`oracle.rs:819`) e
-`o_catalogo_e_o_nome_estatico_dizem_a_mesma_coisa` (`ferramentas.rs:696`).
+`o_nome_que_se_pede_ao_dicionario_e_cru` (`oracle.rs:912`) e
+`o_catalogo_e_o_nome_estatico_dizem_a_mesma_coisa` (`ferramentas.rs:697`).
 Nenhum deles é novo nesta frente; estão aqui porque a mudança de `esquema_de`
 toca o caminho por onde passam.
 
@@ -421,16 +424,16 @@ servidor, o servidor resolve o caminho e devolve o campo embrulhado no pai
 `documento.get(coluna)` na chave de topo do BSON — `None` para qualquer caminho
 pontuado, e `Value::Null` na grelha. O campo que o Mongo devolveu voltava vazio.
 
-- `no_caminho` (`mongo.rs:290`) desce segmento por segmento depois de tentar a
+- `no_caminho` (`mongo.rs:292`) desce segmento por segmento depois de tentar a
   chave literal: um documento que grafa `"a.b"` como nome vence a descida,
   porque ali é o nome que o documento tem.
 - Array no meio do caminho é **ausência** (`mongo.rs:288`), não o primeiro
   elemento dele: escolher um índice seria devolver um documento que a consulta
   não pediu.
-- A régua `conferir_campo` (`mongo.rs:44`) só olhava o começo do nome, então
+- A régua `conferir_campo` (`mongo.rs:46`) só olhava o começo do nome, então
   `Perfil.$where` e `Perfil..cidade` passavam e viravam chave de projeção/filtro
-  no servidor. `conferir_caminho_de_campo` (`mongo.rs:77`) confere cada segmento
-  — e continua de propósito mais frouxa que `conferir_caminho` (`mongo.rs:55`, a
+  no servidor. `conferir_caminho_de_campo` (`mongo.rs:79`) confere cada segmento
+  — e continua de propósito mais frouxa que `conferir_caminho` (`mongo.rs:57`, a
   da ordem): campo chamado `first name` é legítimo no Mongo, recusá-lo criaria o
   erro que se veio tirar. Os dois lados desta régua são o teste
   `o_caminho_de_campo_aceita_espaco_e_recusa_operador_em_qualquer_segmento`
@@ -439,7 +442,7 @@ pontuado, e `Value::Null` na grelha. O campo que o Mongo devolveu voltava vazio.
   (`mongo.rs:542`) em vez de uma vez por coluna pedida. Não se afirma tempo
   nenhum aqui; é o número de conversões que mudou.
 
-Prova: `um_caminho_pontuado_busca_o_campo_aninhado` (`mongo.rs:735`) — caminho de
+Prova: `um_caminho_pontuado_busca_o_campo_aninhado` (`mongo.rs:747`) — caminho de
 um e dois níveis, chave literal com ponto, pai inteiro, ausência nos dois
 sentidos.
 
@@ -462,7 +465,7 @@ contra **quinze** dígitos — o que um binary64 devolve garantido em qualquer
 caso —, e os zeros que só posicionam a vírgula não contam nenhuma das duas
 pontas. Os dois lados que essa escolha tem de respeitar:
 
-- inteiro longo que cabe em `i64` continua inteiro, não string (`oracle.rs:776`);
+- inteiro longo que cabe em `i64` continua inteiro, não string (`oracle.rs:806`);
 - coluna que **já é** binário de ponto flutuante sai double mesmo:
   `BINARY_DOUBLE`/`BINARY_FLOAT` têm `flutuante_para_json` (`oracle.rs:168`,
   arms em `oracle.rs:239-177`), porque o banco tampoco tinha mais que um double
@@ -498,25 +501,25 @@ ter ficado de fora:
   crate são `tds73`, `winauth`, `native-tls` (lidas em
   `~/.cargo/registry/src/index.crates.io-*/tiberius-0.12.3/Cargo.toml`). Sem
   `chrono` nem `rust_decimal`, um `datetime` ou `decimal` não tem `FromSql` — é
-  exatamente por isso que `fragmento` (`mssql.rs:66`) joga o `CAST` para o
+  exatamente por isso que `fragmento` (`mssql.rs:68`) joga o `CAST` para o
   servidor. Abrir esse caminho é mudança de dependência + servidor real.
 - *inventar um apelido no texto da declaração*: reescrever o SQL do modelo para
   encaixar no embrulho é adivinhar onde termina cada expressão, e um INSERT mal
   reescrito é estrago em dados.
 
 O que mudou é o contrato do erro, no mesmo padrão de
-`erros.bancoCampoInvalido` (`locales/pt-BR.json:1238`, que cita `bancos_colunas`):
+`erros.bancoCampoInvalido` (`locales/pt-BR.json:1677`, que cita `bancos_colunas`):
 `erros.bancoSqlSemNome` agora diz que no SQL Server toda expressão precisa de
 apelido e dá o exemplo `SELECT COUNT(*) AS total FROM vendas`
-(`locales/pt-BR.json:1217`, `locales/en-US.json:1217`). Uma consulta errada custa
+(`locales/pt-BR.json:1656`, `locales/en-US.json:1656`). Uma consulta errada custa
 uma correção em vez de terminar a conversa. Prova: `a_coluna_sem_apelido_diz_como_apela`
-(`mssql.rs:676`).
+(`mssql.rs:690`).
 
 A mesma régua entra antes do erro, na descrição que o modelo lê: `bancosSql` passa
 a dizer que no SQL Server toda expressão pede `AS`
-(`locales/pt-BR.json:623`, `locales/en-US.json:623`), e `bancosConsultar` passa a
+(`locales/pt-BR.json:709`, `locales/en-US.json:709`), e `bancosConsultar` passa a
 dizer que num banco de documentos a coluna aceita caminho pontuado
-(`locales/pt-BR.json:603`, `locales/en-US.json:603`) — o caminho que o item 1
+(`locales/pt-BR.json:689`, `locales/en-US.json:689`) — o caminho que o item 1
 desta frente acabou de ensinar o leitor a percorrer.
 
 ### Verde medido (o valor)
@@ -583,19 +586,19 @@ reescritos na abertura. Cada ponteiro foi reaberto no arquivo e conferido; os
 nomes de teste, por `grep`. Um exemplo do que a varredura tirou em vez de
 consertar: `a_espera_nao_panie_fora_do_agendador` não existe mais — saiu junto
 com o runtime próprio de cada motor, e a prova desse comportamento hoje é outra
-(`nenhum_motor_monta_o_proprio_agendador`, `mysql.rs:570`).
+(`nenhum_motor_monta_o_proprio_agendador`, `mysql.rs:647`).
 
 ## 1 — O relógio do cliente batia junto com o do servidor
 
-`esperar_prazo` (`postgres.rs:200`) usava o prazo cru no `tokio::time::timeout`, e
-o mesmo número ia na ficha como `-c statement_timeout` (`postgres.rs:184`). Dois
+`esperar_prazo` (`postgres.rs:210`) usava o prazo cru no `tokio::time::timeout`, e
+o mesmo número ia na ficha como `-c statement_timeout` (`postgres.rs:191`). Dois
 relógios iguais correm para chegar juntos e quem chega primeiro é o do cliente,
 que é o burro: devolve `erros.tempoEsgotado` e apaga a frase do Postgres, que é a
 única que diz *qual* expiração bateu. O motor tem o `prazo_de_espera` de
-`mod.rs:57` exatamente para isso e só o postgres não o chamava.
+`motor/mod.rs:77` exatamente para isso e só o postgres não o chamava.
 
-Agora a espera do cliente é um segundo acima (`postgres.rs:209`), e a prova tem
-três metades em `a_espera_obedece_ao_prazo_do_cadastro` (`postgres.rs:755`): sem
+Agora a espera do cliente é um segundo acima (`postgres.rs:222`), e a prova tem
+três metades em `a_espera_obedece_ao_prazo_do_cadastro` (`postgres.rs:801`): sem
 número a ida longa volta com o resultado; com 20 ms no cadastro uma ida de 200 ms
 **continua** voltando, porque quem corta é o servidor; e um servidor mudo devolve
 a frase conferida byte a byte contra `erros.tempoEsgotado`, com o número do
@@ -616,11 +619,11 @@ outro lado do mesmo conserto.
 
 `Conexao::prazo_segundos` entrou para todos os tipos, mas nenhum motor escreve
 relógio numa ligação SQLite: o que espera num arquivo é lock, e esse teto é do
-motor (`ESPERA_BLOQUEIO` de 5 s, `sqlite.rs:21`). Guardar o número mesmo assim
+motor (`ESPERA_BLOQUEIO` de 5 s, `sqlite.rs:24`). Guardar o número mesmo assim
 fazia a lista exibir `prazo 45 s` ao lado de um arquivo que nada obedece. O
-cadastro passou a descartá-lo (`config.rs:359`, no braço `Tipo::Sqlite` do
+cadastro passou a descartá-lo (`bancos/config.rs:359`, no braço `Tipo::Sqlite` do
 `upsert`), provado por `o_prazo_da_conexao_e_opcional_e_tem_teto`
-(`config.rs:508`, a asserção em `:539`); vermelho medido ao comentar a linha:
+(`bancos/config.rs:508`, a asserção em `:539`); vermelho medido ao comentar a linha:
 `left: Some(45) right: None, arquivo não tem prazo para guardar`.
 
 A tela acompanha o que o núcleo guarda: o campo de prazo (`BancosDialog.tsx:443`)
@@ -650,12 +653,13 @@ As duas línguas continuam com as mesmas chaves (`todos_os_idiomas_tem_exatament
 ## 4 — O comentário do MySQL prometia raízes que o driver não usa
 
 `db1e282` escreveu que a marca ligada manda `SslOpts` «com as raízes do Windows».
-O próprio `ssl_do_dono` (`mysql.rs:222`) diz o contrário e explica por quê: o
+O próprio `ssl_do_dono` (`mysql.rs:223-235`) diz o contrário e explica por quê: o
 `PathOrBuf` de `with_root_certs` não é público, o que é público é
 `disable_built_in_roots`, e com ele em `false` as raízes são o pacote Mozilla
 embutido no crate. O comentário foi corrigido para o que o código faz, e a
 consequência para o dono está escrita em dois lugares — `bancos.dicaTlsMysql`
-(`pt-BR.json:1312`, `en-US.json:1312`) na tela e `CONEXAO-BANCO.md` na doc: CA da
+(`locales/pt-BR.json:1875`, `locales/en-US.json:1875`) na tela
+e `CONEXAO-BANCO.md` na doc: CA da
 rede local só entra com a marca desligada.
 
 ## 5 — O relógio do arquivo (2026-12-01): o cadastro voltou a guardar o que o motor obedece
@@ -702,9 +706,9 @@ rusqlite não puxa crate nenhum — é um `cfg` puro, sem versão nova e sem lin
 e carrega `{{segundos}}`; o cadastro só guarda segundos inteiros, então a frase
 nunca sai dizendo «0 segundos» para o dono — o zero abaixo é número de teste.
 
-**As três reversões.** `config.rs:351` — o braço `Tipo::Sqlite` do `upsert` deixou
+**As três reversões.** `bancos/config.rs:351` — o braço `Tipo::Sqlite` do `upsert` deixou
 de escrever `prazo_segundos = None`; a asserção do teste virou o contrário
-(`o_prazo_da_conexao_e_opcional_e_tem_teto`, `config.rs:510`, o `Some(45)` em
+(`o_prazo_da_conexao_e_opcional_e_tem_teto`, `bancos/config.rs:510`, o `Some(45)` em
 `:541`). Na tela, o chip da linha (`BancosDialog.tsx:270`) e o campo do formulário
 (`:442`, com a dica `:450`) saíram do gate `!== "sqlite"`. O chip e o toggle de TLS
 (`:278`, `:467`) **continuam** gated: arquivo não tem canal, e ali a §2 tinha razão
@@ -761,7 +765,7 @@ um prazo funcionando.
 
 ## 6 — O Parar do turno corta a varredura, não só a espera dela (2026-12-01)
 
-O `bloqueante_cancelavel` (`mcp/execucao.rs:325`) faz o que o nome dele diz: corta
+O `bloqueante_cancelavel` (`mcp/execucao.rs:490`) faz o que o nome dele diz: corta
 a **espera** do turno. O `spawn_blocking` continua, e o teste da casa
 (`cancelamento_encerra_a_espera_do_spawn_blocking_sem_matar_o_processo`,
 `execucao.rs:764`) mede e registra isso como limitação — para um processo filho,
@@ -839,7 +843,7 @@ cache não é medida de warning, é memória de quem rodou.
 **O que a parada ainda não fazia.** Nos cinco motores de rede ela era aceita e
 ignorada, e isto estava escrito no tipo (na árvore daquela manhã: `motor/mod.rs:61-77`): o
 `block_on` de cada um corria até o próprio fim e não havia `select!` por dentro de
-`esperar_prazo` (`postgres.rs:200`, `mysql.rs:238`, `mssql.rs:264`, `mongo.rs:344`).
+`esperar_prazo` (`postgres.rs:210`, `mysql.rs:248`, `mssql.rs:269`, `mongo.rs:351`).
 Não se fingiu o contrário com um `let _ = parada` mudo.
 
 Isso é o que a §7 abaixo fecha. Os ponteiros desta §6 são da árvore de manhã e não
@@ -886,12 +890,12 @@ o próprio fim. Este degrau leva o `correndo_com_parada` de `bancos::motor` para
 dentro de cada uma das esperas, e o que ele promete é o que a §6 não podia: um
 `Parar` derruba a viagem, não só a conversa que a esperava.
 
-**O que entrou.** `ate_parada` (`motor/mod.rs:98`) e `correndo_com_parada` (`:118`)
+**O que entrou.** `ate_parada` (`motor/mod.rs:171`) e `correndo_com_parada` (`:195`)
 são a régua: a viagem e o predicado disputam, e a parada **é lida antes do primeiro
 `tick()`** — o `interval` do tokio não entrega o tick zero como pronto, e o `select!`
 com `biased;` fecha o perdedor sem poluí-lo; como a primeira volição da viagem é
 onde o soquete abre, ler depois do primeiro tick deixaria o `Parar` cego justamente
-na abertura. A guarda síncrona `conferir_parada` (`:137`) é a mesma para quem não tem
+na abertura. A guarda síncrona `conferir_parada` (`:236`) é a mesma para quem não tem
 futuro a cortar. Daí para baixo:
 
 - `postgres.rs`, `mysql.rs`, `mssql.rs`, `mongo.rs` — o `esperar_prazo` de cada
@@ -1017,7 +1021,7 @@ relógio dos dois segundos como contrato e a tela.
 A §7 terminava com uma lista de coisas que ela não media, e a primeira linha era
 «Nenhum banco vivo». Esta seção é essa medição. Quatro servidores de contêiner na
 mesma máquina, a suíte offline de sempre, e uma sonda nova — `bancos::motor::vivo`
-registrada em `motor/mod.rs:550` — que é a única parte do projeto que fala com um
+registrada em `motor/mod.rs:615` — que é a única parte do projeto que fala com um
 banco de verdade. O que os servidores responderam derrubou duas afirmações que a
 árvore fazia de si mesma e estabeleceu um limite que nenhuma das seções anteriores
 podia ver.
@@ -1065,7 +1069,7 @@ por heredoc grave o texto, não os quatro bytes, e a linha de `tipos` voltava co
 (`AETHER_SONDA_{POSTGRES,MYSQL,MSSQL,MONGO}_{HOST,PORTA,USUARIO,SENHA,BANCO}` —
 `campo` em `vivo.rs:50`), cada um com o par que o discrimina. A abertura
 (`viva`, `vivo.rs:58`) monta o `Conexao` exatamente como a tela monta, com a senha
-cifrada; `confira_corte` (`vivo.rs:112`) é a régua que exige três coisas ao mesmo
+cifrada; `confira_corte` (`vivo.rs:204`) é a régua que exige três coisas ao mesmo
 tempo — a frase do cancelamento, que a espera não foi menor que metade da viagem
 (um corte que acontece antes de a consulta sair não cortou nada) e que ela foi
 menor que quatro segundos.
@@ -1079,7 +1083,7 @@ menor que quatro segundos.
    estava na cadeia de causas do `tokio_postgres::Error` que o `erro()` de cada
    motor descartava com `e.to_string()`. Entrou `detalhe_de` (`motor/mod.rs:57`),
    que desce a cadeia até o fim, e `postgres.rs` passou a usá-la em `erro`
-   (`:631`), `erro_abrir` (`:627`) e no caminho de abertura (`:248`, onde ela já
+   (`:669`), `erro_abrir` (`:665`) e no caminho de abertura (`:281`, onde ela já
    estava escrita à mão). O texto do modelo, agora:
    `o banco recusou a operação: db error: error performing statement: ERROR:
    canceling statement due to statement timeout`.
@@ -1088,7 +1092,7 @@ menor que quatro segundos.
    O build carrega `ring` **e** `aws-lc-rs`, e com os dois presentes o `rustls`
    não escolhe — ele para. O `tls::instalar_provedor()` existia e era chamado pelo
    caminho do Postgres; o motorista do MySQL nunca passou por ele. A correção é uma
-   linha em `abrir_para` (`motor/mod.rs:509`), o único ponto por onde os seis
+   linha em `abrir_para` (`motor/mod.rs:562`), o único ponto por onde os seis
    motores passam, e não seis chamadas que alguém esqueceria na sétima.
 
 **Vermelho medido — quatro mutantes, cada um com o teste que ele derruba.**
@@ -1226,7 +1230,7 @@ atribuição voltou, o teste roda (`ok`, na suíte de cima), e a régua do agend
 **O que este degrau não mede.**
 
 - **Oracle continua sem servidor.** A sonda não tem Oracle; `o_prazo_da_conexao_e_o_do_cadastro`
-  (`oracle.rs:928`) e `a_parada_corta_a_leitura_na_linha_seguinte` (`:954`,
+  (`oracle.rs:928`) e `a_parada_corta_a_leitura_na_linha_seguinte` (`:957`,
   `#[cfg(feature = "oracle-real")]` em `:955`) seguem ignorados. O que a suíte viva
   prova é postgres, mysql, mssql e mongo.
 - **O TLS medido é o NÃO.** Os três testes de canal conferido provam a recusa

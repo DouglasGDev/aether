@@ -20,10 +20,10 @@ Duas portas, duas senhas, e nenhuma delas atravessa o IPC da tela:
 
 | segredo | variável | de quem para quem | nunca vai para |
 |---|---|---|---|
-| senha do filho | `OPENCODE_SERVER_PASSWORD` (`opencode.rs:117`) | nós → `opencode serve` (basic auth dele) | log, `Servindo`, folha |
+| senha do filho | `OPENCODE_SERVER_PASSWORD` (`opencode.rs:125`) | nós → `opencode serve` (basic auth dele) | log, `Servindo`, folha |
 | sigilo da ponte | `AETHER_PONTE_TOKEN` (`ponte.rs:102`) | filho → ponte (Bearer) | arquivo de config, tela |
 
-A config injetada (`VAR_CONFIG = OPENCODE_CONFIG_CONTENT`, `opencode.rs:116`) leva o
+A config injetada (`VAR_CONFIG = OPENCODE_CONFIG_CONTENT`, `opencode.rs:124`) leva o
 endereço da ponte e `{env:AETHER_PONTE_TOKEN}` no lugar da chave. O texto é provado por
 `a_config_aponta_para_a_ponte_sem_levar_o_segredo_no_texto`, e o `#[ignore]` da sonda real
 prova que o servidor resolve a variável ao responder `/config`. Nada é escrito na config do
@@ -31,21 +31,21 @@ usuário.
 
 ## 2. O ciclo de vida do filho
 
-`Maquina` (`opencode.rs:1729`) mora no estado do aplicativo, não na tela: um `Child` precisa
+`Maquina` (`opencode.rs:2008`) mora no estado do aplicativo, não na tela: um `Child` precisa
 de alguém que o espere, e a descoberta custa um processo por candidato.
 
-- `descobrir` (`opencode.rs:336`) percorre os candidatos e para no primeiro que responde um
+- `descobrir` (`opencode.rs:381`) percorre os candidatos e para no primeiro que responde um
   número; o shim do `PATH` que responde erro não encerra a procura — o binário da
   plataforma vem logo abaixo.
-- `Servidor::abrir` (`opencode.rs:873`) escolhe porta livre, injeta config e senha, e chama
+- `Servidor::abrir` (`opencode.rs:1036`) escolhe porta livre, injeta config e senha, e chama
   `esperar` (20 s de prazo).
-- `Servidor::vivo` (`opencode.rs:966`) é a prova de vida: `try_wait` vê o processo que saiu,
-  o pedido curto de `PRAZO_VIDA` (5 s, `opencode.rs:101`) vê o processo vivo que parou de
+- `Servidor::vivo` (`opencode.rs:1129`) é a prova de vida: `try_wait` vê o processo que saiu,
+  o pedido curto de `PRAZO_VIDA` (5 s, `opencode.rs:109`) vê o processo vivo que parou de
   responder. Os dois andam juntos porque cada um vê uma morte diferente.
-- `Maquina::abrir` (`opencode.rs:2024`) revalida **sempre**: o slot preenchido não é prova
-  de porta aberta. Morto, `conta_caida` (`opencode.rs:2106`) grava a linha `ok: false` e o
+- `Maquina::abrir` (`opencode.rs:2339`) revalida **sempre**: o slot preenchido não é prova
+  de porta aberta. Morto, `conta_caida` (`opencode.rs:2421`) grava a linha `ok: false` e o
   filho é levantado de novo no mesmo turno.
-- `rota_do_turno` (`commands.rs:1906`) chama `abrir` em todo turno pela rota, e não só
+- `rota_do_turno` (`commands.rs:2076`) chama `abrir` em todo turno pela rota, e não só
   quando falta servidor. É isso que torna a morte do filho recuperável em vez de beco.
 
 `fecho` (`tokio::Mutex` em `Maquina`) segura a sequência inteira — olhar, provar, matar o
@@ -54,26 +54,26 @@ ver o slot vazio e criar outro processo dono de uma porta que ninguém sabe onde
 
 ## 3. O eco do filho
 
-O `stderr` do filho é tubado e bebido desde o nascimento (`regar`, `opencode.rs:842`) até um
-anel de 40 linhas (`LINHAS_DA_SAIDA`, `opencode.rs:112`) que pertence à **máquina**, não ao
+O `stderr` do filho é tubado e bebido desde o nascimento (`regar`, `opencode.rs:1005`) até um
+anel de 40 linhas (`LINHAS_DA_SAIDA`, `opencode.rs:120`) que pertence à **máquina**, não ao
 servidor: a pergunta «por que caiu» chega depois de o filho sair, quando o slot já está
 vazio. Ler não é opcional — tubo cheio trava o processo do outro lado.
 
-Sai pela tela por `opencode_saida` (`commands.rs:736`) → `api.opencodeSaida()` → o bloco
-`.server-eco` da linha da rota (`ServerDialog.tsx:709`), com o rótulo `opencode.eco`.
+Sai pela tela por `opencode_saida` (`commands.rs:801`) → `api.opencodeSaida()` → o bloco
+`.server-eco` da linha da rota (`ServerDialog.tsx:771`), com o rótulo `opencode.eco`.
 
 ## 4. A tela diz quem responde
 
 `Fonte::{Local, Remoto, Opencode}` é estado do núcleo, lido do `geracao.json` pela mesma
 folha que mostra o modelo em memória: `ai_status.fonte` → `App.tsx` → a marca
 `Servidores · ligada` no menu (`marcasMenu`), que sobrevive a fechar a folha porque a
-escolha não é da janela. `fonte_escolher` (`commands.rs:811`) grava; `fonte_painel` só entrega
-os braços que respondem de verdade (a folha de provedores diz `responde: false` para o braço
-remoto ainda sem template canônico, e o turno recusa `Fonte::Remoto` no topo —
-`commands.rs:1980`).
+escolha não é da janela. `fonte_escolher` (`commands.rs:949`) grava; `fonte_painel`
+(`commands.rs:860`) entrega a linha da casa, a do `opencode` e cada cadastrado, menos o da
+visão. O campo `responde` de cada linha (`provedores.rs:460`) fica reservado: hoje todas são
+verdadeiras, e o turno abre o cliente remoto no topo, cobrando o erro ali (`commands.rs:2221`).
 
 A folha do turno nomeia o **braço** que respondeu, não só o motor: `etiqueta_da_folha`
-(`commands.rs:1928`) recebe o `Alvo` persistido quando a fonte é `Opencode` e escreve
+(`commands.rs:2165`) recebe o `Alvo` persistido quando a fonte é `Opencode` e escreve
 `provedor/modelo` com o motivo `roteador.opencodeGratis`; braço `placa` e fonte sem rota
 continuam mostrando o motor, este último com o motivo `roteador.fixado`. Sem isso a folha
 anunciava `Ornith 1.5 9B Q4_K_M` num turno respondido por `openrouter/openrouter/auto` — o
@@ -123,23 +123,23 @@ não respondia nunca. A escolha voltou para `local` e nenhum processo ficou de p
 
 ## 7. O relógio do turno, medido no binário (13/12/2026)
 
-A rota tem dois clientes `reqwest` e dois relógios (`Rota::com_prazos`, `opencode.rs:1273`):
+A rota tem dois clientes `reqwest` e dois relógios (`Rota::com_prazos`, `opencode.rs:1509`):
 
-- `controle` (`opencode.rs:1237`) — `PRAZO_SERVIDOR` de 20 s (`opencode.rs:94`). São os
+- `controle` (`opencode.rs:1435`) — `PRAZO_SERVIDOR` de 20 s (`opencode.rs:102`). São os
   pedidos que têm de responder em segundos: abrir a sessão e recusar a permissão.
-- `turno` (`opencode.rs:1244`) — **sem prazo total**, só `connect_timeout` de 10 s. São os dois
+- `turno` (`opencode.rs:1442`) — **sem prazo total**, só `connect_timeout` de 10 s. São os dois
   pedidos cujo corpo é o turno. O que corta é o silêncio do fluxo
   (`SILENCIO_SEGUNDOS` = 120 s, o mesmo do provedor remoto, campo `silencio` em
-  `opencode.rs:1248`), e o Parar é olhado dentro da espera (`aguardar`, `provedores.rs:786`),
+  `opencode.rs:1446`), e o Parar é olhado dentro da espera (`aguardar`, `provedores.rs:876`),
   não só entre eventos.
 - O que não muda a resposta que a pessoa lê tem prazo de cortesia: `PRAZO_CONTROLE` de 5 s
-  (`opencode.rs:107`) para o `abortar` (`opencode.rs:1479`) e para a espera final pelo
-  `POST /message` pendurado (`opencode.rs:1438`). Um filho travado não herda a janela da tela.
+  (`opencode.rs:115`) para o `abortar` (`opencode.rs:1752`) e para a espera final pelo
+  `POST /message` pendurado (`opencode.rs:1711`). Um filho travado não herda a janela da tela.
 
 **O relógio do silêncio não é a autoridade.** Vencido, a rota pergunta ao filho —
-`Rota::sessao_ocupada` (`opencode.rs:1499`) lê o mapa `sessão → estado` do
+`Rota::sessao_ocupada` (`opencode.rs:1772`) lê o mapa `sessão → estado` do
 `GET /session/status`, e corta apenas quando o filho diz `idle`, quando a sessão não está no
-mapa, ou quando ele próprio não responde. Ramo em `opencode.rs:1566`.
+mapa, ou quando ele próprio não responde. Ramo em `opencode.rs:1839`.
 
 Medido nesta máquina contra o `opencode.exe` 1.19.6 de verdade, com um provedor
 OpenAI-compatível de sonda que emudece antes de falar. O instrumento foi montado fora do
@@ -158,26 +158,26 @@ repositório; o que ficou dentro dele como prova repetível é o `#[ignore]`
 As três regras que a tabela sustenta: o relógio sozinho cortaria um turno vivo (o buraco
 medido é exatamente a calma do provedor, e pela ponte isso escala para os 119 s da folha);
 sessão ausente do mapa é filho ocioso, não filho ocupado; e fim de fluxo sem `session.idle`
-é queda — por isso `Chegada::Peca(None)` devolve `erros.opencodeCaiuFora` (`opencode.rs:1548`)
+é queda — por isso `Chegada::Peca(None)` devolve `erros.opencodeCaiuFora` (`opencode.rs:1821`)
 em vez de entregar meia resposta como se fosse inteira.
 
 Provas, todas com mutação conferida (cada uma cai sozinha quando a regra correspondente é
 invertida):
 
-- `o_turno_da_rota_nao_obedece_ao_prazo_do_controle` (`opencode.rs:3025`) — controle de 300 ms,
+- `o_turno_da_rota_nao_obedece_ao_prazo_do_controle` (`opencode.rs:3566`) — controle de 300 ms,
   turno de 700 ms, resposta inteira.
-- `o_turno_da_rota_le_os_deltas_e_para_na_sessao_ociosa` (`opencode.rs:3058`) — deltas chegam à
+- `o_turno_da_rota_le_os_deltas_e_para_na_sessao_ociosa` (`opencode.rs:3655`) — deltas chegam à
   tela e quem fecha é o evento.
-- `o_filho_ocupado_passa_pelo_silencio_sem_ser_cortado` (`opencode.rs:3165`) — `busy` **e**
+- `o_filho_ocupado_passa_pelo_silencio_sem_ser_cortado` (`opencode.rs:3762`) — `busy` **e**
   `retry` atravessam três vencimentos do relógio sem um `/abort`.
-- `o_silencio_do_filho_corta_o_turno_e_manda_abortar` (`opencode.rs:3090`) e
-  `o_filho_que_nao_diz_o_estado_da_sessao_e_cortado` (`opencode.rs:3195`) — `idle` dito e mapa
+- `o_silencio_do_filho_corta_o_turno_e_manda_abortar` (`opencode.rs:3687`) e
+  `o_filho_que_nao_diz_o_estado_da_sessao_e_cortado` (`opencode.rs:3792`) — `idle` dito e mapa
   vazio cortam, e o `/abort` sai.
-- `o_parar_e_visto_enquanto_o_filho_nao_manda_nada` (`opencode.rs:3128`) — o botão não espera o
+- `o_parar_e_visto_enquanto_o_filho_nao_manda_nada` (`opencode.rs:3725`) — o botão não espera o
   relógio.
-- `o_fluxo_que_fecha_no_meio_nao_vira_meia_resposta` (`opencode.rs:3220`).
-- `a_rota_nasce_com_o_silencio_do_remoto` (`opencode.rs:3048`).
-- `o_turno_real_sobrevive_ao_silencio_do_provedor` (`opencode.rs:2421`, `#[ignore]`) — a cadeia
+- `o_fluxo_que_fecha_no_meio_nao_vira_meia_resposta` (`opencode.rs:3817`).
+- `a_rota_nasce_com_o_silencio_do_remoto` (`opencode.rs:3589`).
+- `o_turno_real_sobrevive_ao_silencio_do_provedor` (`opencode.rs:2853`, `#[ignore]`) — a cadeia
   contra o binário de 203 MB com o provedor calado **21 s**, de propósito acima dos 20 s do
   prazo antigo: abaixo disso o regresso passaria escondido. Rodada aqui: verde em 24,55 s.
   Devolver o `.timeout(PRAZO_SERVIDOR)` ao cliente do turno faz esta sonda morrer com a frase
@@ -191,15 +191,50 @@ da máquina): o anel está provado com um filho próprio (`a_saida_do_filho_cheg
 só ganha corpo quando o processo tem o que dizer. O braço `Remoto` continua sem servir — o
 que falta nele é o template canônico de ChatML, não a porta.
 
-A **conta de tokens** da rota ainda não bate, e a volta medida acima é que mostrou: o parser
-procura `session.next.step.ended` (`FIM_DE_PASSO`, `opencode.rs:1058`) e o censo de uma volta
-real não viu nenhum evento `session.next.*` — os números vêm em `message.updated`
-(`info.tokens`), que a rota hoje ignora. O efeito, nos dois braços: a folha lê
-«0 tokens de saída», porque `generated_tokens` e `reused_tokens` saem zerados de
-`opencode.rs:1697-1699`, e só `prompt_tokens` tem número — a estimativa local, que o `max`
-em `opencode.rs:1696` mantém de pé. Zero é o comportamento honesto de
-`um_servidor_que_nao_contou_devolve_zero_e_nao_finge_medida`, mas não é o que o servidor
-sabe. Ler `message.updated` é o próximo passo, e ele é separado deste.
+A **conta de tokens** da rota não batia, e a volta medida acima é que mostrou: o parser
+procurava `session.next.step.ended` (`FIM_DE_PASSO`, `opencode.rs:1229`) e o censo de uma volta
+real não viu nenhum evento `session.next.*`. O efeito, nos dois braços: a folha lê
+«0 tokens de saída», porque `generated_tokens` e `reused_tokens` saíam zerados da `Generation`
+(`opencode.rs:1975-1978`), e só `prompt_tokens` tinha número — a estimativa local, que o `max`
+da mesma linha mantém de pé.
+
+**Fechado em 2026-12-15, com censo próprio.** Duas voltas contra um provedor de sonda
+([`scratch/probe-tokens.mjs`](file:///C:/Aether%20AI/scratch/probe-tokens.mjs): um
+OpenAI-compatível local que devolve `prompt_tokens: 4242` dos quais `cached_tokens: 1000`, e
+`completion_tokens: 1717` dos quais `reasoning_tokens: 7`; logs em
+[`scratch/probe-tokens.log`](file:///C:/Aether%20AI/scratch/probe-tokens.log) e
+[`scratch/probe-cache.log`](file:///C:/Aether%20AI/scratch/probe-cache.log)). No `/event` do
+1.19.6 não chegou **nenhum** `session.next.*`: chegaram treze tipos, e a rota lê três deles —
+`message.part.delta` (2), `message.updated` (6) e `session.idle` (1). O servidor escreve a conta
+do turno em `info.tokens` da mensagem do **assistente**, separada em metades que não são as da
+folha: `input: 3242` (o que ele recalculou, sem o cache), `output: 1710` (sem o raciocínio),
+`reasoning: 7`, `cache.read: 1000`, `total: 5959`.
+
+A régua é `registrar_conta` (`opencode.rs:1341`), chamada dos dois ramos que podem trazer conta —
+`FIM_DE_PASSO` (`:1264`) e `FIM_DE_MENSAGEM` (`:1268`) — e faz `entrada = input + cache.read`,
+`saida = output + reasoning`, `em_cache = cache.read`, tudo por `max` e não por atribuição: o
+1.19.6 manda o mesmo número duas vezes no fim da volta, e um evento atrasado com zero não pode
+apagar a conta que já chegou. O ramo da mensagem tem uma régua de papel antes dos números
+(`:1274`): só a mensagem do assistente conta, porque o `message.updated` do pedido não trouxe
+campo `tokens` no censo e a régua não pode depender disso. A régua do passo fica de pé de
+propósito — o `/doc` que o próprio binário serve (OpenAPI 3.1) lista `session.next.step.ended`
+como nome válido, então uma versão que o emita encontra a régua pronta. O zero honesto de
+`um_servidor_que_nao_contou_devolve_zero_e_nao_finge_medida` (`:3281`) continua sendo o que a
+folha mostra quando o servidor não contou.
+
+Quatro testes (`:3163`, `:3190`, `:3214`, `:3244`) e a bateria
+[`scratch/mut-conta-de-token.sh`](file:///C:/Aether%20AI/scratch/mut-conta-de-token.sh): **sete
+mutantes, sete vermelhos** ([`scratch/mut-conta-de-token.log`](file:///C:/Aether%20AI/scratch/mut-conta-de-token.log)),
+com o `md5sum` do fonte igual ao do início (`b6e87988bd98e8d1d884ac9304f890ba`). O primeiro
+mutante quase não entrou, e é a parte que a bateria guarda:
+`a_conta_chega_na_mensagem_do_assistente` saiu **verde** com a constante trocada por
+`"message.updated."`, porque o teste construía o evento citando a própria constante — mutar a
+constante não mudava o que o teste mandava para a rota. Os testes de conta agora escrevem o nome
+de fio à mão, que é o que o censo mediu. Na tela, o número que chega é o de
+[`Conversation.tsx:387-401`](file:///C:/Aether%20AI/src/components/Conversation.tsx#L387): a
+frase «N tokens» com `generatedTokens` e `promptTokens`, e o chip «M reaproveitados» só quando
+`reusedTokens > 0` — antes desta passada o chip nunca apareceu: a única régua que escrevia
+`em_cache` era a do fim do passo, e o censo não viu nenhum `session.next.*`.
 
 ## 9. Os dois braços, e o que a máquina faz sozinha (tarefa 31)
 
@@ -209,70 +244,70 @@ pro usuário instalar certinho, aí chamamos o melhor modelo opencode grátis».
 todo o resto sozinha e mostra, na linha da própria rota, os dois braços entre os quais ele
 quis escolher.
 
-**Onde mora a escolha.** `Braco::{Placa, Gratis}` (`opencode.rs:443`) e o `Alvo`
-(`opencode.rs:476`) que ele nomeia vivem em `<config>/opencode.json` (`ARQUIVO`,
-`opencode.rs:434`) como `Preferencias` (`opencode.rs:519`): braço, `provedor/modelo` grátis e
+**Onde mora a escolha.** `Braco::{Placa, Gratis}` (`opencode.rs:606`) e o `Alvo`
+(`opencode.rs:639`) que ele nomeia vivem em `<config>/opencode.json` (`ARQUIVO`,
+`opencode.rs:597`) como `Preferencias` (`opencode.rs:682`): braço, `provedor/modelo` grátis e
 o binário apontado. É arquivo separado do `visao.json`, que responde outra pergunta — *quem*
 responde o turno (`Fonte`) — e os dois não se sobrescrevem. `carregar_preferencias`
-(`opencode.rs:539`) trata ausente, ilegível e torto como o padrão da casa, que é a **placa**:
+(`opencode.rs:702`) trata ausente, ilegível e torto como o padrão da casa, que é a **placa**:
 um JSON quebrado não manda tráfego para fora sozinho.
 
-**Sem queda automática.** `Alvo::do_braco` (`opencode.rs:505`) devolve a recusa
+**Sem queda automática.** `Alvo::do_braco` (`opencode.rs:668`) devolve a recusa
 (`erros.opencodeSemModeloGratis`) quando o braço é grátis e não há par resolvido — nunca o par
 da placa. O caminho inverso também não existe: a única lista que a rota percorre sozinha é a
 de candidatos da sonda, e ela inteira cabe dentro do braço grátis.
 
-**A cadeia, num clique só.** `opencode_cadeia` (`commands.rs:666`) → `Maquina::erguer`
-(`opencode.rs:2173`): descobrir → **levantar o filho** → e só no braço grátis ainda sem modelo
+**A cadeia, num clique só.** `opencode_cadeia` (`commands.rs:696`) → `Maquina::erguer`
+(`opencode.rs:2501`): descobrir → **levantar o filho** → e só no braço grátis ainda sem modelo
 gravado, censo e sonda. A ordem é do filho primeiro porque uma sonda sem porta diria «nada
-grátis» quando o que falta é um processo. O que volta é `Cadeia` (`opencode.rs:2218`) com
+grátis» quando o que falta é um processo. O que volta é `Cadeia` (`opencode.rs:2569`) com
 `falta_instalar` — a única palavra que ainda é da pessoa. O botão «Conferir rota»
-(`ServerDialog.tsx:332`) roda a mesma cadeia; «Placa»/«Grátis» (`ServerDialog.tsx:716-736`)
-gravam a escolha e conferem na mesma batida (`escolherBraco`, `ServerDialog.tsx:350`), porque o
+(`ServerDialog.tsx:345`) roda a mesma cadeia; «Placa»/«Grátis» (`ServerDialog.tsx:782-797`)
+gravam a escolha e conferem na mesma batida (`escolherBraco`, `ServerDialog.tsx:363`), porque o
 clique em «grátis» tem de terminar com um modelo que respondeu, não com um botão escolhido.
 
-**Instalar é o passo com cara.** `opencode_instalar` (`commands.rs:687`) → `instalar`
-(`opencode.rs:383`) roda `npm install --prefix <local data>/opencode --no-audit --no-fund
+**Instalar é o passo com cara.** `opencode_instalar` (`commands.rs:717`) → `instalar`
+(`opencode.rs:540`) roda `npm install --prefix <local data>/opencode --no-audit --no-fund
 opencode-ai` — no prefixo do aplicativo, não `--global`, e sem `--ignore-scripts` justamente
 para o postinstall do pacote trazer o binário da plataforma. Ao lado dele existe o outro caminho
 que o dono pediu: o campo «Caminho de um opencode já instalado» → `opencode_binario_apontar`
-(`commands.rs:656`) → `apontar_binario` (`opencode.rs:1819`), que valida **por versão respondida**
+(`commands.rs:656`) → `apontar_binario` (`opencode.rs:2102`), que valida **por versão respondida**
 (`ensaiar`), não por nome de arquivo, e desfaz com string vazia. É o que evita baixar 213 MB de
 novo quando o executável já existe — medido aqui, o binário apontado
 (`.../npm/node_modules/opencode-ai/node_modules/opencode-windows-x64/bin/opencode.exe`) venceu a
 procura e a cadeia subiu sem instalar nada.
 
-**O censo do melhor grátis.** `modelos_na_saida` (`opencode.rs:709`) recorta os blocos JSON da
-saída de `opencode models --verbose`; `gratis_na_ordem` (`opencode.rs:742`) deixa só o que é
+**O censo do melhor grátis.** `modelos_na_saida` (`opencode.rs:872`) recorta os blocos JSON da
+saída de `opencode models --verbose`; `gratis_na_ordem` (`opencode.rs:905`) deixa só o que é
 grátis **e** tem `toolcall` — um modelo sem ferramentas não serve ao laço — e ordena por
-`altura` (`opencode.rs:737`): ativo antes de beta, depois a janela maior. Medido nesta máquina
+`altura` (`opencode.rs:900`): ativo antes de beta, depois a janela maior. Medido nesta máquina
 em 13/12/2026: **439 modelos · 28 grátis · 24 com ferramentas** (438 `active`, 1 beta), topo
 `openrouter/openrouter/auto` (contexto 2 000 000), e o censo levou 2,1 s para 564 131 bytes /
-30 375 linhas, com o `PRAZO_CATALOGO` de 20 s (`opencode.rs:76`) de folga. Uma correção que a
+30 375 linhas, com o `PRAZO_CATALOGO` de 20 s (`opencode.rs:84`) de folga. Uma correção que a
 medição fez: o comentário antigo dizia que o censo não toca a rede — **toca**. A janela do
 processo do censo mostrou uma conexão `Established` para `104.18.11.66:443` durante o pedido, e
-o texto em `opencode.rs:778` agora diz isso. É mais um motivo para o censo só rodar no braço
+o texto em `opencode.rs:943` agora diz isso. É mais um motivo para o censo só rodar no braço
 grátis, que já autorizou tráfego de fora.
 
-**A sonda, que é um turno de verdade.** `Maquina::provar` (`opencode.rs:1882`) percorre no
-máximo `SONDAS` = 3 (`opencode.rs:81`) candidatos — o gravado primeiro, mesmo fora do catálogo
-de hoje (`candidatos_de_sonda`, `opencode.rs:1943`) — e para no primeiro que devolve texto,
+**A sonda, que é um turno de verdade.** `Maquina::provar` (`opencode.rs:2165`) percorre no
+máximo `SONDAS` = 3 (`opencode.rs:89`) candidatos — o gravado primeiro, mesmo fora do catálogo
+de hoje (`candidatos_de_sonda`, `opencode.rs:2226`) — e para no primeiro que devolve texto,
 gravando-o. Cada sonda é um pedido de fora, então o teto existe para um clique não virar uma
-varredura. `PRAZO_SONDA` é 45 s (`opencode.rs:85`) e, vencido, a rota **levanta a bandeira e dá
-mais `PRAZO_CONTROLE` ao fluxo** antes de desistir (`opencode.rs:1909-1917`): cortar o futuro na
+varredura. `PRAZO_SONDA` é 45 s (`opencode.rs:93`) e, vencido, a rota **levanta a bandeira e dá
+mais `PRAZO_CONTROLE` ao fluxo** antes de desistir (`opencode.rs:2192-2200`): cortar o futuro na
 hora deixaria o filho gerando uma sessão que ninguém mais espera. Quem não respondeu fica
-listado na tela («Quem não respondeu», `ServerDialog.tsx:697`) com o motivo do lado.
+listado na tela («Quem não respondeu», `ServerDialog.tsx:761-766`) com o motivo do lado.
 
 **A morte da rota.** `provar` cria e larga uma `Rota` por candidato, e cada rota carrega um
 `tokio::runtime::Runtime` — solto dentro de um pedido async, o tokio panicou no log do app vivo
 com `Cannot drop a runtime in a context where blocking is not allowed`, e a thread pega é a do
-aplicativo. O runtime vive agora num `Adeus` (`opencode.rs:1177`) que entrega o `drop` a uma
+aplicativo. O runtime vive agora num `Adeus` (`opencode.rs:1375`) que entrega o `drop` a uma
 thread que não é de runtime nenhum, onde o tokio pode esperar os pedidos em voo acabarem. Prova:
-`uma_rota_morre_sem_panicar_debaixo_de_outro_runtime` (`opencode.rs:3593`). Mutar o `Adeus` de
+`uma_rota_morre_sem_panicar_debaixo_de_outro_runtime` (`opencode.rs:4190`). Mutar o `Adeus` de
 volta para um `drop(runtime)` no lugar do `spawn` reproduz a frase exata do pânico — é a prova de
 causa, não de coincidência.
 
-**A folha diz o braço** (`etiqueta_da_folha`, `commands.rs:1928`, §4): o `Opencode` respondendo
+**A folha diz o braço** (`etiqueta_da_folha`, `commands.rs:2165`, §4): o `Opencode` respondendo
 pela placa mostra o motor com «Opencode respondendo pela sua placa.», o braço grátis mostra
 `provedor/modelo` com «Opencode respondendo pelo modelo grátis.».
 
@@ -331,8 +366,8 @@ chamado pelo caminho. `baixar_release` (`:467`) deixa o binário em `<raiz>/bin`
 a procura olha, e apaga o arquivo baixado no fim, dando certo ou não. Medido: o zip traz só
 `opencode.exe` (213 026 184 B) na raiz.
 
-**Garantir na abertura.** `Maquina::garantir` (`opencode.rs:2186`) procura e, sem um binário que
-responda versão, instala; cada fase sai em `opencode-garantia` (`:2408`, `Garantia` em `:2413`).
+**Garantir na abertura.** `Maquina::garantir` (`opencode.rs:2306`) procura e, sem um binário que
+responda versão, instala; cada fase sai em `opencode-garantia` (`:2541`, `Garantia` em `:2546`).
 `garantir_opencode` (`commands.rs:750`) segura a mesma trava do botão «Instalar» — dois npm na
 mesma pasta brigam pelo `node_modules`. Quem chama é a tela, ao montar: `FaixaOpencode`
 (`src/components/FaixaOpencode.tsx`, montada em `App.tsx:2383`), que escuta antes de pedir para
@@ -344,10 +379,10 @@ não perder a primeira fase. Achado de primeira, **a faixa não aparece**; insta
 
 | teste | o que prova |
 | --- | --- |
-| `os_lugares_dos_instaladores_conhecidos_entram_na_procura` (`opencode.rs:2470`) | a lista e a fiação: `~/.opencode/bin/opencode.exe` real está em `candidatos` |
-| `a_instalacao_pede_a_versao_medida_e_nao_a_ultima` (`:2490`) | `opencode-ai@1.19.6`, sem `--global`, e a URL `v1.19.6/opencode-windows-x64.zip` |
-| `a_fase_da_garantia_tem_a_forma_que_a_tela_le` (`:2513`) | o JSON `{"fase":"pronto","versao",…}` que `FaixaOpencode` lê |
-| `o_release_oficial_baixa_extrai_e_responde_a_versao` (`:2530`, `#[ignore]`, rede) | baixou, extraiu e a procura achou `1.19.6` em `<raiz>/bin`, sem o zip no disco — **passou em 4,69 s** com `--ignored` |
+| `os_lugares_dos_instaladores_conhecidos_entram_na_procura` (`opencode.rs:2603`) | a lista e a fiação: `~/.opencode/bin/opencode.exe` real está em `candidatos` |
+| `a_instalacao_pede_a_versao_medida_e_nao_a_ultima` (`:2623`) | `opencode-ai@1.19.6`, sem `--global`, e a URL `v1.19.6/opencode-windows-x64.zip` |
+| `a_fase_da_garantia_tem_a_forma_que_a_tela_le` (`:2646`) | o JSON `{"fase":"pronto","versao",…}` que `FaixaOpencode` lê |
+| `o_release_oficial_baixa_extrai_e_responde_a_versao` (`:2663`, `#[ignore]`, rede) | baixou, extraiu e a procura achou `1.19.6` em `<raiz>/bin`, sem o zip no disco — **passou em 4,69 s** com `--ignored` |
 
 Mutações, cada uma aplicada (contagem 1 no grep) e revertida com md5 conferido: **M-O1** tirar
 `casas_conhecidas` de `candidatos` → só o primeiro teste vermelho; **M-O2** `PACOTE` sem versão →
@@ -368,7 +403,7 @@ superfície que a §7 não mediu. `garantir` compara número a número (`mais_ve
 a regra em `:2201`) e, achando só uma mais velha, instala a medida na pasta do aplicativo, que a
 procura olha antes do `PATH` e das casas conhecidas. O binário **apontado à mão** fica de fora da
 regra: ele vence a procura, e reinstalar por cima dele seria baixar a cada abertura algo que nunca
-seria usado. Prova: `a_versao_mais_velha_que_a_medida_e_reconhecida` (`:2503`) — com `1.100.0`,
+seria usado. Prova: `a_versao_mais_velha_que_a_medida_e_reconhecida` (`:2636`) — com `1.100.0`,
 que só número a número fica depois de `1.19.6`; **M-O4** (comparar o texto em vez dos números)
 avermelhou só ele, e foi revertida com md5 conferido.
 
@@ -393,11 +428,11 @@ conversa: 400 mensagens. O `opencode` ainda soma o prompt e as 11 ferramentas de
 deixa o agente dele sem espaço para trabalhar.
 
 **A correção.** Uma sessão do `opencode` por conversa do Aether, que dura entre os turnos:
-`Continuidade` (`opencode.rs:1433`) e o mapa `Sessoes` (`:1424`, chave `url do filho|conversa`, na
-`Maquina`), entregues por `rota_da_conversa` (`:2444`). Numa sessão conhecida e viva
-(`sessao_existe`, `:1577`, um `GET /session/{id}` no cliente de controle) vai **só o pedido novo**,
+`Continuidade` (`opencode.rs:1468`) e o mapa `Sessoes` (`:1459`, chave `url do filho|conversa`, na
+`Maquina`), entregues por `rota_da_conversa` (`:2479`). Numa sessão conhecida e viva
+(`sessao_existe`, `:1612`, um `GET /session/{id}` no cliente de controle) vai **só o pedido novo**,
 com os blocos vivos colados (memória e IDE); numa sessão nova vai antes a abertura
-(`sessao_da_conversa`, `:1588`). A abertura é montada em `continuidade_do_turno`
+(`sessao_da_conversa`, `:1623`). A abertura é montada em `continuidade_do_turno`
 (`commands.rs:2100`): pastas, resumo e as últimas `TROCAS_NA_ABERTURA = 6` trocas (`:2095`), cada uma
 cortada em 1.500 caracteres — o bastante para um filho recém-nascido não recomeçar do zero, sem
 reenviar o histórico. Uma segunda volta no mesmo turno manda só o que o laço acrescentou. A sonda
@@ -406,11 +441,11 @@ sessão passa a ser do `opencode`, que o resume quando enche.
 
 ### 11.1 Provas
 
-- `a_conversa_continua_a_mesma_sessao_e_manda_so_o_pedido_novo` (`opencode.rs:3464`), contra o
+- `a_conversa_continua_a_mesma_sessao_e_manda_so_o_pedido_novo` (`opencode.rs:3599`), contra o
   filho falso, que agora guarda o corpo de cada `POST .../message`: duas perguntas, **um**
   `POST /session`; a primeira leva abertura e pedido, a segunda só o pedido; o texto renderizado
   inteiro não chega ao filho em nenhuma.
-- `a_rota_recebe_o_pedido_e_so_as_ultimas_trocas_na_abertura` (`commands.rs:4201`): pedido com os
+- `a_rota_recebe_o_pedido_e_so_as_ultimas_trocas_na_abertura` (`commands.rs:4258`): pedido com os
   blocos colados; abertura com pastas e resumo, sem o prompt de sistema, sem o pedido de agora, com
   6 trocas e a longa cortada.
 
@@ -445,11 +480,11 @@ Duas regras novas:
   pessoa ficam — o de trabalho dele («no k perdeu efeito…») é justamente o que a sessão precisa ler.
 - Turno recusado esquece a sessão: o Aether não grava o eco, mas a sessão do `opencode` já o guardou
   como resposta dela, e a pergunta seguinte continuaria dali. Na falha de um turno pela rota,
-  `esquecer_sessao` (`opencode.rs:2438`, chamado em `commands.rs:2636`) tira o vínculo daquela
+  `esquecer_sessao` (`opencode.rs:2473`, chamado em `commands.rs:2636`) tira o vínculo daquela
   conversa em qualquer filho, e a próxima pergunta abre sessão nova, já com a abertura sem ecos.
 
-Provas: `a_abertura_da_rota_nao_leva_a_cadeia_de_eco` (`commands.rs:4236`, com a cauda medida) e
-`esquecer_a_sessao_tira_so_a_da_conversa` (`opencode.rs:3503`, a conversa `c10` vizinha de `c1`
+Provas: `a_abertura_da_rota_nao_leva_a_cadeia_de_eco` (`commands.rs:4293`, com a cauda medida) e
+`esquecer_a_sessao_tira_so_a_da_conversa` (`opencode.rs:3638`, a conversa `c10` vizinha de `c1`
 fica). **M-E1** (o filtro devolvendo sempre `true`) e **M-E2** (`esquecer_sessao` sem efeito)
 avermelharam cada um só o seu, e foram revertidas com md5 conferido. O teste do §11.1 usava
 «resposta 0»…«resposta 19», que a regra calibrada chama de eco com razão (10 de 11 caracteres de
@@ -602,10 +637,10 @@ Gates desta passada: `cargo test --lib` → **1.457 testes na suíte, 35 ignorad
 `mcp::execucao::o_parar_derruba_o_processo_do_comando` (`execucao.rs:998`) marcou «o comando sobreviveu
 ao Parar». A régua do fixture é apertada contra a máquina: o `ping -n 2` que ele roda escreve a marca
 cerca de 1,1 s depois do spawn, o cancelamento entra em 120 ms, e a derrubada da árvore
-(`terminal.rs:70`, um `taskkill /T /F` síncrono) não coube nos ~900 ms que sobram quando a máquina tem
-oito builds de mutação competindo. Isolado, verde em 3 corridas de 1,75 s. Nada aqui mexe nele; o que
-fica medido é que o teste confunde «a árvore caiu tarde» com «não caiu», e abrir isso é trabalho de
-outra passada.
+(`local/terminal.rs:70`, um `taskkill /T /F` síncrono) não coube nos ~900 ms que sobram quando
+a máquina tem oito builds de mutação competindo. Isolado, verde em 3 corridas de 1,75 s. Nada aqui
+mexe nele; o que fica medido é que o teste confunde «a árvore caiu tarde» com «não caiu», e abrir
+isso é trabalho de outra passada.
 Catálogo: **1.822** chaves em cada língua, `erros` de **442 → 446** (a do §12 e as três novas:
 `respostaSoPensamento`, `respostaSemTextoVisivel`, `respostaChamadaDescartada`), com a varredura que
 exige toda `tr("literal")` publicada nos dois idiomais verde.
@@ -644,7 +679,7 @@ de app.
 
 **Não medido.** A rodada específica que ele perdeu: nada no registro guarda o motivo de parada de um
 turno que falhou — `acoes` é de chamada de ferramenta e de conclusão (`registro.rs:624`–`:643`,
-`ponte.rs:1245`–`:1275`), e a `Medicao` só é emitida no `Done`, nunca na saída de erro. As cinco frases
+`ponte.rs:1240`–`:1278`), e a `Medicao` só é emitida no `Done`, nunca na saída de erro. As cinco frases
 cobrem as formas que o fonte consegue distinguir; qual delas foi a daquele turno não tem como saber
 depois. Se acontecer de novo, a tela agora diz qual história foi.
 

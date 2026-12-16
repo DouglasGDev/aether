@@ -267,6 +267,71 @@ impl Colhida {
     }
 }
 
+/// Tira a pintura ANSI de uma linha do portador. O tubo não é terminal, e mesmo
+/// assim as ferramentas colorem: medido em 2026-12-15, o banner impostor do
+/// `npx tsc` trouxe seis das nove linhas do stdout com `ESC`, e
+/// `CARGO_TERM_COLOR=always` colore as quatro linhas do stderr do cargo. Pintura
+/// não é conteúdo — guardada crua, ela enche o rodapé de `^[[41m` no lugar da
+/// frase que explicaria a corrida, e quebra a régua que olha o começo da linha.
+/// Sai aqui, na entrada das duas pontas, antes de qualquer leitura: o que a
+/// ondulina traduz e o que sobe como fala crua passam a ser a mesma mensagem que a
+/// ferramenta quis dizer.
+///
+/// Quatro formas, e só quatro: a sequência de controle (`ESC [` até o byte final
+/// `@`–`~`), a de ostentação (`ESC ]` até o BEL ou até `ESC \`), a de dois bytes
+/// (`ESC` + `@`–`_`), e o `ESC` que não abre nada. O byte 0x1b nunca aparece
+/// dentro de um caractere UTF-8 multi-byte, então cortar por ele não abre um
+/// acento — a mesma régua que o `podar` respeita.
+fn descorar(texto: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = texto.as_bytes();
+    if !bytes.contains(&0x1b) {
+        return std::borrow::Cow::Borrowed(texto);
+    }
+    let mut limpa = String::with_capacity(texto.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0x1b {
+            let inicio = i;
+            while i < bytes.len() && bytes[i] != 0x1b {
+                i += 1;
+            }
+            limpa.push_str(&texto[inicio..i]);
+            continue;
+        }
+        i += 1;
+        match bytes.get(i) {
+            Some(b'[') => {
+                i += 1;
+                while let Some(&fim) = bytes.get(i) {
+                    i += 1;
+                    if (0x40..=0x7e).contains(&fim) {
+                        break;
+                    }
+                }
+            }
+            Some(b']') => {
+                i += 1;
+                while let Some(&atual) = bytes.get(i) {
+                    if atual == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if atual == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            // `ESC` mais um byte de estrutura é a sequência de dois bytes, e o
+            // `ESC` é o próprio byte de controle — nenhum dos dois é mensagem.
+            Some(&separador) if (0x40..=0x5f).contains(&separador) => i += 1,
+            _ => {}
+        }
+    }
+    std::borrow::Cow::Owned(limpa)
+}
+
 /// Quantas linhas cruas do stdout cabem no rodapé, contando das últimas. Um
 /// `cargo` que despeja dezenas de megabytes não precisa vir inteiro — e as
 /// linhas que explicam são as do fim, as mesmas que a régua do stderr guarda.
@@ -333,7 +398,7 @@ fn colher(
             let mut acumulado = String::new();
             for linha in BufReader::new(erro).lines().take(400) {
                 let Ok(linha) = linha else { break };
-                acumulado.push_str(&linha);
+                acumulado.push_str(&descorar(&linha));
                 acumulado.push('\n');
                 acumulado = podar(&acumulado);
             }
@@ -351,6 +416,7 @@ fn colher(
         let mut lote = Vec::new();
         for linha in BufReader::new(stdout).lines() {
             let Ok(linha) = linha else { break };
+            let linha = descorar(&linha);
             let novos = ler_linha(portador, &linha, raiz);
             if novos.is_empty() && fala_nao_lida(portador, &linha) {
                 nao_lidas.push(linha.trim_end().to_string());
@@ -655,6 +721,48 @@ mod testes {
     }
 
     #[test]
+    fn a_pintura_do_portador_sai_antes_da_regua() {
+        // A faixa vermelha do `npx` impostor, tal como medida no stdout de 2026-12-15:
+        // o que importa para a tela é a frase, e ela sobrevive inteira.
+        assert_eq!(
+            descorar("\x1b[41m\x1b[37m                This is not the tsc command you are looking for                \x1b[0m"),
+            "                This is not the tsc command you are looking for                "
+        );
+        // O começo da linha é onde as réguas olham. Com a tinta, o `error` deixa de
+        // ser reconhecível; sem ela volta a ser a palavra que a ferramenta disse.
+        assert_eq!(
+            descorar("\x1b[91merror\x1b[0m\x1b[1m:\x1b[0m could not compile"),
+            "error: could not compile"
+        );
+        // O acento ao lado da tinta não pode abrir: `ESC` nunca é parte de um
+        // caractere UTF-8, então sobra caractere por caractere.
+        assert_eq!(descorar("\x1b[1mcoração\x1b[0m quebrado"), "coração quebrado");
+        // Ostentação: o link que algumas ferramentas pôem em volta do caminho,
+        // fechado por BEL ou por `ESC \`.
+        assert_eq!(descorar("\x1b]8;;file:///C:/a.tsx\x07src/a.tsx\x1b]8;;\x07"), "src/a.tsx");
+        assert_eq!(descorar("\x1b]0;título\x1b\\src/a.tsx"), "src/a.tsx");
+        // Ostentação sem terminador vai até o fim da linha — é o único estrago que
+        // esta função aceita fazer, e fica contida numa linha.
+        assert_eq!(descorar("\x1b]8;;http://a\x1b"), "");
+        // A sequência de dois bytes e o `ESC` que não abre nada também caem.
+        assert_eq!(descorar("fim\x1bM"), "fim");
+        assert_eq!(descorar("fim\x1b"), "fim");
+        assert_eq!(descorar("a\x1b[31;1mb"), "ab");
+        // Apagar a linha é CSI como qualquer outra: o byte final `K` fica abaixo do
+        // `m` das cores, e a régua de final não é só a de cor.
+        assert_eq!(descorar("andamento\x1b[2Kpronto"), "andamentopronto");
+        // Linha limpa volta como era, sem cópia: é o caminho de todo `cargo` sério,
+        // que com tubo mede zero `ESC` no stdout mesmo com `CARGO_TERM_COLOR=always`.
+        let limpa = r#"{"reason":"compiler-artifact","package_id":"p"}"#;
+        assert!(matches!(descorar(limpa), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(descorar(""), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(
+            descorar("src/a.tsx(1,2): error TS5023: opçao"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
     fn saida_crua_anuncia_que_o_laudo_nao_existe() {
         let limpo = Colhida { codigo: Some(0), stderr: String::new(), nao_lidas: Vec::new() };
         assert_eq!(limpo.saida(), None, "rodada muda não enche rodapé");
@@ -790,6 +898,69 @@ mod testes {
             "só sobe para o rodapé o que nenhuma régua leu"
         );
         assert!(colhida.sem_laudo(), "impostor junto de laudo ainda é impostor");
+        std::fs::remove_dir_all(&pasta).ok();
+    }
+
+    /// A tinta entra pela porta do `colher`, nas duas pontas. Medido em 2026-12-15:
+    /// `npx.cmd tsc --noEmit --pretty false` num projeto sem `typescript` devolveu
+    /// nove linhas de stdout (544 bytes), seis delas com `ESC` e a faixa vermelha,
+    /// e o stderr do cargo com `CARGO_TERM_COLOR=always` pinta: quatro linhas com erro, duas sem.
+    #[test]
+    #[cfg(windows)]
+    fn a_fala_pintada_chega_na_tela_sem_pintura() {
+        let pasta = std::env::temp_dir().join("ide-pintura");
+        std::fs::remove_dir_all(&pasta).ok();
+        std::fs::create_dir_all(pasta.join("src")).unwrap();
+        let stdout_pintado = pasta.join("eco.txt");
+        let stderr_pintado = pasta.join("grito.txt");
+        std::fs::write(
+            &stdout_pintado,
+            "\x1b[41m\x1b[37m                This is not the tsc command you are looking for                \x1b[0m\n\
+             \x1b[96msrc/lib.rs\x1b[0m(12,5): error TS2345: \x1b[1mtipo errado\x1b[0m\n",
+        )
+        .unwrap();
+        std::fs::write(&stderr_pintado, "\x1b[1m\x1b[91merror\x1b[0m: could not compile `creta` (lib)\n").unwrap();
+        assert!(
+            std::fs::read_to_string(&stdout_pintado)
+                .unwrap()
+                .contains('\x1b')
+                && std::fs::read_to_string(&stderr_pintado).unwrap().contains('\x1b'),
+            "fixture sem tinta não prova nada"
+        );
+        // Um `.bat` para falar nas duas pontas: `type` não interpreta os bytes, e a
+        // redireção para o stderr acontece dentro do arquivo, não na linha de comando.
+        std::fs::write(&pasta.join("falar.bat"), "@echo off\r\ntype eco.txt\r\ntype grito.txt 1>&2\r\n").unwrap();
+
+        let mut comando = Command::new("cmd");
+        comando
+            .current_dir(&pasta)
+            .args(["/c", "falar.bat"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let filho = comando.spawn().expect("o `cmd` existe");
+        let mut lote = Vec::new();
+        let colhida = colher(filho, Portador::Tsc, &pasta, |novos| lote.extend(novos));
+
+        // A tinta cai antes da régua, então o diagnóstico pintado é laudo: não
+        // despeja no rodapé um eco que o editor já saberia mostrar.
+        assert_eq!(lote.len(), 1, "o diagnóstico pintado não virou problema: {lote:?}");
+        assert_eq!((lote[0].arquivo.as_str(), lote[0].linha), ("src/lib.rs", 12));
+        assert_eq!(lote[0].mensagem, "tipo errado", "sobrou pintura na mensagem");
+        // E o que sobe para o rodapé é a frase, sem byte de controle. O `trim_end`
+        // da guarda come os espaços do fim da faixa, não os do começo.
+        assert_eq!(
+            colhida.nao_lidas,
+            vec!["                This is not the tsc command you are looking for".to_string()],
+            "a fala crua veio pintada"
+        );
+        let bruto = colhida.saida().expect("as duas pontas falaram");
+        assert!(!bruto.contains('\x1b'), "a pintura chegou na tela: {bruto:?}");
+        assert!(
+            bruto.contains("could not compile `creta` (lib)"),
+            "o grito pintado sumiu do rodapé: {bruto:?}"
+        );
+        assert!(colhida.sem_laudo(), "impostor pintado ainda é impostor");
         std::fs::remove_dir_all(&pasta).ok();
     }
 

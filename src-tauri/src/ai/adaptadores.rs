@@ -109,8 +109,11 @@ impl Ajustes {
     /// no disco, ou fica o anterior.
     pub fn salvar(&self, caminho: &Path) -> Result<()> {
         if let Some(pai) = caminho.parent() {
-            std::fs::create_dir_all(pai).with_context(|| {
-                tr("erros.falhaCriarPasta", &[("caminho", &pai.display().to_string())])
+            std::fs::create_dir_all(pai).map_err(|e| {
+                anyhow::anyhow!(tr(
+                    "erros.falhaCriarPasta",
+                    &[("caminho", &pai.display().to_string()), ("detalhe", &e.to_string())]
+                ))
             })?;
         }
         let texto =
@@ -285,8 +288,11 @@ pub fn importar(pasta: &Path, origem: &Path) -> Result<Ficha> {
     // adaptador GGUF recusa aqui, antes de copiar duzentos megabytes para a
     // pasta do aplicativo.
     ler_ficha(origem)?;
-    std::fs::create_dir_all(pasta).with_context(|| {
-        tr("erros.falhaCriarPasta", &[("caminho", &pasta.display().to_string())])
+    std::fs::create_dir_all(pasta).map_err(|e| {
+        anyhow::anyhow!(tr(
+            "erros.falhaCriarPasta",
+            &[("caminho", &pasta.display().to_string()), ("detalhe", &e.to_string())]
+        ))
     })?;
     let stem = origem
         .file_stem()

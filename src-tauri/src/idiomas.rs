@@ -311,18 +311,54 @@ mod tests {
     /// `argumento_esquecido_permanece_visivel` acabou de provar — o texto volta cru
     /// para a tela, verde em tudo. Foi exatamente assim que a recusa de pasta de
     /// download nasceu: o catálogo pedia um nome e o código passava outro.
+    ///
+    /// A conferência é **por chamado**, não por chave: somar os argumentos de todos
+    /// os chamados de uma chave deixava um bom chamado tapar o buraco esquecido nos
+    /// vizinhos, e foi assim que `erros.falhaCriarPasta` mostrou `{detalhe}` cru na
+    /// tela em dezesseis lugares enquanto oito outros preenchiam direito.
+    ///
+    /// Mutação: devolver só a união dos nomes por chave em
+    /// [`todo_argumento_do_codigo_e_um_buraco_da_mensagem`] — os dezesseis buracos
+    /// esquecidos voltam a passar verdes.
     #[test]
     fn todo_argumento_do_codigo_e_um_buraco_da_mensagem() {
-        use std::collections::{BTreeMap, BTreeSet};
+        use std::collections::BTreeSet;
         let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut passados: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut chaves: BTreeSet<String> = BTreeSet::new();
         let mut chamadas = 0usize;
+        let mut defeitos: Vec<String> = Vec::new();
+        let todos = catalogos();
         for arquivo in arquivos_rs(&raiz) {
             let codigo = std::fs::read_to_string(&arquivo)
                 .unwrap_or_else(|e| panic!("não li {}: {e}", arquivo.display()));
-            for (chave, nomes) in argumentos_pedidos(&codigo) {
+            for (chave, nomes, linha) in argumentos_pedidos(&codigo) {
                 chamadas += 1;
-                passados.entry(chave).or_default().extend(nomes);
+                chaves.insert(chave.clone());
+                let Some(referencia) = todos[REFERENCIA].mensagens.get(&chave) else {
+                    continue;
+                };
+                // `{` também abre texto literal: `erros.filtroNuloSemComparacao`
+                // mostra um JSON de exemplo entre chaves, e aquilo não é buraco de
+                // nada. A paridade entre idiomas continua olhando o texto cru.
+                let buracos: Vec<String> = marcadores(referencia)
+                    .into_iter()
+                    .filter(|marcador| parece_chave(marcador) && !marcador.contains('.'))
+                    .collect();
+                let onde = format!("{}:{linha}", arquivo.display());
+                for nome in &nomes {
+                    if !buracos.iter().any(|buraco| buraco == nome) {
+                        defeitos.push(format!(
+                            "{onde} passa o argumento {nome:?}, que a mensagem não tem"
+                        ));
+                    }
+                }
+                for buraco in &buracos {
+                    if !nomes.iter().any(|nome| nome == buraco) {
+                        defeitos.push(format!(
+                            "{onde}: {chave} pede o buraco {buraco:?} e este chamado não o enche"
+                        ));
+                    }
+                }
             }
         }
         // O mesmo piso do varredor de chaves: um leitor que devolve lista vazia
@@ -334,44 +370,9 @@ mod tests {
         // O alcance dito em voz alta, pelo mesmo motivo do teste do cabeçalho: um
         // "ok" sem número na mão não diz se a varredura cruzou alguma coisa.
         eprintln!(
-            "{chamadas} chamadas de `tr` em {} chaves conferidas contra os buracos dos dois catálogos",
-            passados.len()
+            "{chamadas} chamadas de `tr` em {} chaves conferidas buraco a buraco, chamado a chamado",
+            chaves.len()
         );
-
-        let todos = catalogos();
-        let mut defeitos: Vec<String> = Vec::new();
-        for (chave, nomes) in &passados {
-            for (id, catalogo) in todos {
-                let Some(texto) = catalogo.mensagens.get(chave) else {
-                    continue;
-                };
-                for nome in nomes {
-                    if !marcadores(texto).iter().any(|marcador| marcador == nome) {
-                        defeitos.push(format!(
-                            "{id}:{chave} passa o argumento {nome:?}, que a mensagem não tem"
-                        ));
-                    }
-                }
-            }
-            // A direção oposta: buraco escrito no catálogo que nenhum chamado do
-            // núcleo enche — o mesmo `{nome}` cru na tela, por outro caminho.
-            let Some(referencia) = todos[REFERENCIA].mensagens.get(chave) else {
-                continue;
-            };
-            for marcador in marcadores(referencia) {
-                // `{` também abre texto literal: `erros.filtroNuloSemComparacao`
-                // mostra um JSON de exemplo entre chaves, e aquilo não é buraco de
-                // nada. A paridade entre idiomas continua olhando o texto cru.
-                if !parece_chave(&marcador) || marcador.contains('.') {
-                    continue;
-                }
-                if !nomes.iter().any(|nome| *nome == marcador) {
-                    defeitos.push(format!(
-                        "{chave}: a mensagem pede o buraco {marcador:?} e nenhum chamado o enche"
-                    ));
-                }
-            }
-        }
         assert!(
             defeitos.is_empty(),
             "argumentos fora do buraco da mensagem:\n{}",
@@ -414,12 +415,13 @@ mod tests {
         achadas
     }
 
-    /// As chamadas de tradução dum texto-fonte: a chave literal e os nomes que o
-    /// código promete preencher. Chave montada em runtime tem `{}` no meio e cai
-    /// fora, como no varredor vizinho. Uma chamada dentro de outra é lida de novo
-    /// quando o passo seguinte a encontra, então a cobertura não depende do
-    /// balanceamento.
-    fn argumentos_pedidos(codigo: &str) -> Vec<(String, Vec<String>)> {
+    /// As chamadas de tradução dum texto-fonte: a chave literal, os nomes que o
+    /// código promete preencher e a linha onde o chamado começa — a linha é o que
+    /// permite cobrar buraco a buraco sem somar os chamados da chave inteira.
+    /// Chave montada em runtime tem `{}` no meio e cai fora, como no varredor
+    /// vizinho. Uma chamada dentro de outra é lida de novo quando o passo seguinte
+    /// a encontra, então a cobertura não depende do balanceamento.
+    fn argumentos_pedidos(codigo: &str) -> Vec<(String, Vec<String>, usize)> {
         let mut achadas = Vec::new();
         let mut from = 0usize;
         while let Some(relativo) = codigo[from..].find("tr(") {
@@ -441,7 +443,11 @@ mod tests {
             if chave.contains('{') || chave.contains('}') || !parece_chave(chave) {
                 continue;
             }
-            achadas.push((chave.to_string(), nomes_de_args(chamada)));
+            achadas.push((
+                chave.to_string(),
+                nomes_de_args(chamada),
+                codigo[..inicio].lines().count(),
+            ));
         }
         achadas
     }

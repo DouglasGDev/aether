@@ -207,6 +207,56 @@ export interface EstadoPonte {
   recusas: number;
 }
 
+/** De que lado vem a mensagem de um canal. Hoje há uma só — a porta genérica, que
+ * serve qualquer plataforma que saiba mandar um POST. As plataformas oficiais
+ * entrariam como tipos novos, e nenhuma muda o que o cartão diz. */
+export type TipoCanal = "http";
+
+/** Um canal ligado na forma da lista: conta as sessões, não as traz. É índice — não
+ * tem campo para o corpo de uma sessão —, e é por isso que a tela pode reler isto a
+ * cada turno sem carregar o que mora dentro. */
+export interface CanalCartao {
+  id: string;
+  nome: string;
+  tipo: string;
+  instrucoes: string;
+  agente: string | null;
+  ativo: boolean;
+  criada: number;
+  atualizada: number;
+  sessoes: number;
+}
+
+/** Uma sessão definida pela pessoa: a chave que vem do lado de fora, a conversa onde
+ * o trabalho acontece e as instruções que ela passou para esta sessão do canal.
+ * Trocar de sessão é trocar de conversa. */
+export interface SessaoCanal {
+  id: string;
+  chave: string;
+  conversa: string;
+  instrucoes: string;
+  criada: number;
+  atualizada: number;
+}
+
+/** Onde a porta de fora está de pé, para onde ela escuta e quantas recusas de estado
+ * ela devolveu. O segredo não entra aqui — ele se copia, não se lê no painel. */
+export interface EstadoCanais {
+  ativa: boolean;
+  url: string;
+  porta: number;
+  recusas: number;
+}
+
+/** O webhook de um canal: para onde a plataforma de fora manda e com que segredo. Os
+ * dois saem juntos porque um sem o outro não serve para nada, e o segredo só existe
+ * enquanto a porta está de pé. */
+export interface WebhookCanal {
+  canal: string;
+  url: string;
+  sigilo: string;
+}
+
 /** Uma linha do seletor «quem responde»: o id que o cadastro grava e se o turno
  * sabe servir daquela fonte hoje. */
 export interface FonteView {
