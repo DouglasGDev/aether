@@ -71,6 +71,10 @@ pub struct PendingApprovalView {
     pub effect: ToolEffect,
     pub compound: bool,
     pub age_seconds: u64,
+    /// O que a ferramenta vai receber, em uma linha e sem segredo. O cartão usa
+    /// isto quando o mapa de pedidos da tela não tem a entrada — é o snapshot que
+    /// sobrevive ao reload, não o evento.
+    pub resumo: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +230,7 @@ pub fn pending_approvals(state: State<'_, AppState>) -> Vec<PendingApprovalView>
             effect: approval.effect,
             compound: approval.compound,
             age_seconds: now.duration_since(approval.created_at).as_secs(),
+            resumo: approval.resumo.clone(),
         })
         .collect();
     pending.sort_by(|a, b| a.id.cmp(&b.id));
@@ -647,24 +652,6 @@ pub fn opencode_braco_escolher(
     state.opencode.escolher_braco(escolhido).map_err(report)
 }
 
-/// Conta o que o binário anuncia como modelo. Não manda nada para fora: `models
-/// --verbose` é o catálogo que o pacote carrega.
-#[tauri::command]
-pub async fn opencode_catalogar(state: State<'_, AppState>) -> Result<opencode::Censo, String> {
-    state.opencode.catalogar().await.map_err(report)
-}
-
-/// Sonda os gratuitos anunciados e guarda o primeiro que respondeu. É o clique que prova o
-/// braço grátis em vez de apostar nele.
-#[tauri::command]
-pub async fn opencode_provar(state: State<'_, AppState>) -> Result<opencode::Prova, String> {
-    let janela = state
-        .ai
-        .janela()
-        .unwrap_or_else(|| state.ai.ajustes().contexto as usize);
-    state.opencode.provar(janela).await.map_err(report)
-}
-
 /// Aponta um `opencode` que já existe na máquina. A validação é por versão: a alternativa
 /// a um executável que responde é baixar o pacote inteiro.
 #[tauri::command]
@@ -801,6 +788,20 @@ pub async fn opencode_perguntar(
         .janela()
         .unwrap_or_else(|| state.ai.ajustes().contexto as usize);
     let ai_ajustes = state.ai.ajustes();
+    // Conferir a cadeia começa por levantar a cadeia. Cobrar a rota já aberta deste
+    // comando era pedir à pessoa que abrisse duas portas para provar que uma só
+    // funciona — e o turno de verdade já levanta sozinho (o `escalar` faz o mesmo
+    // `abrir` antes de `rota`), porque um provedor apontando para porta morta não é
+    // resposta, é erro de conexão.
+    state
+        .opencode
+        .abrir(
+            &state.ponte,
+            ai_ajustes.contexto as usize,
+            ai_ajustes.max_tokens as usize,
+        )
+        .await
+        .map_err(report)?;
     let mut rota = state.opencode.rota(janela).map_err(report)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let pedindo = texto.clone();
@@ -2153,6 +2154,63 @@ fn etiqueta_da_folha(rota: Option<opencode::Alvo>, motor: &str) -> (String, Stri
     }
 }
 
+/// Quantas voltas a reserva tem antes de devolver a causa de não ter respondido.
+///
+/// O número é de uma medida viva de 2026-12-16: o braço grátis pediu ao gateway
+/// `openrouter/auto` e voltou 404 («Publisher could not be found for model id …») numa volta,
+/// e respondeu em 3,3 s na seguinte, sem nada ter mudado aqui. Queimar a única reserva num
+/// capricho do gateway é perder a ajuda por nada; mais de duas voltas é teimosia com a rede.
+const TENTATIVAS_RESERVA: usize = 2;
+const ESPERA_RESERVA: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Pergunta a reserva e traz o parecer, ou o motivo de ele não ter vindo.
+///
+/// É a mesma chamada nas duas reservas que existem — o `opencode` e um serviço cadastrado —
+/// então o retry mora aqui: espalhá-lo pelos dois ramos é escrever a regra duas vezes e
+/// deixar a segunda divergir sem ninguém olhar. A resposta em branco conta como volta
+/// perdida: parecer vazio não muda o turno, e o cartão dele diria só que não houve ajuda.
+///
+/// `pub(crate)` porque a ferramenta `rota_perguntar` (`ai/opencode.rs`) é a terceira boca
+/// desta mesma regra: um pedido do modelo à rota tem de gastar as duas voltas pelas mesmas
+/// razões — o gateway que oscila vale para quem pergunta na tela e para quem pergunta no
+/// laço.
+pub(crate) fn reserva_perguntada(
+    rotulo: String,
+    gerador: &mut dyn Gerador,
+    briefing: String,
+    amostragem: &crate::ai::engine::SamplingParams,
+    gate: &std::sync::atomic::AtomicBool,
+) -> session::Escala {
+    use std::sync::atomic::Ordering;
+    let mut causa = tr("erros.reservaEmBranco", &[]);
+    for tentativa in 0..TENTATIVAS_RESERVA {
+        if gate.load(Ordering::SeqCst) {
+            return session::Escala::Vazio { por_que: tr("erros.pedidoCancelado", &[]) };
+        }
+        let prompt = crate::ai::engine::Prompt { texto: briefing.clone(), ids: Vec::new() };
+        let mut acumulado = String::new();
+        let volta = gerador.gerar(&prompt, amostragem, &[], gate, &mut |emissao| {
+            match emissao {
+                crate::ai::engine::Emission::Delta(novo) => acumulado.push_str(&novo),
+                crate::ai::engine::Emission::Replace(novo) => acumulado = novo,
+            }
+        });
+        match volta {
+            Ok(gerada) => {
+                let texto = if gerada.text.is_empty() { acumulado } else { gerada.text };
+                if !texto.trim().is_empty() {
+                    return session::Escala::Parecer { quem: rotulo, texto };
+                }
+            }
+            Err(erro) => causa = erro.to_string(),
+        }
+        if tentativa + 1 < TENTATIVAS_RESERVA {
+            std::thread::sleep(ESPERA_RESERVA);
+        }
+    }
+    session::Escala::Vazio { por_que: causa }
+}
+
 fn run_chat_turn(
     app: &AppHandle,
     ai: &AiRuntime,
@@ -2256,7 +2314,7 @@ fn run_chat_turn(
     //
     // Só `ReadOnly` entra: `tool::classify_effect` dá o efeito do laço interno e
     // teto `Mutating` a qualquer servidor de terceiros, e `buscar_na_web` se
-    // declara `Rede` (`local/web.rs:310`) — nenhum dos dois chega aqui, então o
+    // declara `Rede` (`local/web.rs:320`) — nenhum dos dois chega aqui, então o
     // que se sobrepõe é a leitura que o próprio aplicativo sabe executar. O que
     // escreve, apaga ou fala com o mundo continua uma por vez: o gate Ask é uma
     // aprovação por vez, e o efeito de uma chamada pode ser justamente o que a
@@ -2580,6 +2638,77 @@ fn run_chat_turn(
                 Ok(())
             };
 
+    // A reserva do turno. Quando a fonte que responde atola — três chamadas que não
+    // rodaram, ou a mesma chamada pedida pela terceira vez — o mesmo problema vai a um
+    // cérebro diferente, uma vez só, e o parecer dele entra no prompt como bloco de
+    // topo. O que é decidido aqui, e não no laço, é quem responde: o laço sabe que
+    // esbarrou, só esta função sabe quais fontes existem nesta máquina.
+    //
+    // A ordem é a mais boba que resolve: `opencode` antes de um serviço cadastrado, e
+    // nenhuma das duas é a fonte que acabou de atolar — perguntar ao que falhou seria
+    // rodar o mesmo dado duas vezes. `Vazio` não é falha do turno: numa máquina sem
+    // fora nenhum o turno termina exatamente como terminava antes disto existir, com o
+    // cartão dizendo por que não houve ajuda.
+    let mut escalar = |atolamento: &session::Atolamento| -> session::Escala {
+        if cancel.load(Ordering::SeqCst) || token.is_cancelled() {
+            return session::Escala::Vazio { por_que: tr("erros.pedidoCancelado", &[]) };
+        }
+        let briefing = tr(
+            "conversa.escaladaPedido",
+            &[
+                ("pedido", text),
+                ("motivo", &atolamento.motivo),
+                ("rodadas", &atolamento.rodadas.to_string()),
+                ("tentativas", &atolamento.falhas.join(", ")),
+            ],
+        );
+        let amostragem = ajustes.amostragem();
+        let gate = &**cancel;
+        if !matches!(fonte, Fonte::Opencode) {
+            let janela = ai.janela().unwrap_or_else(|| ajustes.contexto as usize);
+            let rotulo = match opencode.alvo() {
+                Ok(alvo) => format!("opencode · {}/{}", alvo.provedor, alvo.modelo),
+                Err(_) => "opencode".to_string(),
+            };
+            // `abrir` é chamado de novo, e não só quando falta servidor: é ele que testa
+            // a vida do filho. Um slot herdado de porta morta erraria no mesmo lugar.
+            if let Err(erro) = runtime.block_on(opencode.abrir(
+                ponte,
+                ajustes.contexto as usize,
+                ajustes.max_tokens as usize,
+            )) {
+                return session::Escala::Vazio { por_que: erro.to_string() };
+            }
+            let mut rota = match opencode.rota(janela) {
+                Ok(rota) => rota,
+                Err(erro) => return session::Escala::Vazio { por_que: erro.to_string() },
+            };
+            return reserva_perguntada(rotulo, &mut rota, briefing, &amostragem, gate);
+        }
+        // O `opencode` foi justamente quem atolou: a reserva é um serviço cadastrado que
+        // não é o escolhido, porque o escolhido é o que já está respondendo agora.
+        let Some(provedor) = cadastro.provedores.iter().find(|p| p.id != cadastro.ativo)
+        else {
+            return session::Escala::Vazio { por_que: tr("conversa.escaladaSemReserva", &[]) };
+        };
+        let rotulo = format!("{} · {}", provedor.nome, provedor.modelo);
+        let mut remoto = match crate::ai::provedores::Remoto::novo(provedor.clone()) {
+            Ok(remoto) => remoto,
+            Err(erro) => return session::Escala::Vazio { por_que: erro.to_string() },
+        };
+        let template = match template_do_remoto(provedor, remoto.dialeto()) {
+            Ok(template) => template,
+            Err(erro) => return session::Escala::Vazio { por_que: erro.to_string() },
+        };
+        let prompt_renderido = match template
+            .render(&[ChatMessage::new("user", briefing)], &[], false)
+        {
+            Ok(texto) => texto,
+            Err(erro) => return session::Escala::Vazio { por_que: erro.to_string() },
+        };
+        return reserva_perguntada(rotulo, &mut remoto, prompt_renderido, &amostragem, gate);
+    };
+
     let (gerador, template) = respondente.ponta();
     let turno = session::run_turn(
         gerador,
@@ -2592,6 +2721,7 @@ fn run_chat_turn(
         emit,
         run_tool,
         &mut persistir_resumo,
+        &mut escalar,
     );
     if let Ok(desfecho) = &turno {
         // O resumo que o turno escreveu é do buffer vivo, como o histórico: sem
@@ -4220,15 +4350,6 @@ pub fn ide_vigia_desligar(state: State<'_, AppState>) -> Result<crate::ide::vigi
     Ok(crate::ide::vigia::desligar(&state.vigia, Some(std::path::Path::new(&raiz))))
 }
 
-/// O estado que a tela mostra: há vigia ligado nesta raiz, e quais raízes estão
-/// vigiadas. É a resposta à pergunta que o botão precisa fazer antes de dizer se
-/// está ligado ou desligado — e a que o encerramento confirma.
-#[tauri::command]
-pub fn ide_vigia_estado(state: State<'_, AppState>) -> crate::ide::vigia::Situacao {
-    let raiz = raiz_do_projeto(&state).ok();
-    crate::ide::vigia::situacao(&state.vigia, raiz.as_ref().map(std::path::Path::new))
-}
-
 // ---------------------------------------------------------------------------
 // Os canais de fora: a ponta de entrada
 //
@@ -4600,12 +4721,24 @@ mod tests {
     ///
     /// A leitura é literal de propósito: procura o nome entre aspas em qualquer
     /// `.ts`/`.tsx` de `src/`. Um comando que só se chamasse com o nome montado
-    /// em runtime não seria visto; hoje nenhum é.
+    /// em runtime não seria visto; hoje nenhum é. Menção literal, porém, não basta:
+    /// `opencode_catalogar`, `opencode_provar` e `ide_vigia_estado` passaram verdes
+    /// nesta guarda porque cada um tinha um wrapper na `api.ts` que ninguém chama —
+    /// e o wrapper já é o nome entre aspas que a varredura procura. O que vale é um
+    /// dos dois caminhos: o nome pedido literalmente fora da `api.ts`, ou um wrapper
+    /// da `api.ts` chamado fora dela.
     ///
-    /// Mutação dita aqui e provada na mão: registrar um comando fantasma em
-    /// `src/lib.rs`, sem nenhum `invoke` na frente, deixa este teste vermelho com
-    /// o nome e a linha do registro — e a árvore volta byte por byte (sha256 de
-    /// `lib.rs` antes e depois).
+    /// A leitura da `api.ts` é de linha: as chaves do objeto começam com dois
+    /// espaços, e o `invoke` vem na mesma linha ou na de baixo. Um leitor que não
+    /// acha nada passa verde sobre o defeito que existe para impedir, então o piso
+    /// de registros e o de wrappers estão medidos aqui, não impressos.
+    ///
+    /// Mutação dita aqui e provada na mão, nas duas formas que a guarda já viveu:
+    /// (1) um comando fantasma registrado em `src/lib.rs`, sem nenhum `invoke` na
+    /// frente: o teste fica vermelho com o nome e a linha do registro;
+    /// (2) um wrapper na `api.ts` sem chamador: vermelho igual, e era exatamente o
+    /// caso que a guarda deixava passar. Nas duas, a árvore volta byte por byte
+    /// (sha256 dos arquivos antes e depois).
     #[test]
     fn todo_comando_registrado_tem_um_chamador_na_frente() {
         let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -4628,9 +4761,13 @@ mod tests {
             registrados.len()
         );
 
-        let frente = raiz.join("../src");
-        let mut pendentes = vec![frente];
-        let mut codigo = String::new();
+        // A frente em dois montes: a `api.ts`, que só troca nome de comando por
+        // wrapper, e todo o resto — que é quem pede.
+        let caminho_api = raiz.join("../src/lib/api.ts");
+        let api = std::fs::read_to_string(&caminho_api)
+            .unwrap_or_else(|e| panic!("não li {}: {e}", caminho_api.display()));
+        let mut pendentes = vec![raiz.join("../src")];
+        let mut fora = String::new();
         let mut lidos = 0usize;
         while let Some(atual) = pendentes.pop() {
             let Ok(entradas) = std::fs::read_dir(&atual) else {
@@ -4641,21 +4778,81 @@ mod tests {
                 if caminho.is_dir() {
                     pendentes.push(caminho);
                 } else if caminho.extension().is_some_and(|e| e == "ts" || e == "tsx") {
-                    codigo.push_str(
-                        &std::fs::read_to_string(&caminho)
-                            .unwrap_or_else(|e| panic!("não li {}: {e}", caminho.display())),
-                    );
-                    lidos += 1;
+                    let texto = std::fs::read_to_string(&caminho)
+                        .unwrap_or_else(|e| panic!("não li {}: {e}", caminho.display()));
+                    if caminho != caminho_api {
+                        fora.push_str(&texto);
+                        lidos += 1;
+                    }
                 }
             }
         }
-        assert!(lidos > 50, "a varredura leu só {lidos} arquivos da frente: o leitor quebrou");
+        assert!(
+            lidos > 50,
+            "a varredura leu só {lidos} arquivos da frente: o leitor quebrou"
+        );
+
+        // Wrapper por comando: a chave do objeto, par do primeiro literal depois do
+        // `invoke` na mesma linha ou na de baixo. Um comando pode ter mais de um
+        // wrapper, e basta que um deles seja chamado.
+        let mut wrappers: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut chave_atual = String::new();
+        for linha in api.lines() {
+            let magra = linha.trim_start();
+            if linha.starts_with("  ") && !linha.starts_with("   ") {
+                let identificador: String = magra
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !identificador.is_empty()
+                    && magra[identificador.len()..].trim_start().starts_with(':')
+                {
+                    chave_atual = identificador;
+                }
+            }
+            let Some(pos) = magra.find("invoke") else {
+                continue;
+            };
+            let resto = &magra[pos + "invoke".len()..];
+            let Some(abre) = resto.find('"') else {
+                continue;
+            };
+            let Some(fecha) = resto[abre + 1..].find('"') else {
+                continue;
+            };
+            let comando = &resto[abre + 1..abre + 1 + fecha];
+            if !chave_atual.is_empty() {
+                wrappers
+                    .entry(comando)
+                    .or_default()
+                    .push(chave_atual.clone());
+            }
+        }
+        assert!(
+            wrappers.len() > 150,
+            "a leitura da api.ts achou wrapper só para {} comandos: o leitor quebrou",
+            wrappers.len()
+        );
 
         let sem_chamador: Vec<String> = registrados
             .iter()
-            .filter(|(nome, _)| !codigo.contains(&format!("\"{nome}\"")))
+            .filter(|(nome, _)| {
+                let pedido_direto = fora.contains(&format!("\"{nome}\""));
+                let wrapper_chamado = wrappers
+                    .get(nome.as_str())
+                    .map(|lista| lista.iter().any(|w| fora.contains(&format!(".{w}("))))
+                    .unwrap_or(false);
+                !pedido_direto && !wrapper_chamado
+            })
             .map(|(nome, linha)| {
-                format!("src/lib.rs:{linha} registra {nome}, que nenhum arquivo da frente pede")
+                let detalhe = match wrappers.get(nome.as_str()) {
+                    Some(lista) => format!(
+                        "o wrapper `{}` da api.ts não é chamado por ninguém",
+                        lista.join("` e `")
+                    ),
+                    None => "nenhum arquivo da frente pede o nome".to_string(),
+                };
+                format!("src/lib.rs:{linha} registra {nome}, e {detalhe}")
             })
             .collect();
         assert!(
@@ -4664,9 +4861,155 @@ mod tests {
             sem_chamador.join("\n")
         );
         eprintln!(
-            "{} comandos registrados em lib.rs, todos pedidos literalmente em {} arquivos da frente",
+            "{} comandos registrados em lib.rs, {} deles com wrapper na api.ts, todos com um caminho na frente em {} arquivos lidos fora da api.ts",
             registrados.len(),
+            wrappers.len(),
             lidos
         );
+    }
+
+    /// O que a reserva falsa faz em cada volta: erra com causa, responde em branco, ou
+    /// responde texto. A volta é contada porque é o número que prova o retry — sem ele, um
+    /// teste que passa na primeira volta é indistinguível de um que nunca tentou duas.
+    #[derive(Clone)]
+    enum Volta {
+        Erro(&'static str),
+        Branco,
+        Resposta(&'static str),
+    }
+
+    struct ReservaFalsa {
+        roteira: Vec<Volta>,
+        voltas: usize,
+        pedidos: Vec<String>,
+    }
+
+    impl ReservaFalsa {
+        fn nova(roteira: Vec<Volta>) -> Self {
+            Self { roteira, voltas: 0, pedidos: Vec::new() }
+        }
+    }
+
+    impl Gerador for ReservaFalsa {
+        fn janela(&self) -> usize {
+            8_192
+        }
+
+        fn paradas(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn codificar(&self, texto: &str) -> anyhow::Result<Vec<u32>> {
+            Ok(texto.bytes().map(u32::from).collect())
+        }
+
+        fn conta_estimada(&self) -> bool {
+            true
+        }
+
+        fn gerar(
+            &mut self,
+            prompt: &crate::ai::engine::Prompt,
+            _params: &crate::ai::engine::SamplingParams,
+            _stop: &[String],
+            _cancel: &std::sync::atomic::AtomicBool,
+            _emit: &mut dyn FnMut(crate::ai::engine::Emission),
+        ) -> anyhow::Result<crate::ai::engine::Generation> {
+            let aqui = self.voltas;
+            self.voltas += 1;
+            self.pedidos.push(prompt.texto.clone());
+            match self.roteira.get(aqui) {
+                Some(Volta::Erro(causa)) => Err(anyhow::anyhow!("{causa}")),
+                Some(Volta::Branco) => Ok(crate::ai::engine::Generation::cancelada(1)),
+                Some(Volta::Resposta(texto)) => Ok(crate::ai::engine::Generation {
+                    text: texto.to_string(),
+                    prompt_tokens: 1,
+                    reused_tokens: 0,
+                    recorte_recusado: false,
+                    generated_tokens: 8,
+                    prompt_ms: 0,
+                    decode_ms: 0,
+                    stop: crate::ai::engine::StopReason::Eos,
+                }),
+                // Um roteiro mais curto que as voltas é o gerador mudo: conta como erro,
+                // e assim o teste vê se a regra pediu mais voltas do que deveria.
+                None => Err(anyhow::anyhow!("sem volta no roteiro")),
+            }
+        }
+    }
+
+    fn reserva(rotulo: &str, roteira: Vec<Volta>, parada: bool) -> (session::Escala, usize, Vec<String>) {
+        let gate = std::sync::atomic::AtomicBool::new(parada);
+        let mut falsa = ReservaFalsa::nova(roteira);
+        let escala = reserva_perguntada(
+            rotulo.to_string(),
+            &mut falsa,
+            "BREVE".to_string(),
+            &crate::ai::engine::SamplingParams::default(),
+            &gate,
+        );
+        (escala, falsa.voltas, falsa.pedidos)
+    }
+
+    #[test]
+    fn a_reserva_que_falha_numa_volta_ainda_da_o_parecer_na_outra() {
+        // Medido vivo em 2026-12-16: o gateway `openrouter/auto` respondeu 404 numa volta e
+        // respondeu certo em 3,3 s na seguinte. Queimar a única reserva nesse 404 era o
+        // cartão dizer «a reserva não respondeu» quando a reserva tinha o que dizer.
+        let (escala, voltas, pedidos) =
+            reserva("opencode · openrouter/auto", vec![Volta::Erro("404 publisher"), Volta::Resposta("pule o muro")], false);
+        assert_eq!(voltas, 2, "a segunda volta não aconteceu");
+        assert_eq!(pedidos.len(), 2);
+        assert!(pedidos.iter().all(|p| p == "BREVE"), "a volta repetida mudou o briefing: {pedidos:?}");
+        match escala {
+            session::Escala::Parecer { quem, texto } => {
+                assert_eq!(quem, "opencode · openrouter/auto");
+                assert_eq!(texto, "pule o muro");
+            }
+            outra => panic!("a reserva respondeu e o turno não viu: {outra:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reserva_que_nao_responde_em_nenhuma_volta_devolve_a_ultima_causa() {
+        let (escala, voltas, _) = reserva(
+            "opencode",
+            vec![Volta::Erro("404 publisher"), Volta::Erro("400 credencial")],
+            false,
+        );
+        assert_eq!(voltas, TENTATIVAS_RESERVA, "pediu mais voltas que o teto");
+        match escala {
+            session::Escala::Vazio { por_que } => {
+                assert_eq!(por_que, "400 credencial", "o cartão mostrou a causa velha");
+            }
+            outra => panic!("reserva muda não é parecer: {outra:?}"),
+        }
+    }
+
+    #[test]
+    fn a_resposta_em_branco_gasta_a_volta_e_nao_vira_parecer() {
+        let (escala, voltas, _) = reserva("opencode", vec![Volta::Branco, Volta::Branco], false);
+        assert_eq!(voltas, TENTATIVAS_RESERVA);
+        match escala {
+            session::Escala::Vazio { por_que } => {
+                assert_eq!(por_que, tr("erros.reservaEmBranco", &[]));
+            }
+            outra => panic!("parecer sem texto entraria no prompt: {outra:?}"),
+        }
+    }
+
+    #[test]
+    fn a_parada_corta_a_reserva_antes_de_pedir_a_volta() {
+        // O Parar do turno tem de valer aqui também: sem esta checagem a reserva levantaria
+        // um pedido de rede depois de a conversa já ter virado a página.
+        let (escala, voltas, _) =
+            reserva("opencode", vec![Volta::Resposta("tarde demais")], true);
+        assert_eq!(voltas, 0, "pediu volta com o turno parado");
+        match escala {
+            session::Escala::Vazio { por_que } => {
+                assert_eq!(por_que, tr("erros.pedidoCancelado", &[]));
+            }
+            outra => panic!("turno parado não tem parecer: {outra:?}"),
+        }
     }
 }

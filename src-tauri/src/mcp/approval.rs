@@ -17,6 +17,22 @@ pub struct ApprovalRequest {
     pub turn_id: Option<u64>,
 }
 
+impl ApprovalRequest {
+    /// A cópia que sai para a janela. O `McpEvent::ApprovalRequested` é lido só pelo
+    /// ponte que publica o evento (`lib.rs`) e pelo cartão — a execução usa o pedido
+    /// bruto que está no `Execucao`. Mandar os argumentos crus por aqui é o caminho por
+    /// onde uma `Chave sk-…` chegava escrita na tela diante do botão de aprovar.
+    pub fn para_tela(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            connector_id: self.connector_id.clone(),
+            tool: self.tool.clone(),
+            arguments: crate::permissions::argumentos_mascarados(&self.arguments),
+            turn_id: self.turn_id,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalOutcome {
     Approved,

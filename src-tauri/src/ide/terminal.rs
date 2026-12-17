@@ -45,6 +45,15 @@ fn emitir(app: &tauri::AppHandle, sinal: &Sinal) {
     let _ = app.emit(EVENTO, sinal);
 }
 
+/// Decide se a morte da casca é notícia para a tela. `fechar` e `encerrar_tudo`
+/// baixam a bandeira antes de matar, então o pedido que veio da própria tela já
+/// desligou a escuta quando a colher chega aqui: anunciar seria bater num
+/// identificador de callback que a página já esqueceu (o aviso do runtime
+/// Tauri no console). Quem sai sozinho deixa a bandeira subindo e é anunciado.
+fn anunciar_fim(viva: &AtomicBool) -> bool {
+    viva.swap(false, Ordering::SeqCst)
+}
+
 /// Uma sessão viva: o que basta para escrever, redimensionar e matar. O leitor
 /// mora numa thread própria e se despe quando o mestre fecha. Os campos ficam
 /// privados de propósito: nada fora deste módulo segura um processo do dono.
@@ -197,16 +206,17 @@ pub fn abrir(
             Ok(status) => (Some(status.exit_code()), None),
             Err(falha) => (None, Some(falha.to_string())),
         };
-        colher_viva.store(false, Ordering::SeqCst);
-        emitir(
-            &colheitadeira,
-            &Sinal {
-                sessao: colher_id,
-                dados: None,
-                codigo,
-                erro,
-            },
-        );
+        if anunciar_fim(&colher_viva) {
+            emitir(
+                &colheitadeira,
+                &Sinal {
+                    sessao: colher_id,
+                    dados: None,
+                    codigo,
+                    erro,
+                },
+            );
+        }
     });
 
     mapa(sessoes)?.insert(
@@ -388,5 +398,17 @@ mod testes {
         assert!(!fechar(&mapa, "s1"));
         assert!(listar(&mapa).is_empty());
         encerrar_tudo(&mapa);
+    }
+
+    #[test]
+    fn fim_pedido_nao_acorda_escuta_morta() {
+        // A mesma bandeira que `fechar` baixa antes de matar é a que a colher
+        // consulta: pedido da tela não anuncia, saída sozinha anuncia uma vez.
+        let pedida = AtomicBool::new(true);
+        pedida.store(false, Ordering::SeqCst);
+        assert!(!anunciar_fim(&pedida));
+        let sozinha = AtomicBool::new(true);
+        assert!(anunciar_fim(&sozinha), "quem saiu sozinha tem código pra dizer");
+        assert!(!anunciar_fim(&sozinha), "a morte se anuncia uma vez só");
     }
 }

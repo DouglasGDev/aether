@@ -102,6 +102,194 @@ pub struct PendingApproval {
     /// `None` é chamada manual/externa. O gate usa isto só para remover o pending
     /// do turno cancelado; grants de sessão não pertencem a um turno.
     pub turn_id: Option<u64>,
+    /// Uma linha dizendo o que a ferramenta vai receber, já mascarada. Nasce no
+    /// pedido e viaja no `pending_approvals` porque os argumentos completos só
+    /// chegam ao front pela janela do evento: reload, ou aprovação aberta sem o
+    /// evento visto, e o cartão ficaria mudo diante de um `run` que apaga disco.
+    pub resumo: String,
+    /// Identidade da chamada (conector + ferramenta + turno + argumentos). Serve só
+    /// para dizer se o cartão que chega é o mesmo que já está esperando — o reload da
+    /// janela entrega a mensagem outra vez pelo caminho do WebView2, e dois cartões
+    /// aprovados são dois efeitos no disco.
+    pub empreonta: String,
+}
+
+/// Até onde vai a linha que o cartão mostra. O argumento inteiro mora no pedido,
+/// mas a janela é estreita e um `command` de três páginas não ajuda quem decide.
+pub const LIMITE_RESUMO: usize = 220;
+
+/// O teto de um valor dentro da linha. Um segredo mascarado não tem o que
+/// estourar, e um caminho longo perde o fim antes de perder o começo.
+const LIMITE_PEDACO: usize = 60;
+
+/// Quem fala de credencial tem o valor trocado por `•`. A lista é por
+/// substring porque a casa escreve `chave_cifrada`, `api_key` e `accessToken`
+/// no mesmo pedido, e o nome é o que distingue o dado que sobra na tela do que
+/// não pode sobrar.
+const CHAVES_DE_SEGREGO: &[&str] = &[
+    "chave",
+    "senha",
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "segredo",
+    "key",
+    "credential",
+    "credencial",
+];
+
+fn fala_de_segredo(chave: &str) -> bool {
+    let miudo = chave.to_lowercase();
+    CHAVES_DE_SEGREGO.iter().any(|prefixo| miudo.contains(prefixo))
+}
+
+fn pedaco_da_valor(valor: &serde_json::Value) -> String {
+    let texto = match valor {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => "nulo".to_string(),
+        outro => outro.to_string(),
+    };
+    // Rubricar antes de cortar: um segredo partido ao meio deixa de ter formato e
+    // passaria inteiro pela régua que procura o formato.
+    deixa_na_medida(&crate::ai::segredo::redigir(&texto), LIMITE_PEDACO)
+}
+
+/// Os argumentos como a janela os vê: mesma estrutura, mesmas chaves, valores sem
+/// segredo. Duas portas, dois motivos — `•` onde o **nome** da chave fala de
+/// credencial, e a rubrica de [`crate::ai::segredo`] onde o segredo não tem nome mas
+/// tem formato (uma `sk-…` dentro de um campo `dados`, um cartão dentro de um array).
+///
+/// Isto existe porque o cartão é um sumidouro como qualquer outro: o registro já sai
+/// esqueletizado, o prompt já passa por [`crate::ai::segredo::redigir`], e a janela de
+/// aprovação mostrava o `Chave sk-…` cru na tela enquanto o snapshot do mesmo pedido
+/// dizia `chave=•`. O que roda é o pedido bruto — mascarar aqui não muda nada do que a
+/// ferramenta recebe, só do que o dono lê antes de decidir.
+pub fn argumentos_mascarados(argumentos: &serde_json::Value) -> serde_json::Value {
+    varre_valor(argumentos)
+}
+
+/// Desce por objeto e array. Um token dentro de `{"auth":{"bearer":"…"}}` é tão
+/// credencial quanto um na raiz, e parar no primeiro andar deixaria o cartão mudo
+/// justo no formato que um servidor MCP externo costuma usar.
+fn varre_valor(valor: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match valor {
+        Value::Object(mapa) => {
+            let mut saida = serde_json::Map::with_capacity(mapa.len());
+            for (chave, filho) in mapa {
+                let mascarado = if fala_de_segredo(chave) {
+                    Value::String("•".to_string())
+                } else {
+                    varre_valor(filho)
+                };
+                saida.insert(chave.clone(), mascarado);
+            }
+            Value::Object(saida)
+        }
+        Value::Array(itens) => Value::Array(itens.iter().map(varre_valor).collect()),
+        Value::String(texto) => Value::String(crate::ai::segredo::redigir(texto)),
+        outra => outra.clone(),
+    }
+}
+
+/// A linha que o cartão mostra quando ninguém lhe trouxe os argumentos. Ordenada
+/// por chave para a mesma chamada dar a mesma linha, e cortada no teto para o
+/// cartão continuar cabendo na tela.
+pub fn resumo_dos_argumentos(argumentos: &serde_json::Value) -> String {
+    let linha = match argumentos {
+        serde_json::Value::Object(mapa) => {
+            // Ordenar à mão: o `Map` do serde está com `preserve_order` neste
+            // projeto, então ele devolve a ordem em que o modelo escreveu as
+            // chaves — e dois cartões do mesmo pedido sairiam com linhas trocadas.
+            let mut pares: Vec<(String, String)> = mapa
+                .iter()
+                .map(|(k, v)| {
+                    let valor = if fala_de_segredo(k) {
+                        "•".to_string()
+                    } else {
+                        pedaco_da_valor(v)
+                    };
+                    (k.clone(), format!("{k}={valor}"))
+                })
+                .collect();
+            pares.sort();
+            pares
+                .iter()
+                .map(|(_, par)| par.clone())
+                .collect::<Vec<String>>()
+                .join(" · ")
+        }
+        outra => pedaco_da_valor(outra),
+    };
+    deixa_na_medida(&linha, LIMITE_RESUMO)
+}
+
+/// A identidade de um pedido: o mesmo conector, a mesma ferramenta, o mesmo turno e
+/// os mesmos argumentos. O turno entra para que dois agentes chamando a mesma escrita
+/// ao mesmo tempo tenham cada um o seu cartão; `None` é a chamada vinda da janela ou de
+/// fora, que não tem turno próprio.
+///
+/// Os argumentos saem em forma canônica porque a régua é igualdade de texto: sem ordenar
+/// as chaves, `{a,b}` e `{b,a}` — o mesmo pedido reescrito — abririam dois cartões.
+pub fn chave_do_pedido(
+    connector_id: &str,
+    ferramenta: &str,
+    argumentos: &serde_json::Value,
+    turn_id: Option<u64>,
+) -> String {
+    let mut dito = String::new();
+    escrita_canonica(argumentos, &mut dito);
+    format!(
+        "{connector_id}\u{1}{ferramenta}\u{1}{}\u{1}{dito}",
+        turn_id.map(|t| t.to_string()).unwrap_or_default()
+    )
+}
+
+/// JSON reescrito com as chaves em ordem em cada andar. Não é para a tela nem para o
+/// disco: é o texto que a `chave_do_pedido` compara, então ele só precisa dar a mesma
+/// saída para o mesmo objeto, não ser bonito.
+fn escrita_canonica(valor: &serde_json::Value, saida: &mut String) {
+    match valor {
+        serde_json::Value::Object(mapa) => {
+            let mut chaves: Vec<&String> = mapa.keys().collect();
+            chaves.sort();
+            saida.push('{');
+            for (i, chave) in chaves.iter().enumerate() {
+                if i > 0 {
+                    saida.push(',');
+                }
+                saida.push_str(chave);
+                saida.push(':');
+                escrita_canonica(&mapa[*chave], saida);
+            }
+            saida.push('}');
+        }
+        serde_json::Value::Array(itens) => {
+            // Array é ordem-significativa: `[a, b]` e `[b, a]` são pedidos diferentes.
+            saida.push('[');
+            for (i, item) in itens.iter().enumerate() {
+                if i > 0 {
+                    saida.push(',');
+                }
+                escrita_canonica(item, saida);
+            }
+            saida.push(']');
+        }
+        outra => saida.push_str(&outra.to_string()),
+    }
+}
+
+/// Corte por caractere, não por byte: a linha vai com acento, e fatiar no meio de
+/// um `ç` trocaria o cartão por um caractere de substituição.
+fn deixa_na_medida(texto: &str, teto: usize) -> String {
+    let chars: Vec<char> = texto.chars().collect();
+    if chars.len() <= teto {
+        return texto.to_string();
+    }
+    let mut corto: String = chars[..teto].iter().collect();
+    corto.push('…');
+    corto
 }
 
 #[derive(Debug)]
@@ -159,6 +347,22 @@ impl PermissionGate {
 
     pub fn insert_pending(&mut self, id: String, approval: PendingApproval) {
         self.pending.insert(id, approval);
+    }
+
+    /// Põe o cartão na lista só se não houver outro exatamente igual esperando, e devolve
+    /// o id desse outro quando havia — sem registrar nada nesse caso. Conferir e registrar
+    /// dentro da mesma trava é o que fecha a janela entre o «não tem» e o «põe»: duas
+    /// entregas da mesma mensagem chegariam juntas e cada uma abriria ficha própria.
+    pub fn pendurar(&mut self, id: String, approval: PendingApproval) -> Option<String> {
+        if let Some((antigo, _)) = self
+            .pending
+            .iter()
+            .find(|(_, p)| p.empreonta == approval.empreonta)
+        {
+            return Some(antigo.clone());
+        }
+        self.pending.insert(id, approval);
+        None
     }
 
     pub fn pending(&self) -> impl Iterator<Item = (&String, &PendingApproval)> {
@@ -241,6 +445,8 @@ mod tests {
             compound: false,
             created_at: Instant::now(),
             turn_id,
+            resumo: "nada=•".into(),
+            empreonta: chave_do_pedido(connector_id, "run", &serde_json::Value::Null, turn_id),
         }
     }
 
@@ -514,5 +720,209 @@ mod tests {
         gate.insert_pending("a".into(), approval("browser"));
         assert!(gate.resolve_pending("a").is_some());
         assert!(gate.resolve_pending("a").is_none());
+    }
+
+    /// O cartão é a última coisa que a pessoa lê antes de deixar um comando tocar
+    /// na máquina dela, e a linha que ele mostra nasce aqui, não na tela: o mapa
+    /// de pedidos do front vem de um evento que não sobrevive a reload. Um resumo
+    /// que escrevesse `chave=sk-…` transformaria a janela de aprovação no lugar
+    /// onde o segredo aparece.
+    #[test]
+    fn o_resumo_do_pedido_mascara_quem_fala_de_credencial() {
+        let pedido = serde_json::json!({
+            "comando": "ipconfig /all",
+            "chave_cifrada": "sk-VAI-QUEMAR-SE-APARECER",
+            "api_key": "outro-que-nao-pode-sair",
+        });
+        let linha = resumo_dos_argumentos(&pedido);
+        assert!(linha.contains("comando=ipconfig /all"), "{linha}");
+        assert!(linha.contains("api_key=•"), "{linha}");
+        assert!(linha.contains("chave_cifrada=•"), "{linha}");
+        assert!(!linha.contains("sk-VAI-QUEMAR"), "{linha}");
+        assert!(!linha.contains("outro-que-nao-pode-sair"), "{linha}");
+    }
+
+    /// Duas chamadas iguais têm de dar a mesma linha, senão a pessoa compara dois
+    /// cartões e vê dois pedidos diferentes. Daí a ordem por chave (o `Object` do
+    /// serde é um mapa sem ordem) e o teto, que é o que mantém o cartão na tela em
+    /// vez de empurrar os botões para fora dela.
+    #[test]
+    fn o_resumo_do_pedido_ordena_as_chaves_e_cabe_na_tela() {
+        let mut pedido = serde_json::Map::new();
+        for i in 0..40 {
+            pedido.insert(format!("zz_{i:02}"), serde_json::json!("valor-{i}"));
+            pedido.insert(format!("aa_{i:02}"), serde_json::json!([i, i + 1]));
+        }
+        let linha = resumo_dos_argumentos(&serde_json::Value::Object(pedido));
+        assert!(
+            linha.starts_with("aa_00=[0,1] · aa_01=[1,2] · aa_02="),
+            "{linha}"
+        );
+        assert_eq!(linha.chars().count(), LIMITE_RESUMO + 1, "{linha}");
+        assert!(linha.ends_with('…'), "{linha}");
+        let curto = resumo_dos_argumentos(&serde_json::json!({ "b": 2, "a": 1 }));
+        assert_eq!(curto, "a=1 · b=2");
+        assert_eq!(
+            resumo_dos_argumentos(&serde_json::json!({})),
+            String::new(),
+            "pedido sem argumento não enche o cartão de nada"
+        );
+    }
+
+    /// Nome de chave é um jeito de esconder; formato de valor é outro, e os dois não
+    /// se cobrem. Um `sk-…` dentro de um campo chamado `dados` não tem nada que o
+    /// entregue — e a linha precisa passar pela rubrica canônica, a mesma que protege
+    /// o prompt e o registro, senão o cartão viraria o buraco por onde a casa olha o
+    /// segredo que ela mesma esconde em todo o resto.
+    #[test]
+    fn o_resumo_rubrica_o_que_nao_tem_nome_de_segredo() {
+        let chave = "sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let linha = resumo_dos_argumentos(&serde_json::json!({
+            "dados": format!("a chave boa é {chave}"),
+        }));
+        assert!(!linha.contains(chave), "{linha}");
+        assert!(
+            linha.contains(crate::ai::segredo::MARCA),
+            "rubricar sem dizer que havia algo é apagar em silêncio: {linha}"
+        );
+    }
+
+    /// A outra porta: os argumentos que vão no evento e o cartão desenha chave por
+    /// chave. Aqui não há linha com teto — há a estrutura, então o que tem de valer é
+    /// descer por objeto e array, trocar por `•` o que tem nome de credencial e rubricar
+    /// o que tem forma, sem tocar no pedido bruto de quem decide executar.
+    #[test]
+    fn a_janela_recebe_os_argumentos_sem_segredo_em_cada_andar() {
+        let chave = "sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let bruto = serde_json::json!({
+            "caminho": "C:\\temp\\a.txt",
+            "token": "abc123",
+            "auth": { "bearer": chave },
+            "extra": [{ "senha": chave }, "sem-nada"],
+            "dados": format!("liga depois em {chave}"),
+            "tentativas": 3,
+        });
+        let antes = bruto.clone();
+        let tela = argumentos_mascarados(&bruto);
+        assert_eq!(tela["token"], "•");
+        assert_eq!(tela["caminho"], "C:\\temp\\a.txt", "o que decide não é segredo");
+        assert_eq!(tela["tentativas"], 3, "número não é texto para rubricar");
+        assert_eq!(
+            tela["auth"]["bearer"],
+            crate::ai::segredo::MARCA,
+            "segredo com formato e chave sem nome sai rubricado, não apagado: {}",
+            tela["auth"]["bearer"]
+        );
+        assert_eq!(tela["extra"][0]["senha"], "•");
+        assert_eq!(tela["extra"][1], "sem-nada");
+        let texto = tela["dados"].as_str().expect("string");
+        assert!(!texto.contains(chave), "{texto}");
+        assert!(texto.contains(crate::ai::segredo::MARCA), "{texto}");
+        assert_eq!(bruto, antes, "mascarar é cópia: o pedido de quem roda não muda");
+    }
+
+    /// O relógio da aprovação é a régua do cartão velho, não desta guarda: um pedido
+    /// igual que chega depois de o primeiro ter resolvido é uma chamada nova, e tem de
+    /// abrir ficha própria.
+    #[test]
+    fn a_mesma_chamada_nao_pende_duas_vezes() {
+        let mut gate = PermissionGate::new(AgentMode::Default);
+        let mesma = || {
+            let mut a = approval("browser");
+            a.empreonta = chave_do_pedido(
+                "browser",
+                "run",
+                &serde_json::json!({ "caminho": "C:/x", "n": 1 }),
+                None,
+            );
+            a
+        };
+        assert_eq!(gate.pendurar("a".into(), mesma()), None, "o primeiro é novo");
+        assert_eq!(
+            gate.pendurar("b".into(), mesma()),
+            Some("a".to_string()),
+            "a mesma entrega abriu ficha nova"
+        );
+        assert_eq!(gate.pending().count(), 1, "ficaram dois cartões de um pedido");
+    }
+
+    /// Desligar a duplicata sem ligar o radar: tudo o que diferencia dois pedidos de
+    /// verdade tem de continuar abrindo dois cartões. Conector, ferramenta, turno e cada
+    /// andar do argumento estão aqui de propósito.
+    #[test]
+    fn pedido_diferente_tem_cartao_novo() {
+        let bruto = serde_json::json!({ "caminho": "C:/x" });
+        let base = chave_do_pedido("browser", "run", &bruto, None);
+        let virgem = PermissionGate::new(AgentMode::Default);
+        let mut um = PermissionGate::new(AgentMode::Default);
+        let mut dois = PermissionGate::new(AgentMode::Default);
+        let por = |dito: String| {
+            let mut a = approval("browser");
+            a.empreonta = dito;
+            a
+        };
+        assert_eq!(um.pendurar("a".into(), por(base.clone())), None);
+        assert_eq!(
+            dois.pendurar("a".into(), por(base.clone())),
+            None,
+            "gate novo não conhecia o pedido"
+        );
+        for dito in [
+            chave_do_pedido("device", "run", &bruto, None),
+            chave_do_pedido("browser", "escrever", &bruto, None),
+            chave_do_pedido("browser", "run", &bruto, Some(7)),
+            chave_do_pedido("browser", "run", &serde_json::json!({ "caminho": "C:/y" }), None),
+            chave_do_pedido("browser", "run", &serde_json::json!({ "caminho": "C:/x", "n": 0 }), None),
+        ] {
+            assert_ne!(dito, base, "{dito} é o mesmo pedido disfarçado");
+            assert_eq!(
+                um.pendurar(dito.clone(), por(dito.clone())),
+                None,
+                "diferente foi tomado por duplicata"
+            );
+        }
+        assert_eq!(
+            virgem.pending().count(),
+            0,
+            "consultar duplicata não pode mexer em gate alheio"
+        );
+        assert_eq!(um.pending().count(), 6);
+    }
+
+    /// A chave é igualdade de texto, então a ordem que o modelo escreveu não pode
+    /// mudar a resposta. Array é o contrário: `[a,b]` e `[b,a]` são pedidos distintos,
+    /// e tratá-los como iguais recusaria uma chamada legítima.
+    #[test]
+    fn a_chave_canonica_ordena_objeto_e_preserva_array() {
+        let um = chave_do_pedido(
+            "browser",
+            "run",
+            &serde_json::json!({ "b": { "y": 2, "x": 1 }, "a": [1, 2] }),
+            Some(3),
+        );
+        let dois = chave_do_pedido(
+            "browser",
+            "run",
+            &serde_json::json!({ "a": [1, 2], "b": { "x": 1, "y": 2 } }),
+            Some(3),
+        );
+        assert_eq!(um, dois, "o mesmo objeto em outra ordem é outro pedido");
+        let trocado = chave_do_pedido(
+            "browser",
+            "run",
+            &serde_json::json!({ "a": [2, 1], "b": { "x": 1, "y": 2 } }),
+            Some(3),
+        );
+        assert_ne!(um, trocado, "inverter a ordem de um array é outra chamada");
+        assert_ne!(
+            um,
+            chave_do_pedido(
+                "browser",
+                "run",
+                &serde_json::json!({ "b": { "y": 2, "x": 1 }, "a": [1, 2] }),
+                Some(4),
+            ),
+            "turno não pode ser surdo"
+        );
     }
 }

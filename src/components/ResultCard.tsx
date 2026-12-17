@@ -30,6 +30,7 @@ const TIPOS_VISTA: Record<Vista["type"], true> = {
   notificacao: true,
   agenda: true,
   agentes: true,
+  parecer: true,
   resultado: true,
   bancoConexoes: true,
   bancoFontes: true,

@@ -152,7 +152,7 @@ defeito visível, não texto inventado.
 
 O inglês inverte o número para a frase ler natural (`3 passed`), o português não:
 o que os dois têm de igual é o conjunto de marcadores, e é só isso que o
-`os_placeholders_de_uma_chave_sao_os_mesmos_em_todo_idioma` (`idiomas.rs:173`)
+`os_placeholders_de_uma_chave_sao_os_mesmos_em_todo_idioma` (`idiomas.rs:188`)
 conferem. Inseridas em `locales/pt-BR.json` e `locales/en-US.json` como
 `atalhos`/`mencao` (seções novas, antes de `compactacao`) e como três entradas de
 `bancada` + uma de `conversa`.

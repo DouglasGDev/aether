@@ -15,6 +15,13 @@
 //! Como em `voz/ffi.rs`, as bibliotecas são abertas em tempo de execução: se as
 //! DLLs não estiverem ao lado do executável, o motor de GPU simplesmente não
 //! existe e o aplicativo segue com o motor de CPU.
+//!
+//! O `clippy::missing_safety_doc` só reconhece o cabeçalho em inglês (`# Safety`),
+//! e aqui o invariante do chamador é escrito em português (`# Segurança`) — por
+//! isso o lint está desligado neste arquivo, com substituto: o
+//! `contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` varre o crate
+//! inteiro e reclama de qualquer `pub unsafe` sem a seção no documento de cima.
+#![allow(clippy::missing_safety_doc)]
 
 use crate::idiomas::tr;
 use libloading::Library;
@@ -631,7 +638,13 @@ impl Ggml {
         Err(tr("erros.motorDllNaoEncontrada", &[("caminhos", &tentadas.join(", "))]))
     }
 
-    pub fn definir_aborte(&self, contexto: *mut c_void, cancel: Option<&AtomicBool>) {
+    /// Liga o cancelamento da biblioteca à bandeira do chamador: `None` desliga.
+    ///
+    /// # Segurança
+    /// Invariante do chamador: `contexto` é um contexto vivo deste processo, e
+    /// `cancel` aponta para um `AtomicBool` que vive até a geração terminar — a
+    /// biblioteca guarda o ponteiro e lê o byte depois, no fio do decode.
+    pub unsafe fn definir_aborte(&self, contexto: *mut c_void, cancel: Option<&AtomicBool>) {
         let (callback, data) = match cancel {
             Some(flag) => (Some(abortar as extern "C" fn(*mut c_void) -> bool), flag as *const AtomicBool as *mut c_void),
             None => (None, std::ptr::null_mut()),
@@ -768,7 +781,7 @@ impl Ggml {
     ///
     /// # Segurança
     /// Invariante do chamador: `modelo` veio de `carregar` e continua vivo.
-    pub fn dimensao_do_vetor(&self, modelo: *const c_void) -> usize {
+    pub unsafe fn dimensao_do_vetor(&self, modelo: *const c_void) -> usize {
         unsafe { (self.embd_saida)(modelo).max(0) as usize }
     }
 
@@ -777,7 +790,7 @@ impl Ggml {
     ///
     /// # Segurança
     /// Invariante do chamador: `ctx` é um contexto vivo deste processo.
-    pub fn agrupamento(&self, ctx: *const c_void) -> c_int {
+    pub unsafe fn agrupamento(&self, ctx: *const c_void) -> c_int {
         unsafe { (self.ler_agrupamento)(ctx) }
     }
 
@@ -787,7 +800,7 @@ impl Ggml {
     ///
     /// # Segurança
     /// Invariante do chamador: `modelo` veio de `carregar` e continua vivo.
-    pub fn usar_codificador(&self, modelo: *const c_void) -> bool {
+    pub unsafe fn usar_codificador(&self, modelo: *const c_void) -> bool {
         let tem_codificador = unsafe { (self.tem_codificador)(modelo) };
         // Um modelo que tem os dois (enc-dec) precisa de estados que a extração
         // de vetor não implementa: neste caminho ele é um decodificador, e é o
@@ -901,22 +914,38 @@ impl Ggml {
         Ok(ctx)
     }
 
-    pub fn liberar_contexto(&self, ctx: *mut c_void) {
+    /// Libera um contexto criado por [`Self::contexto`]. Chamar duas vezes no
+    /// mesmo handle é erro da biblioteca, não silêncio.
+    ///
+    /// # Segurança
+    /// Invariante do chamador: `ctx` veio de `contexto` e nunca foi liberado.
+    pub unsafe fn liberar_contexto(&self, ctx: *mut c_void) {
         unsafe { (self.liberar_contexto)(ctx) }
     }
 
-    pub fn liberar_modelo(&self, modelo: *mut c_void) {
+    /// Libera um modelo criado por [`Self::carregar`].
+    ///
+    /// # Segurança
+    /// Invariante do chamador: `modelo` veio de `carregar` e nunca foi liberado;
+    /// todo contexto aberto contra ele já foi liberado antes.
+    pub unsafe fn liberar_modelo(&self, modelo: *mut c_void) {
         unsafe { (self.liberar_modelo)(modelo) }
     }
 
     /// Janela que a biblioteca aceitou.
-    pub fn tamanho_contexto(&self, ctx: *const c_void) -> usize {
+    ///
+    /// # Segurança
+    /// Invariante do chamador: `ctx` é um contexto vivo deste processo.
+    pub unsafe fn tamanho_contexto(&self, ctx: *const c_void) -> usize {
         unsafe { (self.ler_n_ctx)(ctx) as usize }
     }
 
     /// Tokens máximos num único `llama_decode`, lidos da biblioteca: fatiar o
     /// prefill por outra conta daria lote rejeitado.
-    pub fn tamanho_lote(&self, ctx: *const c_void) -> usize {
+    ///
+    /// # Segurança
+    /// Invariante do chamador: `ctx` é um contexto vivo deste processo.
+    pub unsafe fn tamanho_lote(&self, ctx: *const c_void) -> usize {
         unsafe { (self.ler_n_batch)(ctx) as usize }
     }
 
@@ -926,7 +955,7 @@ impl Ggml {
     ///
     /// # Segurança
     /// Invariante do chamador: `modelo` veio de `carregar` e continua vivo.
-    pub fn vocabulario(&self, modelo: *const c_void) -> usize {
+    pub unsafe fn vocabulario(&self, modelo: *const c_void) -> usize {
         let vocab = unsafe { (self.vocabulario_do_modelo)(modelo) };
         if vocab.is_null() {
             return 0;
@@ -938,7 +967,7 @@ impl Ggml {
     ///
     /// # Segurança
     /// Invariante do chamador: `ctx` é um contexto vivo deste processo.
-    pub fn limpar_cache(&self, ctx: *mut c_void) {
+    pub unsafe fn limpar_cache(&self, ctx: *mut c_void) {
         let memoria = unsafe { (self.memoria)(ctx) };
         if memoria.is_null() {
             return;
@@ -973,7 +1002,7 @@ impl Ggml {
     ///
     /// # Segurança
     /// Invariante do chamador: `ctx` é um contexto vivo deste processo.
-    pub fn apagar_de(&self, ctx: *mut c_void, p0: usize) -> bool {
+    pub unsafe fn apagar_de(&self, ctx: *mut c_void, p0: usize) -> bool {
         let memoria = unsafe { (self.memoria)(ctx) };
         if memoria.is_null() {
             return false;
@@ -1007,7 +1036,11 @@ impl Ggml {
 
     /// Devolve a memória de um adaptador. Null é "não havia nada", e a
     /// biblioteca não tem um `free` tolerante a null.
-    pub fn liberar_adapter(&self, adaptador: *mut c_void) {
+    ///
+    /// # Segurança
+    /// Invariante do chamador: `adaptador` veio de `carregar_adapter` e nunca foi
+    /// liberado, e o modelo que o recebeu continua vivo.
+    pub unsafe fn liberar_adapter(&self, adaptador: *mut c_void) {
         if adaptador.is_null() {
             return;
         }

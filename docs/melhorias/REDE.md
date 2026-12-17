@@ -78,7 +78,7 @@ nenhuma delas é um endereço:
 }
 ```
 
-`a_ferramenta_declara_o_efeito_de_rede_e_nao_aceita_endereco` (`web.rs:2011`)
+`a_ferramenta_declara_o_efeito_de_rede_e_nao_aceita_endereco` (`web.rs:2024`)
 pinha o nome, o efeito `Rede`, as duas chaves na ordem, a ausência de `url` e de
 `endereco`, `additionalProperties: false` e o teto 5. O teto também é aplicado no
 código, não só declarado: `pedido.unwrap_or(MAX_RESULTADOS).clamp(1, MAX_RESULTADOS)` (`web.rs:962`).
@@ -101,7 +101,7 @@ allowlist que o usuário edita deixa de ser allowlist.
 Os dois são terceiros e nada aqui verifica o que eles respondem; por isso o
 cartão diz de onde os bytes vieram (item 7). `a_lista_de_hosts_e_a_que_o_codigo_usa`
 (`web.rs:2030`) amarra a lista exibida no cartão à lista usada no código, e
-`o_limite_do_pedido_e_o_teto_da_ferramenta` (`web.rs:1846`) confere que o limite
+`o_limite_do_pedido_e_o_teto_da_ferramenta` (`web.rs:1858`) confere que o limite
 pedido vira `gsrlimit` no pedido.
 
 ## 4. O validador: cada regra, o teste que a pinça
@@ -141,7 +141,7 @@ juntas fecham o vão do rebinding.
   resposta **inteira** ao passar do teto: HTML cortado no meio produziria um
   resultado pela metade, e resultado pela metade apresentado como resultado é a
   ferramenta mentindo duas vezes. Prova:
-  `o_corpo_para_no_teto_e_nao_devolve_pela_metade` (`web.rs:1856`; mutação:
+  `o_corpo_para_no_teto_e_nao_devolve_pela_metade` (`web.rs:1868`; mutação:
   `> self.teto` → `> self.teto * 2`).
 - `PRAZO_PEDIDO = 8 s`, `PRAZO_CONEXAO = 4 s`, `PRAZO_GERAL = 15 s`
   (`web.rs:91-97`). O de parede é **menor** que a soma dos prazos por requisição
@@ -163,7 +163,7 @@ todos os outros arquivos do aplicativo.
   inicial, sem exigir que a pessoa abra as configurações. `{"ativa": false}`
   continua sendo a escolha explícita para desligá-la. Arquivo ilegível → `false`
   **com aviso no stderr**, sem converter corrupção em permissão. Provas:
-  `sem_arquivo_a_rede_fica_ativa_por_padrao` (`web.rs:1957`),
+  `sem_arquivo_a_rede_fica_ativa_por_padrao` (`web.rs:1969`),
   `um_rede_json_quebrado_devolve_desligado_e_o_motivo` (`:1969`),
   `a_escolha_do_arquivo_e_a_escolha_da_ferramenta` (`:1999`),
   `ligar_e_desligar_fica_no_disco` (`:1982`, que também confere que o `.tmp` não
@@ -175,8 +175,8 @@ todos os outros arquivos do aplicativo.
   arquivo que o catálogo leu.
 - Três travas independentes: o arquivo, o catálogo (`catalogo()` →
   `catalogo_com_rede`, `local/mod.rs:117`) e a execução (`buscar_com` cai em
-  `buscar_na`, que recusa antes de ler argumento — `web.rs:923`, `:955-957`).
-  `a_rede_explicitamente_desligada_recusa_a_ferramenta` (`web.rs:2042`) e
+  `buscar_na`, que recusa antes de ler argumento — `web.rs:929`, `:958-960`).
+  `a_rede_explicitamente_desligada_recusa_a_ferramenta` (`web.rs:2055`) e
   `chamar_a_rede_pelo_nome_com_a_porta_desligada_devolve_a_recusa`
   (`local/mod.rs:529`) conferem as duas últimas;
   `a_rede_ligada_e_a_unica_ferramenta_que_entre_e_saia_do_catalogo`
@@ -185,16 +185,16 @@ todos os outros arquivos do aplicativo.
 
 ## 7. O cartão diz de onde os bytes vieram
 
-`saida()` (`web.rs:1552-1604`) abre a vista com a linha de proveniência
+`saida()` (`web.rs:1564-1616`) abre a vista com a linha de proveniência
 (`rede.origem` / `rede.foraDaMaquina` + a lista real de hosts, `linha_proveniencia` em
-`web.rs:1609`) e o texto que o modelo recebe abre com `rede.aviso` (`web.rs:1558`,
-aplicado em `web.rs:1581`). Cada linha do resultado carrega
+`web.rs:1621`) e o texto que o modelo recebe abre com `rede.aviso` (`web.rs:1570`,
+aplicado em `web.rs:1593`). Cada linha do resultado carrega
 o host junto do título. Um nome de host velho no cartão é impossível: a linha é
 montada de `hosts_permitidos()`.
 
 ## 8. As trinta e uma chaves publicadas da porta de saída
 
-`CONTRIBUTING.md:42-45` exige paridade, e `idiomas.rs:384` (`chaves_pedidas`) varre o fonte atrás de
+`CONTRIBUTING.md:42-45` exige paridade, e `idiomas.rs:385` (`chaves_pedidas`) varre o fonte atrás de
 `tr("literal")`, e o teste `toda_chave_pedida_pelo_codigo_existe_em_todo_idioma`
 (`idiomas.rs:250`) cobra texto em todo idioma. Toda frase visível desta frente sai
 por `frase()` / `erro()` (`web.rs:241-250`), que montam a chave em tempo de
@@ -202,9 +202,9 @@ execução — a mesma saída que `campo()` e `ferramenta()` já usam para famí
 compostas — e as trinta e uma chaves abaixo foram publicadas nas duas pastas na mesma
 roda em que o texto foi escrito. A tabela é o espelho do catálogo, não um dossiê
 do que falta: `local/web.rs` tem a lista em `CHAVES` (`web.rs:2073`) e o teste
-`toda_chave_de_rede_tem_texto_em_todo_idioma` (`web.rs:2108`) roda e confere,
+`toda_chave_de_rede_tem_texto_em_todo_idioma` (`web.rs:2116`) roda e confere,
 chave por chave, que `idiomas::tem_texto` responde verdadeiro nos dois idiomas.
-Uma chave montada por `format!` cai fora da varredura de `idiomas.rs:384`, então
+Uma chave montada por `format!` cai fora da varredura de `idiomas.rs:385`, então
 `CHAVES` é o único censo que existe para esta família — e o teste é o que impede
 o censo de ficar velho. A guarda anterior, que proibia chave literal no fonte,
 foi retirada de propósito: publicada a tabela, uma chave literal é um pedido que
@@ -317,14 +317,14 @@ todas as mutações ativas de uma vez, e cada mutação tem o seu nome:
 
 O último par não foi uma mutação artificial: ele aconteceu de verdade durante a
 frente, quando dois comentários deste arquivo continham a forma `tr("literal")`
-e o varredor de `idiomas.rs:384` (`chaves_pedidas`) os leu como pedido de chave. A prova de que a
+e o varredor de `idiomas.rs:385` (`chaves_pedidas`) os leu como pedido de chave. A prova de que a
 paridade alcança esta frente está no vermelho que ela já causou. Com a tabela
 publicada, a guarda que existia para segurar a chave até o catálogo chegar foi
 retirada — e o que a substitui é mais forte, não menos: o varredor do catálogo
 continua cobrando toda chave literal, só que agora ele tem texto para cobrar.
 
 A cobrança foi re-medida nesta roda, com a chave escrita de propósito dentro de
-`linha_proveniencia` (`web.rs:1609`, ali mesmo onde o §7 aponta) — uma função de produção, não um teste:
+`linha_proveniencia` (`web.rs:1621`, ali mesmo onde o §7 aponta) — uma função de produção, não um teste:
 
 ```text
 $ cd "C:/Aether AI/src-tauri" && cargo test --lib idiomas
@@ -441,7 +441,7 @@ recorte dela: 34 casos, todos verdes, e o vermelho nomeado de cada mutação do 
 Roda nova sobre a mesma porta, escrita pelo maintenedor depois de `8f5d4ab`. O
 que mudou, com o arquivo lido:
 
-- **As fontes correm juntas.** `coletar_em_paralelo` (`local/web.rs:878`) com
+- **As fontes correm juntas.** `coletar_em_paralelo` (`local/web.rs:884`) com
   `TETO_SIMULTANEOS = 4` (`:113`) e `PRAZO_FONTE = 12 s` por fonte (`:105`): a
   latência de uma busca deixa de ser a soma das latências, e uma fonte muda não
   segura as outras. Os três casos têm nome: `as_fontes_rodam_juntas_e_cada_uma_tem_o_prazo_dele`,
@@ -460,8 +460,8 @@ que mudou, com o arquivo lido:
 - **O charset foi lido, não suposto.** `JANELA_CHARSET = 2048` (`:128`),
   `corpo_para_texto` (`:1311`) e `rotulo_charset` (`:1332`): a página sem etiqueta em
   latin-1 chega com os acentos inteiros, e o UTF-8 válido continua UTF-8.
-- **Existe interruptor.** `rede_estado` e `rede_ajustar` (`commands.rs:2249`,
-  `:2261`) gravam no mesmo `state.rede_path` que `web::carregar` lê na abertura —
+- **Existe interruptor.** `rede_estado` e `rede_ajustar` (`commands.rs:3697`,
+  `:3709`) gravam no mesmo `state.rede_path` que `web::carregar` lê na abertura —
   não há segunda cópia da escolha — e `rede_ajustar` chama
   `manager.recarregar_embutido()` porque a ferramenta `buscar_na_web` entra ou sai
   do catálogo que o modelo lê. A folha é `src/components/RedeDialog.tsx`, aberta
@@ -576,38 +576,38 @@ parseada e ranqueada, é uma resposta. Continua sem medição o resto do §10.
 - `PASSO_PARADA` = 50 ms (`web.rs:109`): o intervalo com que a espera pergunta de
   novo. Cinquenta milésimos porque o `Parar` tem de sumir do mapa num piscar, e o
   custo de perguntar é uma leitura atômica.
-- `ate_parada` (`web.rs:815`) vira o «já pode parar» em futuro, e **lê antes do
+- `ate_parada` (`web.rs:821`) vira o «já pode parar» em futuro, e **lê antes do
   primeiro tick**. Essa ordem é a metade que ninguém vê: num `select!` enviesado o
   ramo que devolve `Ready` fecha os outros **sem polí-los**, e o primeiro `poll` da
   viagem é exatamente onde o `reqwest` abriria o soquete. Ler depois do tick — que
   foi o que este arquivo escreveu primeiro — deixa o pedido sair e só depois o
   derruba. O mutante A abaixo é esta linha fora do lugar.
-- `correndo_com_parada` (`web.rs:831`) corre a viagem e a parada lado a lado, com
+- `correndo_com_parada` (`web.rs:837`) corre a viagem e a parada lado a lado, com
   `biased` para a parada ganhar o `poll` empatado. É o mesmo desenho de
-  `bloqueante_cancelavel` (`mcp/execucao.rs:325`): o trabalho entra por parâmetro,
+  `bloqueante_cancelavel` (`mcp/execucao.rs:490`): o trabalho entra por parâmetro,
   então a corrida é conferível sem rede.
-- `ColetorReal::coletar` (`web.rs:853`) passa a parada para dentro do
-  `block_on` (`web.rs:869`), e o ramo sem runtime devolve `Ok` em vez de `Err` — a
+- `ColetorReal::coletar` (`web.rs:859`) passa a parada para dentro do
+  `block_on` (`web.rs:875`), e o ramo sem runtime devolve `Ok` em vez de `Err` — a
   recusa por fonte é o caminho de sempre, não um erro da chamada.
-- `buscar_na` confere a parada **antes** da escolha do disco (`web.rs:952`): um
+- `buscar_na` confere a parada **antes** da escolha do disco (`web.rs:958`): um
   turno morto não precisa saber se a rede estava ligada, e a ordem dá o fio por
   onde o teste da porta entra sem mexer no estado global.
-- A porta pública ganhou a forma com parada: `buscar` (`web.rs:916`) recebe
-  `Option<Parada>`, `buscar_com` (`web.rs:923`) é a chamada de teste sem ela, e
-  `buscar_com_parada` (`web.rs:930`) é a forma completa. O dispatch passa o
+- A porta pública ganhou a forma com parada: `buscar` (`web.rs:922`) recebe
+  `Option<Parada>`, `buscar_com` (`web.rs:929`) é a chamada de teste sem ela, e
+  `buscar_com_parada` (`web.rs:936`) é a forma completa. O dispatch passa o
   predicado no mesmo braço do `cmd` (`local/mod.rs:382`).
 
 ### Os sete testes, e o que cada um segura
 
 | teste | onde | o que não se prova sem ele |
 | --- | --- | --- |
-| `a_parada_acendida_no_meio_da_viagem_corta_a_viagem` | `web.rs:2801` | a leitura acontece mais de uma vez durante a espera, não só na entrada |
-| `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar` | `web.rs:2815` | a viagem não é polida nenhuma vez — é no primeiro `poll` que ela fala com o mundo |
-| `a_parada_baixa_deixa_a_viagem_chegar` | `web.rs:2837` | a corrida não engole a resposta de quem não parou |
-| `sem_parada_a_viagem_nao_e_disputada` | `web.rs:2853` | o ramo `None` de `correndo_com_parada` devolve o valor da viagem |
-| `a_parada_do_turno_chega_ato_o_coletor` | `web.rs:2867` | o `Arc` do turno é o mesmo que o coletor recebe (`Arc::ptr_eq`), não um `None` trocado no caminho |
-| `a_parada_acendida_depois_da_entrada_corta_antes_do_soquete` | `web.rs:2889` | o `ColetorReal` de verdade obedece: duas leituras, a viagem nem polida, `pedidoCancelado` |
-| `o_parar_do_turno_chega_a_busca_web` | `local/mod.rs:559` | o fio atravessa o `match` de `local::executar`, que é por onde o turno chama |
+| `a_parada_acendida_no_meio_da_viagem_corta_a_viagem` | `web.rs:2875` | a leitura acontece mais de uma vez durante a espera, não só na entrada |
+| `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar` | `web.rs:2889` | a viagem não é polida nenhuma vez — é no primeiro `poll` que ela fala com o mundo |
+| `a_parada_baixa_deixa_a_viagem_chegar` | `web.rs:2911` | a corrida não engole a resposta de quem não parou |
+| `sem_parada_a_viagem_nao_e_disputada` | `web.rs:2927` | o ramo `None` de `correndo_com_parada` devolve o valor da viagem |
+| `a_parada_do_turno_chega_ato_o_coletor` | `web.rs:2941` | o `Arc` do turno é o mesmo que o coletor recebe (`Arc::ptr_eq`), não um `None` trocado no caminho |
+| `a_parada_acendida_depois_da_entrada_corta_antes_do_soquete` | `web.rs:2963` | o `ColetorReal` de verdade obedece: duas leituras, a viagem nem polida, `pedidoCancelado` |
+| `o_parar_do_turno_chega_a_busca_web` | `local/mod.rs:778` | o fio atravessa o `match` de `local::executar`, que é por onde o turno chama |
 
 A divisão é a mesma da M6: o coletor falso devolve na hora, então ele prova o
 caminho do predicado (`ptr_eq`) mas não pode provar a espera; o coletor de
@@ -620,7 +620,7 @@ sozinho.
 | mutante | a linha trocada | onde morreu |
 | --- | --- | --- |
 | A | `ate_parada` lê depois do primeiro tick | `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`: `a parada estava ligada: "chegou"` (`web.rs:2828`), e `a_parada_baixa_deixa_a_viagem_chegar`: «a parada nem foi olhada» (`web.rs:2849`) |
-| B | `buscar_na` chama `coletar(&alvos, maximo, None)` | `a_parada_do_turno_chega_ato_o_coletor` (`web.rs:2881`) e a de porta (`web.rs:2907`), com a rede respondendo em 1,16 s |
+| B | `buscar_na` chama `coletar(&alvos, maximo, None)` | `a_parada_do_turno_chega_ato_o_coletor` (`web.rs:2941`) e a de porta (`web.rs:2907`), com a rede respondendo em 1,16 s |
 | C | `ColetorReal` sem `correndo_com_parada` | `a_parada_acendida_depois_da_entrada_corta_antes_do_soquete` — o transcript do defeito acima |
 | D | `local/mod.rs:382` passa `None` | `o_parar_do_turno_chega_a_busca_web`: `left: "A busca na web está desligada: ligue em Configurações › Rede"`, `right: "pedido cancelado"` (`local/mod.rs:570`) |
 | E | `ate_parada` lê uma vez e dorme para sempre | `a_parada_acendida_no_meio_da_viagem_corta_a_viagem`, depois de `finished in 60.01s` — o sono de 60 s inteiro, que é a medida de «não cortou» |
@@ -649,6 +649,28 @@ manhã. Re-derivados um a um contra a árvore desta roda:
 | `web.rs:2005-2037` (`CHAVES`) | `web.rs:2073-2105` |
 | `web.rs` com 2688 linhas | 2917 linhas |
 | `mcp/execucao.rs:319` / `:758` (BANCOS, CONC3) | `:325` / `:764` — derivação da M6, já corrigida lá |
+
+**Passada de 2026-12-17.** A tabela acima é o ledger do dia em que foi medida e não se
+reescreve; os números do corpo do dossiê, sim. `local/web.rs` tem hoje **2991** linhas (eram
+2917), `local/mod.rs` **1023**, `commands.rs` **5010**, `mcp/execucao.rs` **1351**, `idiomas.rs`
+**577**. Batidos um a um e trocados no corpo, não na tabela: `ate_parada` `:821`,
+`correndo_com_parada` `:837`, `ColetorReal::coletar` `:859`, a chamada de `block_on` `:875`,
+`coletar_em_paralelo` `:884`, `buscar` `:922`, `buscar_com` `:929`, `buscar_com_parada` `:936`,
+a conferência da parada dentro de `buscar_na` `:958` (a recusa em si, `:958-960`),
+`chave_de_url` `:1036`, `escolher_resultados` `:1133`, `saida()` `:1564-1616`, o `aviso` lido
+em `saida()` `:1570` e aplicado no texto `:1593`, `linha_proveniencia` `:1621`,
+`chaves_pedidas` (`idiomas.rs`) `:385`, `bloqueante_cancelavel` (`mcp/execucao.rs`) `:490`,
+`rede_estado` (`commands.rs`) `:3697` e `rede_ajustar` `:3709`. Os testes andaram juntos:
+`a_ferramenta_declara_o_efeito_de_rede_e_nao_aceita_endereco` `:2024`,
+`o_limite_do_pedido_e_o_teto_da_ferramenta` `:1858`, `o_corpo_para_no_teto_e_nao_devolve_pela_metade`
+`:1868`, `sem_arquivo_a_rede_fica_ativa_por_padrao` `:1969`, `a_rede_explicitamente_desligada_recusa_a_ferramenta`
+`:2055`, `toda_chave_de_rede_tem_texto_em_todo_idioma` `:2116`, e os sete da porta de parada
+`2875`/`2889`/`2911`/`2927`/`2941`/`2963` com `o_parar_do_turno_chega_a_busca_web` em
+`local/mod.rs:778`. Instrumento: `scratch/acerta-ponteiros.py` (nomes de teste, só quando o
+símbolo mora num lugar só e a âncora está colada no nome) e `scratch/acerta-mapa.py` (ajuda,
+lista à mão com o que cada ponteiro significa). O que sobrou de marcado no
+`scratch/confere-ponteiros.py` são linhas de tabela — os mutantes de §14 e o ledger acima —,
+que registram a medição daquele dia e por isso não foram tocadas.
 
 As linhas do corpo (§1 a §13) foram reescadas contra a árvore nova por instrumento
 (`scratch/rederivar_ponteiro.py`): o mapa de linhas sai de `difflib`, e só uma

@@ -57,8 +57,6 @@ import type {
   ServindoOpencode,
   Braco,
   PreferenciasOpencode,
-  CensoOpencode,
-  ProvaOpencode,
   CadeiaOpencode,
   EstadoRede,
   EstadoVoz,
@@ -98,6 +96,13 @@ import type {
   TurnOutcome,
   VozEvento,
 } from "./types";
+
+// A escuta `ide-terminal` é uma só para a página inteira. O painel da casca entra e
+// sai com a barra de baixo, e desligar o listener na saída fazia os quadros que o
+// leitor do PTY já tinha emitido baterem num id de callback que a WebView esqueceu
+// — o runtime Tauri avisa disso no console. Assinar e soltar mexe só no conjunto.
+const assinantesDoTerminal = new Set<(sinal: SinalDeTerminal) => void>();
+let escutaDoTerminal: Promise<unknown> | null = null;
 
 export const api = {
   listConnectors: () => invoke<Connector[]>("list_connectors"),
@@ -217,8 +222,22 @@ export const api = {
     invoke<void>("terminal_redimensionar", { sessao, colunas, linhas }),
   terminalFechar: (sessao: string) => invoke<boolean>("terminal_fechar", { sessao }),
   terminalListar: () => invoke<SessaoDeTerminal[]>("terminal_listar"),
-  terminalOuvir: (aoSinal: (sinal: SinalDeTerminal) => void) =>
-    listen<SinalDeTerminal>("ide-terminal", (evento) => aoSinal(evento.payload)),
+  terminalOuvir: (aoSinal: (sinal: SinalDeTerminal) => void) => {
+    assinantesDoTerminal.add(aoSinal);
+    if (!escutaDoTerminal) {
+      escutaDoTerminal = listen<SinalDeTerminal>("ide-terminal", (evento) => {
+        for (const assinante of assinantesDoTerminal) assinante(evento.payload);
+      }).catch((erro) => {
+        // Sem isso a página ficaria presa numa promessa recusada e nunca tentaria de novo.
+        escutaDoTerminal = null;
+        assinantesDoTerminal.clear();
+        throw erro;
+      });
+    }
+    return escutaDoTerminal.then(() => () => {
+      assinantesDoTerminal.delete(aoSinal);
+    });
+  },
   // O git da IDE: a CLI do sistema responde, então o `.gitconfig`, o
   // credential helper e os hooks do dono continuam valendo.
   gitEstado: () => invoke<EstadoGit>("git_estado"),
@@ -239,7 +258,6 @@ export const api = {
   // dito quando o resto ficou de fora.
   ideVigiaLigar: () => invoke<SituacaoDoVigia>("ide_vigia_ligar"),
   ideVigiaDesligar: () => invoke<SituacaoDoVigia>("ide_vigia_desligar"),
-  ideVigiaEstado: () => invoke<SituacaoDoVigia>("ide_vigia_estado"),
   ideVigiaOuvir: (aoLote: (lote: LoteDoVigia) => void) =>
     listen<LoteDoVigia>("ide-vigia", (evento) => aoLote(evento.payload)),
   ligacoesObter: () => invoke<EstadoLigacoes>("ligacoes_obter"),
@@ -281,8 +299,6 @@ export const api = {
   opencodePreferencias: () => invoke<PreferenciasOpencode>("opencode_preferencias"),
   opencodeBracoEscolher: (braco: Braco) =>
     invoke<PreferenciasOpencode>("opencode_braco_escolher", { braco }),
-  opencodeCatalogar: () => invoke<CensoOpencode>("opencode_catalogar"),
-  opencodeProvar: () => invoke<ProvaOpencode>("opencode_provar"),
   opencodeBinarioApontar: (caminho: string) =>
     invoke<DescobertaOpencode>("opencode_binario_apontar", { caminho }),
   opencodeCadeia: () => invoke<CadeiaOpencode>("opencode_cadeia"),

@@ -59,29 +59,140 @@ fn receber(recebe: &mpsc::Receiver<(Vec<u8>, bool)>) -> (Vec<u8>, bool, bool) {
 
 /// O console do Windows escreve na página de códigos local, não em UTF-8. Sem
 /// esta troca o acento de um `dir` viraria caractere de substituição.
-fn decodificar(bruto: &[u8]) -> String {
+///
+/// A página que manda é a **OEM**, e não a de ANSI do Windows: é nela que o
+/// `cmd` grava a própria mensagem de erro. Numa máquina em português a OEM é a
+/// 850, onde `0xC6` é «ã», enquanto a 1252 guarda «Æ» nesse lugar — por isso um
+/// «não é reconhecido» do `cmd` chegava à tela como `nÆo ‚ reconhecido`, ilegível
+/// para a pessoa e para o modelo que lia o erro da ferramenta. UTF-8 vem antes
+/// porque toda ferramenta moderna já escreve assim; a consulta ao sistema vem
+/// depois porque é a página da máquina que decide o resto, e ela muda de PC para
+/// PC (437, 850, 932, 65001).
+///
+/// É a mão de todo texto que sai de um programa de console desta máquina: o
+/// `ipconfig` e o `tasklist` de `system_utils.rs` escrevem na mesma página, e o
+/// `reg query` também.
+#[cfg(windows)]
+pub(crate) fn decodificar_console(bruto: &[u8]) -> String {
+    use windows::Win32::Globalization::{GetOEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    if let Ok(texto) = std::str::from_utf8(bruto) {
+        return texto.to_string();
+    }
+    let pagina = unsafe { GetOEMCP() };
+    let largo = unsafe {
+        let medido =
+            MultiByteToWideChar(pagina, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bruto, None);
+        if medido <= 0 {
+            return encoding_rs::WINDOWS_1252.decode(bruto).0.into_owned();
+        }
+        let mut largo = vec![0u16; medido as usize];
+        let escrito =
+            MultiByteToWideChar(pagina, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bruto, Some(&mut largo));
+        if escrito <= 0 {
+            return encoding_rs::WINDOWS_1252.decode(bruto).0.into_owned();
+        }
+        largo.truncate(escrito as usize);
+        largo
+    };
+    String::from_utf16_lossy(&largo)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn decodificar_console(bruto: &[u8]) -> String {
     match std::str::from_utf8(bruto) {
         Ok(texto) => texto.to_string(),
         Err(_) => encoding_rs::WINDOWS_1252.decode(bruto).0.into_owned(),
     }
 }
 
+/// A árvore do comando, segurada por um job object do próprio Windows.
+///
+/// O `taskkill /T /F` era a mão de antes, e ela falha calada: a ferramenta mata um a um
+/// e aborta no primeiro processo que não consegue derrubar — medido nesta máquina com
+/// código 255 e o `cmd` de baixo escrevendo cento e vinte e seis linhas depois de o
+/// corte ter «dado certo». O job é a garantia do kernel: ele tem a lista dos processos
+/// que nasceram ali dentro, e `TerminateJobObject` derruba a lista inteira.
+///
+/// Fechar a alça sem terminar o job não mata ninguém, e isso é escolhido de propósito:
+/// um comando que deixou um servidor de pé não deve morrer só porque a ferramenta
+/// terminou bem. O corte acontece no Parar e no prazo, não na volta boa.
 #[cfg(windows)]
-fn encerrar(filho: &mut Child) {
-    use std::os::windows::process::CommandExt;
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &filho.id().to_string()])
-        .creation_flags(SEM_JANELA)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+pub(crate) struct Arvore {
+    alca: Option<windows::Win32::Foundation::HANDLE>,
+}
+
+#[cfg(windows)]
+impl Arvore {
+    /// Prende o filho recém-nascido no job. Sem job quando o sistema não permite — o
+    /// caso raro é o processo-mãe estar num job que recusa ninho: aí o corte fica no
+    /// `filho.kill()` de sempre e a árvore do `cmd` continua viva, como continuava.
+    pub(crate) fn amarrar(pid: u32) -> Self {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+
+        let job = match unsafe { CreateJobObjectW(None, PCWSTR::null()) } {
+            Ok(alca) if !alca.is_invalid() => alca,
+            _ => return Self { alca: None },
+        };
+        let preso = match unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) } {
+            Ok(processo) if !processo.is_invalid() => {
+                let resultado = unsafe { AssignProcessToJobObject(job, processo) };
+                let _ = unsafe { CloseHandle(processo) };
+                resultado
+            }
+            _ => Err(windows::core::Error::from_thread()),
+        };
+        if preso.is_err() {
+            let _ = unsafe { CloseHandle(job) };
+            return Self { alca: None };
+        }
+        Self { alca: Some(job) }
+    }
+
+    /// Derruba o job inteiro: o `cmd` e tudo que ele botou no mundo depois disso.
+    pub(crate) fn cortar(&self) {
+        use windows::Win32::System::JobObjects::TerminateJobObject;
+        if let Some(job) = self.alca {
+            let _ = unsafe { TerminateJobObject(job, 1) };
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Arvore {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        if let Some(job) = self.alca {
+            let _ = unsafe { CloseHandle(job) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) struct Arvore;
+
+#[cfg(not(windows))]
+impl Arvore {
+    pub(crate) fn amarrar(_pid: u32) -> Self {
+        Self
+    }
+    pub(crate) fn cortar(&self) {}
+}
+
+#[cfg(windows)]
+fn encerrar(filho: &mut Child, arvore: &Arvore) {
+    arvore.cortar();
     let _ = filho.kill();
     let _ = filho.wait();
 }
 
 #[cfg(not(windows))]
-fn encerrar(filho: &mut Child) {
+fn encerrar(filho: &mut Child, arvore: &Arvore) {
+    let _ = arvore;
     let _ = filho.kill();
     let _ = filho.wait();
 }
@@ -119,13 +230,23 @@ pub fn executar_com_parada(
 
     let mut programa = if cfg!(windows) {
         let mut c = Command::new("cmd");
-        c.args(["/C", &comando]);
+        c.arg("/C");
         c
     } else {
         let mut c = Command::new("sh");
         c.args(["-c", &comando]);
         c
     };
+    // A linha do `cmd` entra crua, e não por `arg`: o Rust escapa cada aspa
+    // interna com backslash e o `cmd` repassa o backslash ao filho, então
+    // `findstr /c:"um dois"` chegava como três nomes de arquivo e
+    // `powershell -Command "..."` como um programa chamado `\"powershell`.
+    // No `sh` não há essa camada: o argumento é um só e vai inteiro.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        programa.raw_arg(&comando);
+    }
     programa
         .current_dir(&pasta)
         .stdin(Stdio::null())
@@ -141,6 +262,7 @@ pub fn executar_com_parada(
     let mut filho = programa
         .spawn()
         .map_err(|e| anyhow!(tr("erros.falhaExecutar", &[("detalhe", &e.to_string())])))?;
+    let arvore = Arvore::amarrar(filho.id());
 
     let tubo_saida = drenar(filho.stdout.take().expect("saída criada como tubo"));
     let tubo_erro = drenar(filho.stderr.take().expect("erro criado como tubo"));
@@ -157,19 +279,19 @@ pub fn executar_com_parada(
                 // distingue de uma checagem na entrada, que só adiaria a ida.
                 if parada.as_ref().is_some_and(|parada| parada()) {
                     cancelou = true;
-                    encerrar(&mut filho);
+                    encerrar(&mut filho, &arvore);
                     break None;
                 }
                 if inicio.elapsed() >= prazo {
                     estourou = true;
-                    encerrar(&mut filho);
+                    encerrar(&mut filho, &arvore);
                     break None;
                 }
                 std::thread::sleep(PASSO);
             }
             Err(e) => {
                 falha = Some(e.to_string());
-                encerrar(&mut filho);
+                encerrar(&mut filho, &arvore);
                 break None;
             }
         }
@@ -186,8 +308,8 @@ pub fn executar_com_parada(
     let (bruto_erro, corte_erro, perda_erro) = receber(&tubo_erro);
     let duracao = inicio.elapsed().as_millis() as u64;
 
-    let saida = decodificar(&bruto_saida).trim_end().to_string();
-    let erros = decodificar(&bruto_erro).trim_end().to_string();
+    let saida = decodificar_console(&bruto_saida).trim_end().to_string();
+    let erros = decodificar_console(&bruto_erro).trim_end().to_string();
     let codigo = estado.and_then(|e| e.code());
     let incompleto = perda_saida || perda_erro;
 
@@ -204,6 +326,16 @@ pub fn executar_com_parada(
     }
     if let Some(codigo) = codigo {
         para_modelo.push_str(&tr("cartao.codigoSaida", &[("n", &codigo.to_string())]));
+        para_modelo.push('\n');
+    }
+    // O `raw_arg` de cima leva a linha como ela é, e um `\"` escrito pelo pedido é
+    // literal para o `cmd`: ele sai procurando um programa chamado `"dir …"`. O erro
+    // do `cmd` diz que não reconhece as próprias aspas, mas não diz por quê — esta
+    // linha fecha o ciclo no turno do tropeço em vez de deixar o modelo repetir a
+    // mesma escrita volta após volta. Só na falha: dentro de um `powershell -Command`
+    // o `\"` é aspa legítima, e a dica ali seria mentira.
+    if cfg!(windows) && codigo.is_some_and(|c| c != 0) && comando.contains("\\\"") {
+        para_modelo.push_str(&tr("erros.comandoAspasEscapadas", &[]));
         para_modelo.push('\n');
     }
     if estourou {
@@ -284,6 +416,136 @@ mod tests {
             }
             outra => panic!("vista errada: {outra:?}"),
         }
+    }
+
+    /// A aspa que o modelo escreve é a aspa que o filho tem de receber. Passar a
+    /// linha por `arg` faz o Rust escapar cada aspa interna com backslash, e o
+    /// `cmd` não desfaz isso: o `findstr` passa a ver três arquivos e o `echo`
+    /// devolve `\"um dois\"`. Foi assim que uma rodada inteira de comandos do
+    /// `powershell -Command "..."` morreu em falso na máquina do dono.
+    #[test]
+    #[cfg(windows)]
+    fn a_aspa_do_comando_chega_como_aspa_ao_filho() {
+        let (pastas, guarda) = pasta();
+        std::fs::write(guarda.0.join("linha dupla.txt"), "um dois\n").expect("escrevi");
+        let dito = rodar(&pastas, "echo \"um dois\"");
+        match &dito.vista {
+            Vista::Comando { saida: texto, .. } => {
+                assert_eq!(texto.trim(), "\"um dois\"", "{texto:?}");
+            }
+            outra => panic!("vista errada: {outra:?}"),
+        }
+        let achado = rodar(&pastas, "findstr /c:\"um dois\" \"linha dupla.txt\"");
+        match &achado.vista {
+            Vista::Comando { codigo, saida: texto, .. } => {
+                assert_eq!(*codigo, Some(0), "{texto}");
+                assert!(texto.contains("um dois"), "{texto}");
+            }
+            outra => panic!("vista errada: {outra:?}"),
+        }
+    }
+
+    /// A outra ponta do `raw_arg`: um `\"` escrito no pedido chega literal ao `cmd`, que
+    /// sai procurando um programa chamado `"dir …"` e devolve «não é reconhecido» sem
+    /// dizer por quê. Medido na janela do dono: o modelo repetiu a mesma linha escapada
+    /// volta após volta porque o erro não lhe dava o defeito da escrita. A dica entra
+    /// com a falha, e só com ela — a mesma barra dentro de um comando que dá certo
+    /// (`echo a\"b`, um `powershell -Command "…\"…\"…"`) não recebe sermão de graça.
+    #[test]
+    #[cfg(windows)]
+    fn a_aspa_escapada_por_barra_recebe_a_dica_so_quando_a_linha_falha() {
+        let (pastas, _guarda) = pasta();
+        let dica = tr("erros.comandoAspasEscapadas", &[]);
+
+        let quebrada = rodar(&pastas, "cmd /C \\\"dir linha-que-nao-existe-ax7.txt\\\"");
+        match quebrada.vista {
+            Vista::Comando { codigo, .. } => assert_ne!(codigo, Some(0), "{}", quebrada.texto),
+            outra => panic!("vista errada: {outra:?}"),
+        }
+        assert!(
+            quebrada.texto.contains(&dica),
+            "a linha escapada e caída não recebeu a dica: {}",
+            quebrada.texto
+        );
+
+        let limpa = rodar(&pastas, "cmd /C dir linha-que-nao-existe-ax7.txt");
+        match limpa.vista {
+            Vista::Comando { codigo, .. } => assert_ne!(codigo, Some(0), "{}", limpa.texto),
+            outra => panic!("vista errada: {outra:?}"),
+        }
+        assert!(
+            !limpa.texto.contains(&dica),
+            "a dica apareceu numa linha sem barra: {}",
+            limpa.texto
+        );
+
+        // Aspa escapada que *funciona* não recebe sermão: `echo` imprime o que vier,
+        // inclusive a barra, e devolve zero. É a régua do «só na falha», sem depender
+        // de um `powershell` que nem toda máquina tem.
+        let viva = rodar(&pastas, "echo a\\\"b");
+        match viva.vista {
+            Vista::Comando { codigo, .. } => assert_eq!(codigo, Some(0), "{}", viva.texto),
+            outra => panic!("vista errada: {outra:?}"),
+        }
+        assert!(
+            !viva.texto.contains(&dica),
+            "linha escapada que funcionou não devia ouvir nada: {}",
+            viva.texto
+        );
+    }
+
+    /// A régua não é uma sequência fixa de bytes: é a página OEM **desta** máquina.
+    /// Pedir ao próprio Windows como ele escreve «não é reconhecido» e conferir que
+    /// `decodificar_console` devolve as mesmas palavras vale em qualquer PC — 437, 850, 932
+    /// — e continua mordendo quando alguém trocar a OEM pela página de ANSI, que é
+    /// o erro que fazia o erro do `cmd` chegar quebrado na tela.
+    #[test]
+    #[cfg(windows)]
+    fn a_mensagem_que_o_console_escreve_na_pagina_oem_volta_acento() {
+        use windows::Win32::Globalization::{GetACP, GetOEMCP, WideCharToMultiByte};
+        use windows::core::PCSTR;
+
+        let esperado = "não é reconhecido";
+        let largo: Vec<u16> = esperado.encode_utf16().collect();
+        let pagina = unsafe { GetOEMCP() };
+        let medido =
+            unsafe { WideCharToMultiByte(pagina, 0, &largo, None, PCSTR::null(), None) };
+        assert!(medido > 0, "a página {pagina} não consegue escrever a frase");
+        let mut bruto = vec![0u8; medido as usize];
+        let escrito = unsafe {
+            WideCharToMultiByte(pagina, 0, &largo, Some(&mut bruto), PCSTR::null(), None)
+        };
+        assert!(escrito > 0, "a página {pagina} não escreveu a frase");
+        bruto.truncate(escrito as usize);
+
+        assert_eq!(decodificar_console(&bruto), esperado);
+        if pagina != unsafe { GetACP() } {
+            assert_ne!(
+                encoding_rs::WINDOWS_1252.decode(&bruto).0.into_owned(),
+                esperado,
+                "as duas páginas descodificam igual aqui, então o teste não distingue uma da outra"
+            );
+        }
+    }
+
+    /// O descodificador não serve de nada se só o `cmd` o usar. `system_utils.rs` spawna
+    /// `ipconfig`, `tasklist` e `reg query` — os três escrevem na mesma página OEM — e um
+    /// `String::from_utf8_lossy` de volta num deles troca o acento do nome de uma placa de
+    /// rede ou de um processador por caractere de substituição sem levantar erro nenhum.
+    /// A guarda lê o fonte do irmão porque chamar `ipconfig` num teste amarraria o resultado
+    /// à máquina do momento, e a régua desta casa é o que vale em qualquer PC.
+    #[test]
+    fn as_tres_leituras_de_console_de_system_utils_passam_pela_pagina_oem() {
+        let fonte = include_str!("../system_utils.rs");
+        assert!(
+            !fonte.contains("from_utf8_lossy"),
+            "system_utils.rs voltou a contar bytes por conta própria em vez de perguntar a página"
+        );
+        assert_eq!(
+            fonte.matches("decodificar_console(&out.stdout)").count(),
+            3,
+            "uma das três leituras de console de system_utils.rs deixou de passar pelo descodificador"
+        );
     }
 
     #[test]

@@ -88,7 +88,7 @@ errar, o teste falha em vez de ficar mudo — um guarda que não vê o arquivo n
 um guarda, é um enfeite.
 
 O teste principal varre `env!("CARGO_MANIFEST_DIR")/src` e exige primeiro que a
-varredura achou os arquivos (`arquivos.len() > 30`, `contrato.rs:268`): verde
+varredura achou os arquivos (`arquivos.len() > 30`, `contrato.rs:269`): verde
 por ausência de fonte é a forma mais perigosa de falso verde que existe. A
 falha imprime cada violação como `arquivo:linha → fonte` e diz o que fazer — a
 lista de 121 veio dela.
@@ -138,7 +138,8 @@ aprovações pendentes do conector uma a uma e só depois retirava a confiança 
 **ainda confiado** com as aprovações apagadas — e reconectado ele passaria a
 decidir `Allow` sem card nenhum. Recuperar a trava ali seria consagrar o meio.
 
-A correção foi trocar a ordem (`permissions/mod.rs:164`): a confiança cai
+A correção foi trocar a ordem (`permissions/mod.rs:325`, re-medido em 2026-12-17; a folha apontava
+`:164`, que o crescimento do arquivo deixou para trás): a confiança cai
 primeiro. O mesmo panic possível passa a deixar o meio **restrito** — aprovação
 órfã de um conector que não tem mais confiança não autoriza chamada nenhuma, e
 ela morre sozinha no `expire_pending`. Com a ordem certa, o payload volta a ser
@@ -148,9 +149,32 @@ exceção**, que era o objetivo: um contrato com escapamento escrito à mão é 
 contrato que ninguém lê.
 
 O caso existe porque `disconnect()` derruba o conector; o teste
-`flushing_a_connector_revokes_grant_and_pending` (`permissions/mod.rs:314`) já
+`flushing_a_connector_revokes_grant_and_pending` (`permissions/mod.rs:471`) já
 exigia o `Ask` depois do flush e continua verde com a ordem nova — a asserção não
 diz em que instante cada coleção caiu, e foi isso que deixou a troca livre.
+
+## C5 — a segunda varredura: o invariante do chamador (2026-12-17)
+
+O mesmo guarda passou a conferir uma segunda regra, e o motivo é o de C1: uma
+frase em arquivo de regras não segura uma função nova. `clippy` até exige
+documento em função `unsafe`, mas só reconhece o cabeçalho `# Safety` em inglês —
+medido: as oito funções que já eram `unsafe` e já tinham `# Segurança` escrito na
+linha de cima eram acusadas de estar sem documento, e quando as doze funções
+seguras que dereferenciam ponteiro viraram `unsafe`, a acusação subiu para **20**.
+
+A regra então mudou de instrumento em vez de ser calada:
+`contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito`
+(`contrato.rs:302`) varre todo `.rs` de `src`, recorta o bloco de teste com
+`producao`, e para cada `pub unsafe fn` exige `# Segurança` no bloco contíguo de
+`///` acima da assinatura — subindo antes pelos atributos, porque um `#[inline]`
+entre o documento e a função é licença, não violação. O
+`#![allow(clippy::missing_safety_doc)]` fica nos dois arquivos de FFI
+(`ai/ggml/ffi.rs:24`, `voz/ffi.rs:14`), com o nome do substituto escrito no
+cabeçalho do módulo.
+
+Que o guarda não é decorativo está provado em `FFI.md`: o braço M-U1 apaga a
+seção de uma função, o teste fica vermelho citando arquivo e linha, e a volta é
+byte-idêntica.
 
 ## O que continua panicando, de propósito
 
@@ -183,6 +207,11 @@ nome da API do `std` (`TryLockError::Poisoned`, `state.rs:484`) e as asserções
 | `conversas::testes::o_indice_envenenado_devolve_as_conversas_em_vez_de_panicar` | trava envenenada de verdade (thread que panica segurando o guard): `estado` devolve a conversa e `gravar` continua escrevendo; a **marca** fica envenenada, porque `trava_estado` devolve o valor, não lava a memória |
 | `config::tests::os_segredos_envenenados_devolvem_o_token_em_vez_de_panicar` | idem para o `HashMap` de segredos, onde mora o token do servidor MCP publicado |
 | `idiomas::tests::o_idioma_envenenado_devolve_a_escolha_em_vez_de_panicar` | idem para o `RwLock<String>` do idioma, lido por `tr` até dentro de comando síncrono da tela |
+
+A família cresceu uma peça depois desta tabela: a segunda varredura do guarda,
+`todo_unsafe_publico_tem_o_invariante_escrito`, está em **C5** (2026-12-17), e os
+números dela foram medidos na suíte de `FFI.md` — não aqui, porque os números desta
+seção são os da época dela.
 
 ## Gates
 

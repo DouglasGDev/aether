@@ -410,11 +410,18 @@ async fn medir_mcp(gerente: &McpManager, antes: bool) -> anyhow::Result<(Vec<Med
 
 fn caso_mcp(gerente: &Arc<McpManager>, inicio: Instant) -> Resultado {
     let antes = gerente.estado_servidor().ativa;
-    let feito = na_runtime_aplicativo({
+    // Duas camadas de `Result`: a do runtime que carrega a medição por cima da
+    // que a medição devolve. `Result::flatten` é estável desde 1.89 e este crate
+    // declara `rust-version = "1.88"` (`Cargo.toml:6`), então quem construir com
+    // o próprio MSRV declarado não acha o método — as camadas são desembrulhadas
+    // à mão, e o clippy com o MSRV lido do manifesto é a régua que prova isso.
+    let feito = match na_runtime_aplicativo({
         let gerente = Arc::clone(gerente);
         async move { medir_mcp(&gerente, antes).await }
-    })
-    .flatten();
+    }) {
+        Ok(medido) => medido,
+        Err(ponte_quebrada) => Err(ponte_quebrada),
+    };
     match feito {
         Err(e) => quebrou("mcp", &e.to_string(), inicio),
         Ok((medidas, Some(motivo))) => veredito("mcp", Estado::Reprovado, medidas, Some(motivo), inicio),

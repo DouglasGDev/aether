@@ -134,16 +134,20 @@ pub enum Veredicto {
     Cancelada,
     /// A espera de aprovação caiu sem resposta.
     CaiuNaAprovacao,
+    /// A mesma chamada já estava pendurada: recarga de janela reentrega o pedido, e a
+    /// cópia não ganha cartão próprio para não rodar duas vezes.
+    Duplicada,
 }
 
 impl Veredicto {
-    pub const TODOS: [Veredicto; 6] = [
+    pub const TODOS: [Veredicto; 7] = [
         Veredicto::Permitida,
         Veredicto::Aprovada,
         Veredicto::NegadaPeloModo,
         Veredicto::NegadaNaAprovacao,
         Veredicto::Cancelada,
         Veredicto::CaiuNaAprovacao,
+        Veredicto::Duplicada,
     ];
 
     pub const fn nome(&self) -> &'static str {
@@ -154,6 +158,7 @@ impl Veredicto {
             Veredicto::NegadaNaAprovacao => "negada-card",
             Veredicto::Cancelada => "cancelada",
             Veredicto::CaiuNaAprovacao => "caiu-card",
+            Veredicto::Duplicada => "duplicada",
         }
     }
 
@@ -2123,16 +2128,19 @@ mod tests {
             .expect("painel");
         assert_eq!(negadas.itens.len(), 1, "{:?}", negadas.itens);
         assert_eq!(negadas.itens[0].veredicto, "negada-card");
-        // O total é a folha, não o recorte: seis gravadas, uma mostrada. Esconder o
-        // resto atrás de um filtro é a folha deixar de dizer o tamanho que tem.
-        assert_eq!(negadas.total, 6, "o filtro escondeu o tamanho da folha");
+        // O total é a folha, não o recorte: uma linha gravada por veredicto, uma mostrada.
+        // Esconder o resto atrás de um filtro é a folha deixar de dizer o tamanho que tem.
+        // A conta vem de `TODOS`, não de um número escrito aqui, senão o teste sobrevive a
+        // um veredicto novo dizendo uma mentira sobre a folha.
+        let folha = Veredicto::TODOS.len();
+        assert_eq!(negadas.total, folha as i64, "o filtro escondeu o tamanho da folha");
         // Cinco minutos sobre linhas de uma hora atrás não acham as duas velhas, e
-        // acham as quatro de agora.
+        // acham as de agora.
         let janela = registro
             .painel_filtrado(&recorte(None, None, None, Some(5), None).expect("recorte"))
             .expect("painel");
-        assert_eq!(janela.itens.len(), 4, "{:?}", janela.itens);
-        assert_eq!(janela.total, 6);
+        assert_eq!(janela.itens.len(), folha - 2, "{:?}", janela.itens);
+        assert_eq!(janela.total, folha as i64);
         let tudo = registro
             .painel_filtrado(&recorte(None, Some("f0".to_string()), None, None, None).expect("recorte"))
             .expect("painel");

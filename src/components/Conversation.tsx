@@ -56,6 +56,18 @@ export interface Turn {
   /// — e do que pôs no lugar. `descartadas` são as que saíram sem ser lidas:
   /// couberam no corte, não coube na régua do resumo.
   resumo: { texto: string; mensagens: number; descartadas: number } | null;
+  /// O cartão da reserva: o turno atolou, outra fonte leu o mesmo problema e o
+  /// parecer dela entrou no prompt. É o que explica a resposta mudar de ideia no
+  /// meio do turno — sem ele, a escalada parece alucinação. Vive só enquanto o
+  /// turno roda: o parecer não é gravado no histórico, então recarregar a
+  /// conversa não reconta o que a tela já mostrou.
+  escalada: {
+    quem: string;
+    motivo: string;
+    texto: string;
+    erro: string | null;
+    ms: number;
+  } | null;
 }
 
 /// A fileira dos turnos desenhados. Só precisa não repetir: cada um nasce com
@@ -76,6 +88,7 @@ export function emptyTurn(role: Turn["role"]): Turn {
     medicao: null,
     memoria: null,
     resumo: null,
+    escalada: null,
   };
 }
 
@@ -297,6 +310,25 @@ export const Conversation = memo(function Conversation({
                   )}
                 </summary>
                 <p>{turn.resumo.texto}</p>
+              </details>
+            )}
+
+            {turn.escalada !== null && (
+              <details className="talk-escalada" open>
+                <summary>
+                  <Icon name="nodes" />
+                  {turn.escalada.quem
+                    ? t("conversa.escaladaTitulo", { quem: turn.escalada.quem })
+                    : t("conversa.escaladaSemFonte")}
+                  <span className="contagem">{turn.escalada.ms} ms</span>
+                </summary>
+                <p className="talk-escalada-motivo">{turn.escalada.motivo}</p>
+                {turn.escalada.texto !== "" && (
+                  <p>{turn.escalada.texto}</p>
+                )}
+                {turn.escalada.erro !== null && (
+                  <p className="talk-escalada-erro">{turn.escalada.erro}</p>
+                )}
               </details>
             )}
 

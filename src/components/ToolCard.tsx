@@ -526,9 +526,7 @@ export function ToolCard({ vista, falha = false }: Props) {
                   </span>
                   <span className="row-value">{t(ESTADO_AGENTE_KEY[item.estado])}</span>
                   <span className="row-size">
-                    {item.voltas === 1
-                      ? t("agentes.umaVolta")
-                      : t("agentes.voltasN", { n: item.voltas })}
+                    {t("agentes.voltasN", { n: item.voltas })}
                     {item.ordens > 0
                       ? ` · ${t("agentes.ordensN", { n: item.ordens })}`
                       : ""}
@@ -537,6 +535,19 @@ export function ToolCard({ vista, falha = false }: Props) {
               ))}
             </ul>
           )}
+        </div>
+      );
+
+    case "parecer":
+      return (
+        <div className={classe}>
+          <Cabecalho
+            icone="spark"
+            tipo={t("cartao.parecer")}
+            alvo={vista.quem}
+            fatos={[t("cartao.parecerMs", { ms: vista.ms })]}
+          />
+          <pre className="card-out">{vista.texto}</pre>
         </div>
       );
 

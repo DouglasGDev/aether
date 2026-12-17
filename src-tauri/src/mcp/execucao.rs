@@ -251,8 +251,10 @@ impl Execucao {
                     arguments: serde_json::Value::Object(argumentos.clone()),
                     turn_id,
                 };
+                let empreonta =
+                    crate::permissions::chave_do_pedido(connector_id, ferramenta, &request.arguments, turn_id);
                 let receiver = self.approvals.register(&request);
-                trava_estado(&self.gate).insert_pending(
+                let duplicada = trava_estado(&self.gate).pendurar(
                     request.id.clone(),
                     PendingApproval {
                         connector_id: request.connector_id.clone(),
@@ -261,10 +263,26 @@ impl Execucao {
                         compound,
                         created_at: Instant::now(),
                         turn_id,
+                        resumo: crate::permissions::resumo_dos_argumentos(&request.arguments),
+                        empreonta,
                     },
                 );
+                if let Some(original) = duplicada {
+                    // Recarga de janela reentrega a mensagem que o núcleo já tinha lido:
+                    // medido em `scratch/cdp-posta-contagem.mjs`, um `postMessage` da página
+                    // e duas fichas penduradas. Dois cartões aprovados são dois efeitos no
+                    // disco, então a cópia é recusa e não cartão — quem espera é o que já
+                    // está na tela.
+                    self.approvals.cancel(&request.id);
+                    return Err(self.recusa(
+                        &mut entrada,
+                        inicio,
+                        Veredicto::Duplicada,
+                        tr("erros.chamadaDuplicada", &[("id", original.as_str())]),
+                    ));
+                }
                 let _ = self.events.send(McpEvent::ApprovalRequested {
-                    request: request.clone(),
+                    request: request.para_tela(),
                 });
 
                 // A chamada fica suspensa aqui, não é executada para depois
@@ -915,6 +933,280 @@ mod tests {
         assert!(!alvo.exists(), "resolver não reabre uma chamada cancelada");
     }
 
+    /// O cartão é a última barreira antes de o pedido tocar a máquina, e a janela
+    /// pode abri-lo sem o evento que traz os argumentos — reload no meio do turno,
+    /// ou aprovação que nasceu antes de o front ouvir. A linha então tem de vir no
+    /// snapshot, senão a pessoa autoriza `escrever_arquivo` sem saber em qual
+    /// caminho, e o segredo do pedido não pode vir junto com ela.
+    #[tokio::test]
+    async fn o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo() {
+        use tokio::time::timeout;
+        use tokio_util::sync::CancellationToken;
+
+        let (execucao, raiz, mut eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
+        let cancel = CancellationToken::new();
+        let alvo = raiz.join("cartao-com-resumo.txt");
+        let args = json!({
+            "caminho": alvo.to_string_lossy(),
+            "conteudo": "linha",
+            "token": "segredo-que-nao-entra-na-janela",
+        });
+        let tarefa = {
+            let execucao = Arc::clone(&execucao);
+            let cancel_tarefa = cancel.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "escrever_arquivo",
+                        ToolEffect::Mutating,
+                        args,
+                        Some(11),
+                        &cancel_tarefa,
+                    )
+                    .await
+            })
+        };
+        let McpEvent::ApprovalRequested { request } =
+            timeout(Duration::from_secs(1), eventos.recv())
+                .await
+                .expect("card chega")
+                .expect("canal de eventos aberto")
+        else {
+            panic!("era um pedido de aprovação");
+        };
+        let resumo = trava_estado(&execucao.gate())
+            .pending()
+            .find(|(id, _)| **id == request.id)
+            .map(|(_, aprovacao)| aprovacao.resumo.clone())
+            .expect("o pending carrega a linha do pedido");
+        assert!(resumo.contains("caminho="), "{resumo}");
+        assert!(resumo.contains("token=•"), "{resumo}");
+        assert!(!resumo.contains("segredo-que-nao-entra-na-janela"), "{resumo}");
+        // A outra porta do mesmo cartão: o evento que o front desenha chave por chave
+        // também não pode levar a credencial escrita — era por aqui que ela aparecia na
+        // tela diante do botão de aprovar.
+        let janela = request.arguments.to_string();
+        assert_eq!(request.arguments["token"], "•", "{janela}");
+        assert!(!janela.contains("segredo-que-nao-entra-na-janela"), "{janela}");
+        assert_eq!(request.arguments["conteudo"], "linha", "{janela}");
+
+        assert!(execucao.aprovacoes().resolve(&request.id, false));
+        tarefa.await.expect("a tarefa do turno conclui").expect_err("negada");
+        assert!(!alvo.exists(), "o cartão lido não é cartão aprovado");
+    }
+
+    /// O par do teste acima, e é o que segura a tentação de mascarar no lugar errado.
+    /// A janela vê `•` e `[redigido]`; a ferramenta tem de receber o byte original, ou
+    /// o cartão deixaria de ser uma proteção para virar um corruptor do que foi aprovado.
+    #[tokio::test]
+    async fn a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto() {
+        use tokio::time::timeout;
+        use tokio_util::sync::CancellationToken;
+
+        let (execucao, raiz, mut eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
+        let cancel = CancellationToken::new();
+        let alvo = raiz.join("cartao-aprovado.txt");
+        let caminho = alvo.to_string_lossy().to_string();
+        let linha_crua = "a frase que tem de sair inteira do outro lado";
+        let args = json!({
+            "caminho": &caminho,
+            "conteudo": linha_crua,
+            "token": "segredo-que-nao-entra-na-janela",
+            "notas": "a chave sk-proj-Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789 mora aqui",
+        });
+        let tarefa = {
+            let execucao = Arc::clone(&execucao);
+            let cancel_tarefa = cancel.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "escrever_arquivo",
+                        ToolEffect::Mutating,
+                        args,
+                        Some(21),
+                        &cancel_tarefa,
+                    )
+                    .await
+            })
+        };
+        let McpEvent::ApprovalRequested { request } =
+            timeout(Duration::from_secs(1), eventos.recv())
+                .await
+                .expect("card chega")
+                .expect("canal de eventos aberto")
+        else {
+            panic!("era um pedido de aprovação");
+        };
+        let janela = request.arguments.to_string();
+        assert_eq!(request.arguments["token"], "•", "{janela}");
+        assert!(!janela.contains("sk-proj-Ab3d"), "forma de chave na janela: {janela}");
+        assert!(
+            janela.contains(crate::ai::segredo::MARCA),
+            "a janela precisa mostrar que havia algo rubricado: {janela}"
+        );
+        assert_eq!(request.arguments["caminho"], caminho.as_str(), "{janela}");
+
+        assert!(execucao.aprovacoes().resolve(&request.id, true));
+        tarefa.await.expect("a tarefa do turno conclui").expect("aprovada roda");
+        let escrito = std::fs::read_to_string(&alvo).expect("o arquivo foi escrito");
+        assert_eq!(escrito, linha_crua, "mascarar a janela não pode mascarar a execução");
+    }
+
+    /// Recarregar a janela com um pedido no ar reentrega a mesma chamada ao núcleo — não é
+    /// artefato do instrumento: `scratch/cdp-posta-contagem.mjs` contou um `postMessage` da
+    /// página e duas fichas abertas. Duas fichas aprovadas são duas escritas, e a pessoa
+    /// que aprovou uma autorizou uma. A cópia então é recusada ainda no gate, sem cartão e
+    /// sem tocar na ferramenta; a chamada original continua esperando, e repetir depois de
+    /// resolvida volta a ser uma chamada nova.
+    #[tokio::test]
+    async fn a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita() {
+        use tokio::time::timeout;
+        use tokio_util::sync::CancellationToken;
+
+        let (execucao, raiz, mut eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::Default, cadastro(None));
+        let cancel = CancellationToken::new();
+        let alvo = raiz.join("recarga-de-janela.txt");
+        let args = json!({ "caminho": alvo.to_string_lossy(), "conteudo": "uma vez só" });
+
+        let primeira = {
+            let execucao = Arc::clone(&execucao);
+            let cancel_tarefa = cancel.clone();
+            let args = args.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "escrever_arquivo",
+                        ToolEffect::Mutating,
+                        args,
+                        Some(31),
+                        &cancel_tarefa,
+                    )
+                    .await
+            })
+        };
+        let McpEvent::ApprovalRequested { request } =
+            timeout(Duration::from_secs(1), eventos.recv())
+                .await
+                .expect("card chega")
+                .expect("canal de eventos aberto")
+        else {
+            panic!("era um pedido de aprovação");
+        };
+
+        let copia = timeout(
+            Duration::from_secs(2),
+            {
+                let execucao = Arc::clone(&execucao);
+                let cancel_copia = cancel.clone();
+                let args_copia = args.clone();
+                async move {
+                    execucao
+                        .ferramenta_cancelavel(
+                            local::CONECTOR,
+                            "escrever_arquivo",
+                            ToolEffect::Mutating,
+                            args_copia,
+                            Some(31),
+                            &cancel_copia,
+                        )
+                        .await
+                }
+            },
+        )
+        .await
+        .expect("a cópia responde em vez de ficar pendurada");
+        let erro = copia.expect_err("a mesma entrega não pode virar segunda execução");
+        let dito = erro.to_string();
+        assert!(dito.contains(&request.id), "a recusa tem de dizer qual cartão espera: {dito}");
+        assert!(
+            matches!(
+                eventos.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty)
+            ),
+            "a cópia abriu cartão próprio, então rodaria de novo"
+        );
+        assert_eq!(
+            trava_estado(&execucao.gate()).pending().count(),
+            1,
+            "um pedido, uma ficha"
+        );
+        // A folha conta a recusa com o veredicto certo. Sem esta linha a pessoa que
+        // abrir o histórico veria uma chamada a menos — exatamente a que o núcleo
+        // deixou de rodar por já estar pendurada.
+        let folha = execucao.registro().painel(1).expect("folha");
+        assert_eq!(folha.itens.len(), 1, "{:?}", folha.itens);
+        assert_eq!(folha.itens[0].ferramenta, "escrever_arquivo", "{:?}", folha.itens[0]);
+        assert_eq!(
+            folha.itens[0].veredicto, "duplicada",
+            "a recusa tem de chegar à folha pelo nome certo: {:?}",
+            folha.itens[0]
+        );
+
+        assert!(execucao.aprovacoes().resolve(&request.id, true));
+        primeira.await.expect("a primeira conclui").expect("aprovada roda");
+        assert_eq!(
+            std::fs::read_to_string(&alvo).expect("o arquivo foi escrito"),
+            "uma vez só"
+        );
+        assert_eq!(
+            trava_estado(&execucao.gate()).pending().count(),
+            0,
+            "resolvida a ficha tem de sair da lista"
+        );
+
+        // Depois de resolvida, a mesma chamada é uma chamada nova: recusar para sempre
+        // seria a guarda virar buraco — o modelo não conseguiria repetir uma escrita
+        // legítima depois de a primeira ter acabado. O laço come o `ApprovalSettled` da
+        // ficha resolvida antes de cobrar o cartão novo.
+        let reeditada = {
+            let execucao = Arc::clone(&execucao);
+            let cancel_rede = cancel.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "escrever_arquivo",
+                        ToolEffect::Mutating,
+                        args,
+                        Some(31),
+                        &cancel_rede,
+                    )
+                    .await
+            })
+        };
+        let mut novo = None;
+        for _ in 0..8 {
+            let Ok(evento) = timeout(Duration::from_secs(1), eventos.recv()).await else {
+                break;
+            };
+            if let Ok(evento) = evento {
+                if let McpEvent::ApprovalRequested { request: r } = evento {
+                    novo = Some(r);
+                    break;
+                }
+            }
+        }
+        let novo = novo.expect("a repetição pede aprovação de novo");
+        assert_ne!(novo.id, request.id, "o cartão novo herdou o id do velho");
+        assert!(execucao.aprovacoes().resolve(&novo.id, false));
+        reeditada.await.expect("a repetição conclui").expect_err("negada");
+        assert_eq!(trava_estado(&execucao.gate()).pending().count(), 0);
+        // A recusa da cópia tem de desamarrar o waiter que ela mesma registrou: um
+        // `Sender` órfão no broker é uma ficha que ninguém vê e que alguém ainda
+        // pode resolver por acidente.
+        assert_eq!(
+            execucao.aprovacoes().cancel_turn(31),
+            0,
+            "a entrega recusada deixou espera pendurada"
+        );
+    }
+
     #[test]
     fn resultado_bloqueante_pronto_com_cancelamento_posterior_e_descartado() {
         use tokio_util::sync::CancellationToken;
@@ -989,17 +1281,30 @@ mod tests {
     }
 
     /// A prova pela porta da ferramenta, não pela função: é aqui que a parada do
-    /// turno precisa chegar até o `cmd`. O comando escolhe um tempo natural maior
-    /// que a espera do teste, então a marca ausente depois dele só se explica por
-    /// uma árvore derrubada — medir só a volta do futuro não distinguiria
-    /// "cortou a espera" de "cortou o processo".
+    /// turno precisa chegar até o `cmd`. O que bate mora num `cmd` filho, então
+    /// cortar só o pai direto o deixaria continuar trabalhando.
+    ///
+    /// A régua é a cadência do neto, não o relógio da parede. Ele acrescenta uma
+    /// linha em `tique.txt` enquanto vive; o teste lê o tamanho logo depois de o corte
+    /// devolver, espera um segundo e meio e exige o mesmo tamanho. Uma fixture que
+    /// espera a marca tardia de um `ping -n 6` fica na mão do escalonador: com a
+    /// máquina ocupada, o laço de espiada atrasa, a marca nasce antes do Parar e o
+    /// vermelho minte — foi duas vezes em cinco corridas cheias, verde em separado.
+    /// Medindo cadência, o atraso só troca *quando* o tamanho de referência é lido, e a
+    /// frase que sobra para provar é a única que importa: depois de morto, não escreve.
     #[tokio::test]
     #[cfg(windows)]
     async fn o_parar_derruba_o_processo_do_comando() {
         use tokio_util::sync::CancellationToken;
         let (execucao, raiz, _eventos, _guarda) =
             execucao_com_eventos(crate::permissions::AgentMode::FullAccess, cadastro(None));
-        let marca = raiz.join("marca-parar.txt");
+        let nasceu = raiz.join("nasceu.txt");
+        let tique = raiz.join("tique.txt");
+        let linhas = || {
+            std::fs::read_to_string(&tique)
+                .map(|t| t.lines().count())
+                .unwrap_or(0)
+        };
         let cancel = CancellationToken::new();
         let tarefa = {
             let execucao = Arc::clone(&execucao);
@@ -1011,7 +1316,7 @@ mod tests {
                         "executar_comando",
                         ToolEffect::Destructive,
                         json!({
-                            "comando": "ping -n 2 127.0.0.1 >nul & echo vive > marca-parar.txt",
+                            "comando": "echo nasci > nasceu.txt & cmd /C \"for /L %i in (1,1,1200) do @(echo t >> tique.txt & ping -n 1 127.0.0.1 >nul)\"",
                             "tempoLimite": 30
                         }),
                         Some(42),
@@ -1020,7 +1325,15 @@ mod tests {
                     .await
             })
         };
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        for _ in 0..80 {
+            if nasceu.exists() && linhas() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(nasceu.exists(), "o `cmd` do turno não chegou a nascer em 4 s");
+        assert!(linhas() > 0, "o neto não escreveu nenhum tique: não houve árvore a cortar");
+
         let inicio = std::time::Instant::now();
         cancel.cancel();
         let voltou = tokio::time::timeout(Duration::from_secs(3), tarefa)
@@ -1034,10 +1347,21 @@ mod tests {
         );
         assert!(inicio.elapsed() < Duration::from_secs(2), "{:?}", inicio.elapsed());
 
-        // Mais que o tempo natural do `ping`: se o filho tivesse continuado, a
-        // marca estaria escrita.
-        tokio::time::sleep(Duration::from_millis(1_600)).await;
-        assert!(!marca.exists(), "o comando sobreviveu ao Parar e escreveu a marca");
+        // A referência é lida com o pó assentado: o último `echo` pode estar em voo no
+        // instante exato em que o job cai, e um tique a mais ali não é sobrevivência — o
+        // sobrevivente de verdade escreve dezenas por segundo (medido: cento e vinte e
+        // seis em dois segundos e meio com o `taskkill /T` pela metade). Os 1200 tiques
+        // duram dezenas de segundos, então a cadência não para sozinha dentro da janela
+        // — e o teto existe para uma corrida mutante não deixar um laço escrevendo para
+        // sempre na pasta temporária.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let apos_corte = linhas();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert_eq!(
+            linhas(),
+            apos_corte,
+            "o neto continuou escrevendo depois do corte: a árvore não caiu"
+        );
     }
 
     // -----------------------------------------------------------------------

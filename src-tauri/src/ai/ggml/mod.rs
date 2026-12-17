@@ -271,23 +271,26 @@ impl Motor {
         }
         .map_err(anyhow::Error::msg)?;
 
-        let n_vocab = ggml.vocabulario(modelo);
+        // Os handles abaixo saíram de `carregar`/`contexto` acima e são donos
+        // desta função até entrarem no `Motor`: é o invariante que as assinaturas
+        // `unsafe` de `ffi.rs` pedem ao chamador.
+        let n_vocab = unsafe { ggml.vocabulario(modelo) };
         if n_vocab == 0 {
-            ggml.liberar_modelo(modelo);
+            unsafe { ggml.liberar_modelo(modelo) };
             bail!(tr("erros.motorSemVocabulario", &[]));
         }
 
         let contexto = match unsafe { ggml.contexto(modelo, params) } {
             Ok(c) => c,
             Err(e) => {
-                ggml.liberar_modelo(modelo);
+                unsafe { ggml.liberar_modelo(modelo) };
                 bail!(e);
             }
         };
         // Tudo que precisa do `ggml` é lido antes de ele entrar no Motor: depois
         // de movido, só o Motor o empresta.
-        let janela_real = ggml.tamanho_contexto(contexto);
-        let n_batch = ggml.tamanho_lote(contexto).max(1);
+        let janela_real = unsafe { ggml.tamanho_contexto(contexto) };
+        let n_batch = unsafe { ggml.tamanho_lote(contexto) }.max(1);
 
         Ok(Motor {
             dispositivo: nome,
@@ -365,7 +368,7 @@ impl Motor {
                 // quais são. O cache é esquecido inteiro: o próximo prompt
                 // prefila do zero em vez de continuar sobre estado incerto.
                 self.cached.clear();
-                self.ggml.limpar_cache(self.contexto);
+                unsafe { self.ggml.limpar_cache(self.contexto) };
                 bail!(e)
             }
             None => {
@@ -415,7 +418,7 @@ impl Motor {
         let mut k = prefixo_comum(&self.cached, &ids);
         let mut recusado = false;
         if k < self.cached.len() {
-            if self.ggml.apagar_de(self.contexto, k) {
+            if unsafe { self.ggml.apagar_de(self.contexto, k) } {
                 self.cached.truncate(k);
             } else {
                 // A biblioteca recusou o recorte. Esquecer tudo custa um prefill
@@ -435,11 +438,13 @@ impl Motor {
     /// Esquece a conversa: posições e KV cache voltam ao estado de modelo novo.
     pub fn limpar(&mut self) {
         self.cached.clear();
-        self.ggml.limpar_cache(self.contexto);
+        unsafe { self.ggml.limpar_cache(self.contexto) };
     }
 
     pub fn definir_aborte(&self, cancel: Option<&std::sync::atomic::AtomicBool>) {
-        self.ggml.definir_aborte(self.contexto, cancel);
+        // O contexto é do `Motor` e só morre no `Drop` dele: é o invariante que a
+        // assinatura `unsafe` de `ffi.rs` exige de quem chama.
+        unsafe { self.ggml.definir_aborte(self.contexto, cancel) };
     }
 
     /// Quantas células do cache estão ocupadas, pela conta que este código
@@ -505,7 +510,7 @@ impl Motor {
         };
         for indice in soltar.into_iter().rev() {
             let (_, handle) = carregados.remove(indice);
-            ggml.liberar_adapter(handle);
+            unsafe { ggml.liberar_adapter(handle) };
         }
 
         let falha = unsafe { ggml.aplicar_adaptadores(contexto, &aplicados) }.err();
@@ -548,10 +553,10 @@ impl Drop for Motor {
         // morre antes do contexto que o aplica, e o contexto morre antes do
         // modelo que ele lê.
         for (_, adaptador) in self.adaptadores.drain(..) {
-            self.ggml.liberar_adapter(adaptador);
+            unsafe { self.ggml.liberar_adapter(adaptador) };
         }
-        self.ggml.liberar_contexto(self.contexto);
-        self.ggml.liberar_modelo(self.modelo);
+        unsafe { self.ggml.liberar_contexto(self.contexto) };
+        unsafe { self.ggml.liberar_modelo(self.modelo) };
     }
 }
 
@@ -733,9 +738,9 @@ impl Embutidor {
         }
         .map_err(anyhow::Error::msg)?;
 
-        let dimensao = ggml.dimensao_do_vetor(modelo);
+        let dimensao = unsafe { ggml.dimensao_do_vetor(modelo) };
         if dimensao == 0 {
-            ggml.liberar_modelo(modelo);
+            unsafe { ggml.liberar_modelo(modelo) };
             bail!(tr("erros.motorSemDimensao", &[]));
         }
 
@@ -743,16 +748,20 @@ impl Embutidor {
         let contexto = match unsafe { ggml.contexto(modelo, params) } {
             Ok(c) => c,
             Err(e) => {
-                ggml.liberar_modelo(modelo);
+                unsafe { ggml.liberar_modelo(modelo) };
                 bail!(e);
             }
         };
-        let (pelo_codificador, janela_real, n_batch, agrupamento) = (
-            ggml.usar_codificador(modelo),
-            ggml.tamanho_contexto(contexto),
-            ggml.tamanho_lote(contexto),
-            ggml.agrupamento(contexto),
-        );
+        // Os quatro handles saíram de `carregar`/`contexto` acima e pertencem ao
+        // `Embutidor` que sai daqui: o invariante é o mesmo do `Motor`.
+        let (pelo_codificador, janela_real, n_batch, agrupamento) = unsafe {
+            (
+                ggml.usar_codificador(modelo),
+                ggml.tamanho_contexto(contexto),
+                ggml.tamanho_lote(contexto),
+                ggml.agrupamento(contexto),
+            )
+        };
 
         Ok(Embutidor {
             pelo_codificador,
@@ -794,7 +803,7 @@ impl Embutidor {
         }
         // Cada peça é uma sequência própria: as posições recomeçam em zero e o
         // cache da anterior não pode participar da atenção desta.
-        self.ggml.limpar_cache(self.contexto);
+        unsafe { self.ggml.limpar_cache(self.contexto) };
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();
         buf.extend(ids.iter().map(|t| *t as Token));
@@ -810,8 +819,8 @@ impl Embutidor {
 
 impl Drop for Embutidor {
     fn drop(&mut self) {
-        self.ggml.liberar_contexto(self.contexto);
-        self.ggml.liberar_modelo(self.modelo);
+        unsafe { self.ggml.liberar_contexto(self.contexto) };
+        unsafe { self.ggml.liberar_modelo(self.modelo) };
     }
 }
 

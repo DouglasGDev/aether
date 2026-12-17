@@ -1895,7 +1895,7 @@ fn prefixo_reutilizado(
     // = o ponto que o braço A reaproveitou — refeita por cima do mesmo
     // `Engine::generate`, e não de um terceiro laço de amostragem: `generate` com
     // `max_tokens = 0` só prefila (amostra o primeiro token e para antes de
-    // empurrá-lo para a placa, `src/ai/engine.rs:800-815`), e o `generate` da
+    // empurrá-lo para a placa, `src/ai/engine.rs:892-910`), e o `generate` da
     // rodada inteira em cima dele acha o prefixo por conteúdo
     // (`prefixo_comum`, `src/ai/ggml/mod.rs:209`), reaproveita as k células que o
     // próprio braço C escreveu agora e decodifica só a cauda — o MESMO plano de
@@ -2247,7 +2247,7 @@ fn causa_divergencia(
         let mut todos: Vec<u32> = ids.to_vec();
         let mut escolhidos: Vec<u32> = Vec::new();
         // O primeiro token sai do prefill sem penalidade, exatamente como
-        // `Engine::generate` (`src/ai/engine.rs:797`); os seguintes com ela.
+        // `Engine::generate` (`src/ai/engine.rs:838`); os seguintes com ela.
         for passo in 0..steps {
             let proximo = argmax_de(&lg) as u32;
             amostras.push(lg);

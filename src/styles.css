@@ -1525,6 +1525,14 @@ button.small {
   font-family: "Cascadia Mono", Consolas, monospace;
 }
 
+/* A linha do snapshot, quando o evento não passou pelo front. Mesma família do
+   `dd` para o cartão não trocar de cara conforme o caminho que ele chegou. */
+.approval-resumo {
+  font-size: 13px;
+  word-break: break-word;
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
 .approval-actions {
   grid-area: actions;
   display: flex;
@@ -2235,7 +2243,8 @@ button.small {
 }
 
 .talk-think,
-.talk-resumo {
+.talk-resumo,
+.talk-escalada {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -2243,8 +2252,15 @@ button.small {
   padding: 7px 11px;
 }
 
+/* A escalada é o turno mudando de fonte no meio: o fio da cor que a casa já usa
+   para o que sai pela máquina diz, sem texto, que aquilo veio de fora. */
+.talk-escalada {
+  border-color: color-mix(in srgb, var(--egress) 42%, var(--line));
+}
+
 .talk-think summary,
-.talk-resumo summary {
+.talk-resumo summary,
+.talk-escalada summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2257,18 +2273,25 @@ button.small {
 }
 
 .talk-think summary::-webkit-details-marker,
-.talk-resumo summary::-webkit-details-marker {
+.talk-resumo summary::-webkit-details-marker,
+.talk-escalada summary::-webkit-details-marker {
   display: none;
 }
 
 .talk-think summary .icon,
-.talk-resumo summary .icon {
+.talk-resumo summary .icon,
+.talk-escalada summary .icon {
   width: 14px;
   height: 14px;
 }
 
+.talk-escalada summary .icon {
+  color: var(--egress);
+}
+
 .talk-think p,
-.talk-resumo p {
+.talk-resumo p,
+.talk-escalada p {
   margin: 8px 0 2px;
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 12px;
@@ -2278,9 +2301,21 @@ button.small {
   overflow-wrap: anywhere;
 }
 
-.talk-resumo summary .contagem {
+.talk-resumo summary .contagem,
+.talk-escalada summary .contagem {
   text-transform: none;
   letter-spacing: 0;
+}
+
+/* O motivo é a frase do núcleo, não rótulo de interface: sai em prosa normal
+   para não se confundir com o título do cartão. */
+.talk-escalada p.talk-escalada-motivo {
+  font-family: inherit;
+  color: var(--muted);
+}
+
+.talk-escalada p.talk-escalada-erro {
+  color: color-mix(in srgb, var(--danger) 78%, #e8eef7);
 }
 
 /* O que ficou de fora do resumo é perda de memória, não detalhe: entra na cor

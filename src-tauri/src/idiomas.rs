@@ -126,20 +126,66 @@ pub fn tem_texto(chave: &str) -> bool {
     catalogos().values().all(|c| c.mensagens.contains_key(chave))
 }
 
+/// O primeiro buraco do texto cujo valor é inteiro: é ele que conta a coisa.
+///
+/// Um marcador que não é número não decide nada e a varredura passa adiante —
+/// `erros.cabecalhoDimensoes` começa com `{nome}` (o nome do tensor) e só depois traz
+/// `{n}`, e parar no primeiro buraco daria o plural para um tensor de uma dimensão só.
+/// O número também tem de ser inteiro escrito: `"1.000"` e `"1,000"` são mil, `"1,5"`
+/// é um com e meio — os três vêm do formatador do idioma escolhido e nenhum deles é um.
+fn primeiro_numero<'args>(texto: &str, args: &'args [(&str, &str)]) -> Option<&'args str> {
+    let mut resto = texto;
+    while let Some(abre) = resto.find('{') {
+        let depois = &resto[abre + 1..];
+        let Some(fecha) = depois.find('}') else {
+            break;
+        };
+        let nome = &depois[..fecha];
+        if let Some((_, valor)) = args.iter().find(|(chave, _)| *chave == nome) {
+            let cortado = valor.trim();
+            if cortado.parse::<i64>().is_ok() {
+                return Some(cortado);
+            }
+        }
+        resto = &depois[fecha + 1..];
+    }
+    None
+}
+
+/// Quando o primeiro número do texto é um, a chave tem uma irmã `.um` no catálogo e é
+/// dela que sai o texto; sem irmã, a chave dada volta. É o que faz «1 casca sem
+/// dono» e «3 cascas sem dono» saírem da mesma chamada de `tr`.
+///
+/// Separado de `tr` por causa do idioma: `tr` lê a escolha global, e um teste que
+/// precisasse conferir as duas línguas teria de trocar o idioma no meio de todos os
+/// outros rodando em paralelo. Aqui a língua entra por argumento.
+fn traduzir_em(idioma: &str, chave: &str, args: &[(&str, &str)]) -> String {
+    let todos = catalogos();
+    let texto = todos
+        .get(idioma)
+        .and_then(|c| c.mensagens.get(chave))
+        .or_else(|| todos.get(REFERENCIA).and_then(|c| c.mensagens.get(chave)));
+    let Some(texto) = texto else {
+        return chave.to_string();
+    };
+    let texto = if primeiro_numero(texto, args).is_some_and(|numero| numero == "1") {
+        let variante = format!("{chave}.um");
+        todos
+            .get(idioma)
+            .and_then(|c| c.mensagens.get(&variante))
+            .or_else(|| todos.get(REFERENCIA).and_then(|c| c.mensagens.get(&variante)))
+            .unwrap_or(texto)
+    } else {
+        texto
+    };
+    interpolar(texto, args)
+}
+
 /// A chave tem texto no idioma atual, com a referência por baixo. Chave ausente
 /// cai na referência; ausente nas duas, a própria chave volta — um defeito
 /// visível, nunca um texto inventado.
 pub fn tr(chave: &str, args: &[(&str, &str)]) -> String {
-    let todos = catalogos();
-    let idioma = trava_leitura(escolhido()).clone();
-    let texto = todos
-        .get(&idioma)
-        .and_then(|c| c.mensagens.get(chave))
-        .or_else(|| todos.get(REFERENCIA).and_then(|c| c.mensagens.get(chave)));
-    match texto {
-        Some(texto) => interpolar(texto, args),
-        None => chave.to_string(),
-    }
+    traduzir_em(&trava_leitura(escolhido()).clone(), chave, args)
 }
 
 #[cfg(test)]
@@ -229,6 +275,223 @@ mod tests {
     #[test]
     fn chave_inexistente_devolve_a_propria_chave() {
         assert_eq!(tr("nao.existe.em.lugar.nenhum", &[]), "nao.existe.em.lugar.nenhum");
+    }
+
+    /// Vermelho-primeiro: «1 cascas sem dono». A casa inteira não flexionava — as chaves
+    /// com `{n}` seguiam o mesmo padrão nos dois idiomas e ninguém lia a irmã `.um`.
+    /// Aqui as duas formas saem da mesma chamada, com as palavras que estão escritas no
+    /// catálogo, e o idioma entra por argumento: trocar de língua não muda o resultado
+    /// por acaso.
+    #[test]
+    fn o_um_escolhe_a_irma_e_o_plural_deixa_a_chave_como_estava() {
+        for (idioma, um, plural) in [
+            (REFERENCIA, "1 casca sem dono", "3 cascas sem dono"),
+            ("en-US", "1 shell without an owner", "3 shells without an owner"),
+        ] {
+            assert_eq!(
+                traduzir_em(idioma, "ide.cascasSoltas", &[("n", "1")]),
+                um,
+                "{idioma}: o singular não entrou"
+            );
+            assert_eq!(
+                traduzir_em(idioma, "ide.cascasSoltas", &[("n", "3")]),
+                plural,
+                "{idioma}: o plural mudou de forma"
+            );
+        }
+    }
+
+    /// O buraco que conta nem sempre é o primeiro: `erros.cabecalhoDimensoes` começa com
+    /// `{nome}` (o nome do tensor) e só depois traz `{n}`. Parar no primeiro buraco daria
+    /// o plural para um tensor de uma dimensão só — e o número que vem depois (`{max}`)
+    /// não pode virar a decisão no lugar do que conta.
+    #[test]
+    fn so_o_primeiro_buraco_que_e_numero_inteiro_decide() {
+        assert_eq!(
+            traduzir_em(
+                REFERENCIA,
+                "erros.cabecalhoDimensoes",
+                &[("nome", "peso"), ("n", "1"), ("max", "4")]
+            ),
+            "o tensor peso declara 1 dimensão, acima do teto de 4 que o formato escreve"
+        );
+        assert_eq!(primeiro_numero("o tensor {nome} declara {n} dimensões", &[("nome", "peso")]), None);
+    }
+
+    /// `"1.000"` e `"1,5"` não são um: os dois vêm do formatador do idioma escolhido e
+    /// trocaria mil arquivos por um arquivo só. `"1"` é o que um de um item formata, e é
+    /// a única forma que ativa a irmã.
+    #[test]
+    fn numero_formatado_nao_e_contagem_crua() {
+        assert_eq!(primeiro_numero("{n} arquivos", &[("n", "1.000")]), None);
+        assert_eq!(primeiro_numero("{n} arquivos", &[("n", "1,5")]), None);
+        assert_eq!(primeiro_numero("{n} arquivos", &[("n", "1")]), Some("1"));
+    }
+
+    /// Sem irmã no catálogo a chave dada volta — é o que deixa as chaves que não
+    /// flexionam sem nada escrito à mão.
+    #[test]
+    fn sem_irma_no_catalogo_a_chave_dada_volta() {
+        assert_eq!(traduzir_em(REFERENCIA, "memoria.linha", &[("n", "1")]), "linha 1");
+        assert_eq!(traduzir_em(REFERENCIA, "memoria.linha", &[("n", "3")]), "linha 3");
+    }
+
+    /// As três formas que os chamadores de verdade usam, medidas par a par em
+    /// `scratch/prova-plural.mjs` (130 pares, 154 buracos, os dois idiomas).
+    ///
+    /// `registro.recentesCortadas` é o caso que prova que o teto não decide: `{total}` é o
+    /// total do histórico e `{acoes}` é o que aparece na tela — com `acoes=1` e `total=5` a
+    /// frase tem de sair no singular. `erros.lacoRepetido` é o caso em que um nome vem antes
+    /// da contagem (`ai/session.rs:511` passa o nome da ferramenta): o nome não é número, não
+    /// decide nada, e quem decide é o `{n}` que vem depois.
+    #[test]
+    fn o_teto_nao_decide_no_lugar_da_contagem() {
+        assert_eq!(
+            traduzir_em(REFERENCIA, "registro.recentesCortadas", &[("acoes", "1"), ("total", "5")]),
+            "1 ação mostrada de 5 no histórico."
+        );
+        assert_eq!(
+            traduzir_em(REFERENCIA, "registro.recentesCortadas", &[("acoes", "3"), ("total", "5")]),
+            "3 ações mostradas de 5 no histórico."
+        );
+        assert_eq!(
+            traduzir_em(REFERENCIA, "registro.recentesTexto", &[("acoes", "1")]),
+            "1 ação mais recente."
+        );
+        assert!(
+            traduzir_em(
+                REFERENCIA,
+                "erros.lacoRepetido",
+                &[("nome", "test__echo"), ("n", "1")]
+            )
+            .starts_with("o modelo pediu test__echo com os mesmos argumentos 1 vez,"),
+            "o nome antes da contagem mudou a forma da frase"
+        );
+    }
+
+    /// `(s)`, `(es)` e `(is)` colados numa letra: o plural escrito à mão, que a varredura
+    /// trocou por irmã `.um`. Zero exceções — `Prazo (s)` e `Timeout (s)` têm espaço antes
+    /// do parêntese e são a abreviatura de segundos, não plural, e o padrão exige letra
+    /// colada e por isso não os pega.
+    fn plural_escrito_a_mao(texto: &str) -> Option<&str> {
+        for sufixo in ["(s)", "(es)", "(is)"] {
+            for (indice, c) in texto.char_indices() {
+                if !c.is_alphabetic() {
+                    continue;
+                }
+                let depois = indice + c.len_utf8();
+                if texto[depois..].starts_with(sufixo) {
+                    return Some(&texto[..depois + sufixo.len()]);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn nenhum_plural_escrito_a_mao_sobra_no_catalogo() {
+        let mut sobrando: Vec<String> = Vec::new();
+        for (idioma, catalogo) in catalogos() {
+            for (chave, texto) in &catalogo.mensagens {
+                if let Some(trecho) = plural_escrito_a_mao(texto) {
+                    sobrando.push(format!("{idioma}:{chave} → {trecho}"));
+                }
+            }
+        }
+        assert!(
+            sobrando.is_empty(),
+            "plural escrito à mão no catálogo:\n{}",
+            sobrando.join("\n")
+        );
+    }
+
+    /// As guardas do catálogo das irmãs: toda `.um` tem de ter base no mesmo idioma, e os
+    /// buracos têm de ser os mesmos — sem isso a interpolação da irmã perderia ou ganharia
+    /// um argumento que o chamador não passou.
+    #[test]
+    fn toda_irma_um_tem_base_e_os_mesmos_buracos() {
+        let mut orphanas: Vec<String> = Vec::new();
+        let mut buracos_trocados: Vec<String> = Vec::new();
+        for (idioma, catalogo) in catalogos() {
+            for (chave, texto) in &catalogo.mensagens {
+                let Some(base) = chave.strip_suffix(".um") else {
+                    continue;
+                };
+                match catalogo.mensagens.get(base) {
+                    None => orphanas.push(format!("{idioma}:{chave}")),
+                    Some(base_texto) => {
+                        if marcadores(texto) != marcadores(base_texto) {
+                            buracos_trocados.push(format!("{idioma}:{chave} vs {base}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(orphanas.is_empty(), "irmãs .um sem base no catálogo:\n{}", orphanas.join("\n"));
+        assert!(
+            buracos_trocados.is_empty(),
+            "irmã .um com buracos diferentes da base:\n{}",
+            buracos_trocados.join("\n")
+        );
+    }
+
+    /// O piso é medido, não uma impressão: 65 irmãs por idioma saíram da varredura
+    /// (`scratch/plural-singular.cjs`, conferidas por `--checa`). Sem ele um leitor que
+    /// parasse de olhar para `.um` passaria verde sobre todas as guardas acima.
+    #[test]
+    fn o_catalogo_tem_as_irmas_que_a_varredura_escreveu() {
+        for idioma in [REFERENCIA, "en-US"] {
+            let catalogo = catalogos().get(idioma).expect("idioma publicado");
+            let irmas = catalogo.mensagens.keys().filter(|k| k.ends_with(".um")).count();
+            assert!(irmas >= 65, "{idioma} tem {irmas} irmãs .um: a varredura parou de escrever");
+        }
+    }
+
+    /// As quatro formas de singular escritas à mão que o catálogo ainda carrega, medidas
+    /// chave a chave (as mesmas em `pt-BR` e em `en-US`, pela paridade).
+    ///
+    /// Duas são rótulo e não contam nada: `agenda.umaVez` é «Uma vez»/«Once», o chip de
+    /// quem não repete e o placeholder do campo de recorrência
+    /// (`src/components/AgendaDialog.tsx:167` e `:252`); `ide.umaAba` é «1 aba»/«1 tab»
+    /// numa frase que junta o número na mão, porque o plural ali é `ide.abas`, substantivo
+    /// solto sem `{n}` (`src/components/Ide.tsx:1304`).
+    ///
+    /// As outras duas morreram nesta passagem. `agentes.umaVolta` e `canais.umaSessao`
+    /// diziam exatamente o que a irmã `.um` diz — «1 volta»/«1 turn» e «1 sessão»/«1
+    /// session», byte por byte nos dois idiomas, medido em `scratch/prova-plural.mjs` — e
+    /// os três chamados que as usavam (`ToolCard.tsx`, `AgentesDialog.tsx`,
+    /// `CanaisDialog.tsx`) passaram a chamar a chave flexionada. Ficaram no catálogo por
+    /// ora: removê-las é mudança de catálogo, e as provas desta passagem foram corridas
+    /// contra os bytes que estão medidos aqui.
+    ///
+    /// A guarda existe contra um segundo mecanismo. Quem acrescentar uma quinta forma à
+    /// mão é obrigado a nomeá-la aqui com o motivo, e aí a revisão vê se ela conta alguma
+    /// coisa — e, se conta, que o lugar dela é a irmã `.um`.
+    const FORMAS_A_MAO: &[(&str, &str)] = &[
+        ("agenda.umaVez", "rótulo «Uma vez»/«Once», não contagem"),
+        ("ide.umaAba", "o plural é `ide.abas`, substantivo solto sem `{n}`"),
+        ("agentes.umaVolta", "morta: o chamado virou `agentes.voltasN`"),
+        ("canais.umaSessao", "morta: o chamado virou `canais.sessoesN`"),
+    ];
+
+    #[test]
+    fn o_singular_escrito_a_mao_tem_de_estar_na_censa() {
+        let mut achadas: Vec<String> = Vec::new();
+        for catalogo in catalogos().values() {
+            for chave in catalogo.mensagens.keys() {
+                let ultimo = chave.rsplit('.').next().unwrap_or(chave.as_str());
+                if ultimo.starts_with("uma") && !achadas.iter().any(|k| k == chave) {
+                    achadas.push(chave.clone());
+                }
+            }
+        }
+        achadas.sort();
+        let mut censadas: Vec<String> = FORMAS_A_MAO.iter().map(|(chave, _)| chave.to_string()).collect();
+        censadas.sort();
+        assert_eq!(
+            achadas, censadas,
+            "formas de singular escritas à mão fora da censo — se contam alguma coisa, o lugar é a irmã `.um`"
+        );
     }
 
     /// A guarda existe para a chave montada em runtime, que a paridade não vê.

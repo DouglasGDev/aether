@@ -36,7 +36,7 @@
 //! de execução (`rede.motivo.host`, `erros.redeResposta`, …) em vez de escrevê-la
 //! literal — a mesma saída que `ferramenta()` e `campo()` já usam para as
 //! famílias compostas. Como uma chave montada por `format!` cai fora da varredura
-//! de `idiomas.rs:307`, quem cobre a família inteira é o teste
+//! de `idiomas.rs:324`, quem cobre a família inteira é o teste
 //! `toda_chave_de_rede_tem_texto_em_todo_idioma`: ele atravessa a lista `CHAVES`
 //! e exige texto nos dois catálogos, então renomear uma variante de `Motivo` sem
 //! publicar a frase correspondente quebra aqui, com a chave na mensagem.
@@ -240,7 +240,7 @@ impl Rede {
 }
 
 /// A frase do cartão. Montada por `format!` de propósito: o varredor de
-/// `idiomas.rs:307` só cobra texto de chamada com a chave escrita direto no
+/// `idiomas.rs:324` só cobra texto de chamada com a chave escrita direto no
 /// fonte, e nenhuma chave desta família é escrita direto: elas saem por aqui,
 /// montadas em tempo de execução. O censo é a lista `CHAVES` abaixo, replicada
 /// em `docs/melhorias/REDE.md`. Trocar o prefixo aqui troca o catálogo inteiro.
@@ -301,7 +301,7 @@ pub fn definir(caminho: &Path, ativa: bool) -> Result<Rede> {
     // estava aberta, e ligá-la de novo tem de mostrar o que o mundo diz agora,
     // não o que dizia antes do corte. A assinatura `(consulta, maximo)` desfaz a
     // entrada sozinha na leitura; isto é o cinto, no mesmo desenho de
-    // `state.rs:749` (`descartar_ficha`).
+    // `state.rs:1030` (`descartar_ficha`).
     trava_escrita(cache_global()).limpar();
     Ok(rede)
 }
@@ -760,7 +760,7 @@ pub fn consultas_guardadas() -> usize {
 
 /// A porta do cache dentro da execução. Ela existe separada do `Cache` porque a
 /// trava não pode atravessar a rede: tomada para ler, largada, retomada para
-/// escrever — a mesma política de `state.rs:699`, que abre e fecha o lock em
+/// escrever — a mesma política de `state.rs:692`, que abre e fecha o lock em
 /// volta do trabalho lento em vez de segurar o aplicativo parado quinze segundos
 /// com um mapa na mão. O custo é sabido e é aceito: duas consultas idênticas ao
 /// mesmo tempo podem ambas ir à rede, e a segunda grava por cima. Trocar isso por
@@ -850,7 +850,7 @@ async fn correndo_com_parada<T>(
 
 /// O coletor de verdade: os fornecedores no ar ao mesmo tempo, cada um com o seu
 /// prazo, dentro do runtime que esta chamada já monta para dirigir o cliente
-/// HTTPS assíncrono — o mesmo precedente de `bancos/motor/mysql.rs:180`. Nada
+/// HTTPS assíncrono — o mesmo precedente de `bancos/motor/mysql.rs:255`. Nada
 /// aqui é `spawn` solto: o teto de pedidos simultâneos é `TETO_SIMULTANEOS`, o
 /// relógio por fonte é `PRAZO_FONTE` e o da chamada é `PRAZO_GERAL`.
 struct ColetorReal;
@@ -917,7 +917,7 @@ async fn coletar_em_paralelo(
 
 /// Executa a ferramenta com a escolha do disco. Síncrona como as outras do
 /// catálogo: quem chama roda isto numa tarefa bloqueante, e o runtime abaixo é o
-/// mesmo truque dos motores de banco (`bancos/motor/mysql.rs:180`) — uma thread
+/// mesmo truque dos motores de banco (`bancos/motor/mysql.rs:255`) — uma thread
 /// só para dirigir o cliente HTTPS assíncrono que já está no aplicativo.
 pub fn buscar(args: &Map<String, Value>, parada: Option<Parada>) -> Result<Saida> {
     buscar_com_parada(args, &rede_atual(), parada)
@@ -1316,8 +1316,8 @@ async fn pedir(alvo: &Alvo, maximo: usize) -> Resposta {
 /// WHY: `String::from_utf8_lossy` troca o byte que não casa por U+FFFD, e uma
 /// página em latin-1 — que é o que um sítio antigo ainda devolve — chegaria ao
 /// modelo como "Rio Sã_o Paul_o". O acento perdido ali não é estética: é parte do
-/// nome, e o modelo cita o que lê. É a mesma mão de `local/terminal.rs:62`, que
-/// faz o mesmo com a página de códigos do console do Windows. Sem etiqueta, a
+/// nome, e o modelo cita o que lê. É a mesma mão de `local/terminal.rs:76`, que
+/// faz o mesmo com a página OEM do console do Windows. Sem etiqueta, a
 /// regra é a do padrão HTML5: UTF-8 estrito, e na falta dele a página de códigos
 /// do Windows, nunca um byte jogado fora.
 fn corpo_para_texto(corpo: &[u8]) -> String {
@@ -2071,7 +2071,7 @@ mod testes {
     }
 
     /// As chaves que este módulo pede a `tr`. Escritas aqui como dados, não como
-    /// chamada com a chave no fonte, de propósito: `idiomas.rs:307` cobra texto
+    /// chamada com a chave no fonte, de propósito: `idiomas.rs:324` cobra texto
     /// de todo literal do fonte, e as frases deste arquivo saem por `frase()` e
     /// `erro()`, que é a mesma saída que `campo()` e `ferramenta()` já usam para
     /// famílias compostas. Com o catálogo publicado, este caso é a guarda: se

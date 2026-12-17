@@ -27,6 +27,8 @@ export function VozDialog({ estado, medidor, onClose, onRefresh }: Props) {
   const { jobs, faltas: faults, aplicar, limparFalta } = useJobs<Fase>();
   const [velocidade, setVelocidade] = useState<number | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  /// O texto que a pessoa quer ouvir com o que está gravado agora.
+  const [falaDeTeste, setFalaDeTeste] = useState("");
 
   const ajustes = estado?.ajustes ?? null;
   const ritmo = velocidade ?? ajustes?.velocidade ?? 1;
@@ -101,6 +103,21 @@ export function VozDialog({ estado, medidor, onClose, onRefresh }: Props) {
     setErro(null);
     try {
       await api.vozPrever(t("voz.amostraTexto"), ajustes.modeloFala, sid, ritmo);
+    } catch (cause) {
+      setErro(message(cause));
+    }
+  }
+
+  /// Falar com o que está gravado: `prever` ensaia uma voz da lista sem mudar nada;
+  /// este é o caminho de um turno de verdade — o modelo, a voz e a velocidade
+  /// salvos agora — com as palavras de quem escreve. O núcleo recusa texto vazio,
+  /// então o botão fica desligado antes de a recusa chegar.
+  async function falar() {
+    const texto = falaDeTeste.trim();
+    if (texto === "") return;
+    setErro(null);
+    try {
+      await api.vozFalar(texto);
     } catch (cause) {
       setErro(message(cause));
     }
@@ -281,6 +298,25 @@ export function VozDialog({ estado, medidor, onClose, onRefresh }: Props) {
                   aoMudar={setVelocidade}
                   aoGravar={() => void gravar({ ...ajustes, velocidade: ritmo })}
                 />
+
+                <div className="field">
+                  <span className="field-label">{t("voz.falarCampo")}</span>
+                  <textarea
+                    value={falaDeTeste}
+                    placeholder={t("voz.falarLugar")}
+                    onChange={(event) => setFalaDeTeste(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="primary small"
+                    onClick={() => void falar()}
+                    disabled={falaDeTeste.trim() === ""}
+                  >
+                    <Icon name="speaker" />
+                    {t("voz.falar")}
+                  </button>
+                  <span className="field-hint">{t("voz.falarDica")}</span>
+                </div>
 
                 <div className="field">
                   <span className="field-label">{t("voz.autoFalar")}</span>

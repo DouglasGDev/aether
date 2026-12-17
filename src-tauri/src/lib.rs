@@ -182,6 +182,12 @@ pub fn run() {
             // concedidas e o gate de permissões, não um botão de conectar.
             tauri::async_runtime::block_on(manager.connect(local::CONECTOR))?;
 
+            // A ferramenta `rota_perguntar` é despachada no mesmo fio síncrono das
+            // outras, onde não há `State<AppState>` na mão. As três peças que ela usa
+            // são entregues aqui, uma vez, dos mesmos `Arc` que entram na janela —
+            // entregues antes de `manage` porque depois deste ponto o estado é da janela
+            // e calcular uma segunda máquina seria criar um segundo filho.
+            ai::opencode::ferramenta_instalar(&opencode, &ponte, &ai);
             app.manage(AppState {
                 manager: Arc::clone(&manager),
                 gate,
@@ -352,7 +358,6 @@ pub fn run() {
             commands::problemas_rodar,
             commands::ide_vigia_ligar,
             commands::ide_vigia_desligar,
-            commands::ide_vigia_estado,
             commands::mcp_catalog,
             commands::mcp_install,
             commands::mcp_install_cancel,
@@ -369,8 +374,6 @@ pub fn run() {
             commands::opencode_servindo,
             commands::opencode_preferencias,
             commands::opencode_braco_escolher,
-            commands::opencode_catalogar,
-            commands::opencode_provar,
             commands::opencode_binario_apontar,
             commands::opencode_cadeia,
             commands::opencode_instalar,

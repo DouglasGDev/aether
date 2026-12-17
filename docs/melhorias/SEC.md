@@ -56,22 +56,22 @@ toda recusa nova devolve erro real com chave de i18n existente.
 
 ### Testes vermelho-primeiro (escritos antes da correção)
 
-- `buscar_nao_le_link_simbolico_que_aponta_para_fora` (`arquivos.rs:974`):
+- `buscar_nao_le_link_simbolico_que_aponta_para_fora` (`arquivos.rs:1225`):
   pasta concedida + `segredo.txt` FORA com "SEGREDOFORA"; symlink de arquivo
   dentro da raiz apontando para ele. Assertiva: para `recursivo` true E false,
   `total == 0`, `achados.is_empty()` e o texto não contém "SEGREDOFORA".
   Vermelho antes: nos dois ramos o link era lido e o termo achado (Windows:
   `item.metadata` não segue → entra como arquivo; Unix: segue → entra como
   arquivo; `is_file()` segue nos dois).
-- `buscar_nao_desce_em_link_de_pasta_que_aponta_para_fora` (`arquivos.rs:1015`):
+- `buscar_nao_desce_em_link_de_pasta_que_aponta_para_fora` (`arquivos.rs:1266`):
   symlink de PASTA para fora, com `sub/segredo.txt`. Assertiva: `total == 0` e
   texto sem "SEGREDOFORA". Vermelho antes no Unix (a travessia descia pelo link);
   no Windows o código antigo já não lia (metadata do link não é dir → entra como
   arquivo → `fs::read` de diretório falha), mas o teste vigia a regressão.
-- `mover_a_propria_raiz_concedida_e_recusado` (`arquivos.rs:1046`): assertiva
+- `mover_a_propria_raiz_concedida_e_recusado` (`arquivos.rs:1297`): assertiva
   `mover(origem=raiz, destino=fora)` é `Err` contendo "pasta concedida", a raiz
   continua existindo e o destino não nasce. Vermelho antes: o rename acontecia.
-- Guarda de privilégio: `criar_link` (`arquivos.rs:949`) usa
+- Guarda de privilégio: `criar_link` (`local/arquivos.rs:1200`) usa
   `std::os::windows::fs::symlink_file/symlink_dir` (Unix: `symlink`). Se a
   criação falhar por falta de privilégio (Windows sem modo desenvolvedor), o
   teste NÃO finge sucesso: ainda afirma que `pastas.resolver` recusa o alvo do
@@ -110,12 +110,12 @@ existente no caminho) e `erros.raizProtegida` no `mover`.
 
 ### Testes vermelho-primeiro
 
-- `separadores_do_cmd_tambem_tornam_composto` (`execucao.rs:327`): para cada um
+- `separadores_do_cmd_tambem_tornam_composto` (`execucao.rs:706`): para cada um
   de `"echo ok & payload"`, `"echo ok\npayload"`, `"echo ok\rpayload"`,
   `"type saida < entrada.txt"`, `"echo ^escapado"`, `"echo %PATH%"`, assertiva
   `argumentos_contem_composto(...) == true`. Vermelho antes: todos passavam
   como simples.
-- `comando_unico_sem_separadores_continua_simples` (`execucao.rs:344`):
+- `comando_unico_sem_separadores_continua_simples` (`execucao.rs:723`):
   `"git status --short"` continua não-composto (não quebra comando legítimo).
 - Os testes antigos do arquivo (`pipe_...`, `substituicao_...`,
   `a_deteccao_..._listas_e_objetos`, `argumentos_simples_...`) foram relidos e
@@ -163,7 +163,7 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
 
 ### Testes vermelho-primeiro (módulo `tests` novo — o arquivo não tinha)
 
-- `filtro_com_operador_embutido_nao_vira_consulta` (`mongo.rs:519`): o teste
+- `filtro_com_operador_embutido_nao_vira_consulta` (`mongo.rs:1045`): o teste
   que compila contra o código ANTIGO e falha na assertiva — `filtro_de` +
   `filtro_bson` com `{"campo":{"$ne":null,"x":1}}` e com
   `{"campo":{"op":"igual","valor":{"$ne":null}}}`; assertiva `is_err()`.
@@ -174,7 +174,7 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
   `documento_de({"campo":{"$ne":null,"x":1}})` é `Err`. (Contra a assinatura
   antiga este teste nem compila — `unwrap_err` em `Bson`; o vermelho-primeiro
   compilável é o teste acima, do `filtro_bson`.)
-- `objeto_sem_operador_continua_entrando_como_subdocumento` (`mongo.rs:529`):
+- `objeto_sem_operador_continua_entrando_como_subdocumento` (`mongo.rs:1055`):
   `{"a":1,"b":{"c":"x"}}` continua `Ok` (Int64 conferido) e filtro com valor
   objeto sem `$` continua `Ok` — a recusa é do `$`, não de valor composto.
 
@@ -206,7 +206,7 @@ A redação não é perfeita para um valor aninhado (ver follow-up opcional abai
 
 ### Testes vermelho-primeiro
 
-- `colunas_de_fonte_nao_legivel_sao_recusadas` (`ferramentas.rs:801`): bancada
+- `colunas_de_fonte_nao_legivel_sao_recusadas` (`ferramentas.rs:1201`): bancada
   SQLite real (mesmo fixture dos testes vizinhos), `fonte.ler=false` salvo no
   `bancos.json`; assertiva: `executar("bancos_colunas", ...)` é `Err` contendo
   "ler" e "clientes". Vermelho antes: descrevia o esquema (`expect_err`
@@ -216,6 +216,134 @@ A redação não é perfeita para um valor aninhado (ver follow-up opcional abai
 ### i18n
 
 Nenhuma chave nova. Reuso: `erros.bancoOperacaoNegada` (via `fonte_pedida`).
+
+---
+
+## HIGH A janela de aprovação recebia os argumentos crus
+
+### O que foi lido para confirmar o defeito
+
+- `scratch/cdp-resumo.mjs` no aplicativo real (WebView2, porta 9222): um `call_tool` de
+  `computador__executar_comando` com uma chave falsa no meio dos argumentos. O cartão saiu
+  com o valor escrito — `Comando cmd /C echo …  Chave sk-…` — enquanto a linha do snapshot
+  já vinha mascarada. As duas portas do mesmo cartão discordavam, e a que a pessoa lê é a
+  que o evento desenha (`ApprovalCard.tsx:47-64`).
+- `lib.rs:251`/`:259`: um só assinante do `McpEvent::ApprovalRequested` em produção, e ele
+  só publica para a janela. Nada nesse fio executa ferramenta — o que roda usa o pedido
+  bruto guardado no `Execucao`. Por isso a máscara podia entrar ali sem tocar na execução.
+
+### O que mudou
+
+- `mcp/approval.rs:25` — `ApprovalRequest::para_tela`, a cópia que sai para a janela; o
+  evento passou a sair por ela em `mcp/execucao.rs:285`.
+- `permissions/mod.rs:168` + `:175` — `argumentos_mascarados`/`varre_valor`: `•` por nome de
+  chave, `[redigido]` por forma de valor, descendo objeto e array (o token dentro de
+  `auth.bearer` e de `extra[0].senha` também).
+- `permissions/mod.rs:147` — `pedaco_da_valor` rubrica antes de cortar; sem isso um segredo
+  cortado ao meio perdia a forma e passava inteiro pela régua de forma.
+
+### Testes
+
+- `o_resumo_do_pedido_mascara_quem_fala_de_credencial`, `o_resumo_rubrica_o_que_nao_tem_nome_de_segredo`,
+  `a_janela_recebe_os_argumentos_sem_segredo_em_cada_andar` (`permissions/mod.rs`),
+  `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo` e
+  `a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto` (`mcp/execucao.rs:1004` — este último
+  escreve um arquivo de verdade com a linha crua, para provar que mascarar a janela não
+  mascara a execução).
+- Régua viva: `scratch/cdp-resumo.mjs` (porta do evento) e `scratch/cdp-resumo-recarga.mjs`
+  (porta do snapshot depois do F5), as duas verdes; transcrições em `FRONT2.md`.
+- Braços M-R6 a M-R10 em `scratch/muta-resumo.py`, corrida e hashes em `MCP.md`.
+
+### i18n
+
+Nenhuma chave nova: a máscara reusa `crate::ai::segredo::MARCA` (`[redigido]`), que já é a
+palavra da casa para conteúdo rubricado.
+
+---
+
+## HIGH Recarga de janela reentregava a chamada pendente e rodava o efeito duas vezes
+
+### O que foi lido para confirmar o defeito
+
+- `scratch/cdp-recarga-dup.mjs` dispara **uma** `call_tool` cujo comando anexa um carimbo
+  único num arquivo de scratch, e conta as fichas. Controle sem recarga:
+  `depois do disparo: ["apr-7"]` → `EXECUÇÕES: 1 para 1 cartões`. Com `Page.reload` do CDP:
+  duas fichas. Com recarga vinda da própria página (`setTimeout(() => location.reload(), 250)`),
+  sem CDP no meio do caminho: `["apr-10","apr-11"]`. Aprovadas as duas, a folha
+  (`scratch/cdp-folha.mjs`) devolveu duas linhas independentes:
+  `{"seq":616,…,"veredicto":"aprovada","ok":true,"dur":17203}` e
+  `{"seq":617,…,"veredicto":"aprovada","ok":true,"dur":17491}` — duas execuções reais, com
+  tempos próprios, não um cartão desenhado duas vezes.
+- `scratch/cdp-posta-contagem.mjs` separa a culpa: a página postou **uma** mensagem rubricada
+  (`pw: 1`, contador no `sessionStorage`, lido depois do reload) e o núcleo pendurou **duas**
+  fichas (`["apr-12","apr-13"]`). Em `src/` não há fila de reenvio — `grep` de
+  `sessionStorage`/`localStorage` só acha `main.tsx:16` (idioma) e `snippets.ts` (templates),
+  e nada monkey-patchia `__TAURI_INTERNALS__.invoke`. O reenvio está no transporte
+  WebView2/Tauri abaixo do código do aplicativo.
+
+### O que mudou
+
+O aplicativo não é dono do transporte, então a guarda fica no ponto onde o efeito é decidido:
+
+- `permissions/mod.rs:231` — `chave_do_pedido`: conector + ferramenta + turno + argumentos em
+  forma canônica (`:248`: chaves de objeto ordenadas, array na ordem recebida, porque
+  `[a,b]` e `[b,a]` são pedidos diferentes).
+- `permissions/mod.rs:352` — `PermissionGate::pendurar`: conferir e registrar dentro da mesma
+  trava, para que duas entregas simultâneas não passem ambas pelo «não tem».
+- `mcp/execucao.rs:257-283` — o ramo `Ask` pendura por ela. Cópia não ganha cartão, não
+  dispara evento, desamarra o `waiter` que ela mesma registrou (`:276`) e sai com o veredicto
+  novo `duplicada` (`registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
+- Front acompanhou a palavra: `src/lib/types.ts:976`, `src/lib/display.ts:117`,
+  `src/components/AcoesDialog.tsx:47`. A união fechada em TS é justamente o que fazia a
+  compilação reclamar quando o núcleo acrescenta um veredicto — reclamou, e os três lugares
+  foram junto com `tsc` limpo.
+
+### Testes
+
+- `a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1066`):
+  a cópia é recusada nomeando o cartão que espera, nenhum evento extra sai, uma ficha fica
+  pendurada, a folha ganha uma linha `duplicada`, o arquivo é escrito uma vez, `cancel_turn`
+  não acha espera órfã, e — o limite da guarda — repetir **depois** de resolvido volta a abrir
+  cartão com id novo. Sem esta última assertiva a guarda viraria buraco: o modelo não poderia
+  repetir uma escrita legítima.
+- `a_mesma_chamada_nao_pende_duas_vezes`, `pedido_diferente_tem_cartao_novo`,
+  `a_chave_canonica_ordena_objeto_e_preserva_array` (`permissions/mod.rs`).
+- `registro.rs`: os testes que varriam `Veredicto::TODOS` passaram a cobrir a palavra nova
+  sozinhos; a contagem fixa `6`/`4` do recorte virou `Veredicto::TODOS.len()` para o teste não
+  sobreviver a um veredicto novo dizendo mentira sobre o tamanho da folha.
+- Braços M-R11 a M-R17 em `scratch/muta-resumo.py`.
+
+### Re-medido no aplicativo real depois do conserto
+
+As duas recargas, com aprovação de tudo o que tinha o carimbo da corrida:
+
+```
+depois do disparo: ["apr-1"] → cartões com este carimbo: ["apr-1"] → EXECUÇÕES: 1 para 1 cartões   (Page.reload)
+depois do disparo: ["apr-3"] → EXECUÇÕES: 1 para 1 cartões                                          (location.reload)
+```
+
+E a folha conta a cópia sem esconder nada: `seq 620` e `seq 622` com
+`"veredicto":"duplicada","ok":false,"dur":0`, cada um ao lado do `aprovada` da mesma linha de
+comando. Transcrições completas em `MCP.md` (décima quarta leitura).
+
+### i18n
+
+- `erros.chamadaDuplicada` (pt-BR/en-US, placeholder `{id}`) — é o texto que o modelo lê, então
+  diz o que fazer, não só que falhou.
+- `registro.veredicto.duplicada` (os dois catálogos), porque `palavra()` monta a chave em
+  runtime e a varredura estática não a vê.
+- `registro.veredictoDescricao` reescrita nos dois idiomas para listar a palavra nova; as duas
+  frases têm formas diferentes de propósito, já que os nomes de máquina não se traduzem.
+
+### O que fica aberto
+
+- A guarda cobre o caminho que **pede cartão**. Uma chamada que o modo deixa passar sem
+  pergunta (`auto-accept`, ou efeito de leitura) continua rodando duas vezes se o transporte
+  reentregar — a folha mostra duas linhas `permitida`, e nenhum cartão avisa. Medido, não
+  corrigido: estender a digital para o ramo `Allow` recusa chamadas idênticas legítimas de
+  agentes em paralelo, e isso merece uma decisão do dono antes do código.
+- O reenvio em si não é nosso para consertar: é do transporte WebView2/Tauri. Registrar aqui
+  para que ninguém volte a chamar isso de artefato de instrumento.
 
 ---
 
@@ -260,3 +388,28 @@ Quatro defeitos corrigidos nos quatro arquivos da frente, cada um com teste
 escrito antes da correção. Gate central (`cargo test --lib` + `npm run build`)
 NÃO foi rodado por esta frente, como manda a regra 7 do PLANO — nada aqui é
 dado como verde sem o log do maintainer.
+
+As duas seções acima são de outra rodada (cartão de aprovação) e têm gate
+próprio, medido nesta árvore: `cargo test --lib` inteiro em 2026-12-17 com
+`1511 passed; 0 failed; 35 ignored`, `npx tsc --noEmit` sem saída, `cargo check
+--lib` sem aviso, e as réguas vivas do aplicativo real narradas em cada seção.
+`npm run build` foi corrido no 2026-12-17 depois das três pontas de frente
+(`types.ts`, `display.ts`, `AcoesDialog.tsx`): `✓ built in 940ms`, com o teto da
+própria guarda respeitado (`chunk de entrada 121258 B <= teto 160000 B`) e os
+dois catálogos saindo em chunk — `pt-BR-BNvhbIRZ.js` 112.30 kB e
+`en-US-EyKzeyI2.js` 109.02 kB, prova de que a palavra nova do veredicto entra no
+pacote sem quebrar o JSON de nenhum idioma.
+
+A régua da recarga foi re-medida no 2026-12-17 contra o aplicativo levantado
+**depois** da guarda — `npm run tauri dev` com a janela CDP, cujo perfil dev
+recompila o núcleo antes de abrir a janela — e não só no teste de unidade:
+`node scratch/cdp-recarga-dup.mjs --aprova` e a
+variante `--reload-js --aprova`, que recarrega do próprio `location.reload()`
+sem passar pelo CDP, fecharam ambas com `EXECUÇÕES: 1 para 1 cartões` — a
+mesma linha de argumento abriu um cartão em cada corrida. Na folha, a cópia
+recusada apareceu como `{"seq":620,…,"veredicto":"duplicada","ok":false,
+"dur":0}` e `{"seq":622,…}`, cada uma ao lado da `aprovada, ok:true` do cartão
+que esperava. As duas réguas da máscara continuaram verdes nesta construção
+(`Chave •`, `volta do comando: $ cmd /C echo pronto-resumo … código 0`,
+`.approval-resumo: "chave=• · comando=cmd /C echo recarga-resumo"`), o que
+confirma que a guarda nova não mexeu no que a rodada anterior consertou.

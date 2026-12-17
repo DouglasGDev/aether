@@ -135,8 +135,9 @@ ser apagada à mão: foi o que `erros.bancoSemTls` recebeu em 2026-12-01, junto 
   chunk; `BancosDialog` continua no próprio lazy chunk (`8.58 kB │ gzip: 2.33 kB`).
 
 **ALEGADO, não medido:** o aperto de mão real com um servidor verdadeiro. Os
-três testes de handshake dos motores (`postgres.rs:786`, `mssql.rs:776`,
-`mongo.rs:882`) continuam `#[ignore]` — sem servidor não há negociação para
+três testes de handshake dos motores (`postgres.rs:1137`, `mssql.rs:953`,
+`mongo.rs:1101` — re-medidos em 2026-12-17, a folha apontava `:786`, `:776` e `:882`
+na árvore daquele dia) continuam `#[ignore]` — sem servidor não há negociação para
 conferir, e um falso diria o contrário do que a rede faz. O que foi medido aqui
 é a decisão (o que cada motor pede do driver) e o caminho até a tela, não o
 byte na placa de rede.
@@ -176,7 +177,7 @@ uma cópia da decisão; o aperto de mão de verdade está em
 `com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:1137`), `#[ignore]`
 porque pede servidor. A rede que respondeu por ele foi o Postgres público da
 RNAcentral — o caso está escrito em `CONEXAO-BANCO.md:104-130`, e o teste é
-`o_caminho_inteiro_contra_o_postgres_publico` (`bancos/config.rs:704`): aquele servidor
+`o_caminho_inteiro_contra_o_postgres_publico` (`bancos/config.rs:707`): aquele servidor
 responde `N` ao pedido de TLS, e com a marca ligada a frase devolvida foi
 «o canal TLS desta conexão não fechou: error performing TLS handshake: server
 does not support TLS». O mysql fechou pela mesma porta com a feature certa
@@ -246,7 +247,7 @@ de o servidor responder, e devolvia ao dono um erro no lugar do resultado. No
 lugar entrou um número por conexão, `Conexao::prazo_segundos` (`bancos/config.rs:152`):
 vazio é sem prazo, e quem desiste é o dono, no Parar do turno; com número, o
 cadastro aparta entre 1 s e um dia (`bancos/config.rs:376`), provado por
-`o_prazo_da_conexao_e_opcional_e_tem_teto` (`bancos/config.rs:510`). Os relógios
+`o_prazo_da_conexao_e_opcional_e_tem_teto` (`bancos/config.rs:513`). Os relógios
 compartilhados vivem em `motor/mod.rs` e são todos `Option`: `prazo_de` (`:28`)
 lê o cadastro, `prazo_em_ms` (`:34`) é o texto que vai ao servidor,
 `prazo_de_espera` (`:77`) é o segundo a mais do cliente, `erro_de_prazo` (`:40`)

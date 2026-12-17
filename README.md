@@ -169,8 +169,9 @@ movido se um hash divergir. Veja
   de uma chamada XML já lida não vira segunda chamada: a varredura guarda os
   intervalos que a leitura XML já tomou, porque executar duas vezes a mesma
   escrita é o pior dos dois mundos.
-- **Conector local** — 17 ferramentas de arquivo, terminal, código, memória,
-  sistema, aviso e agenda, dentro das pastas que a pessoa concedeu, mais
+- **Conector local** — trinta e duas ferramentas de arquivo, terminal, código, memória,
+  base, resultados, sistema, aviso, agenda, janelas, agentes e rota (a contagem é cobrada por
+  teste em `src-tauri/src/local/mod.rs:658`), dentro das pastas que a pessoa concedeu, mais
   `criar_mcp_local`, que
   publica o servidor abaixo. Ele entra no mesmo cadastro, na mesma allowlist e no
   mesmo gate que um servidor MCP de terceiros. A contenção é lida do caminho real,
@@ -336,7 +337,8 @@ movido se um hash divergir. Veja
   duas abertas caem no assert (`docs/melhorias/KB.md`).
   A nota também é ferramenta: `escrever_na_base` entra no catálogo com efeito
   `Altera`, no mesmo gate, e o cartão mostra antes de rodar o que ela vai
-  escrever. São 24 ferramentas locais com a rede desligada e 26 com ela ligada.
+  escrever. São 32 ferramentas locais com a rede desligada e 34 com ela ligada
+  (`src-tauri/src/local/mod.rs:670`).
   A tela (`/base`, item no menu) mostra as três contas separadas — o que está na
   pasta, o que o índice lembra, o que está preso — e diz por que a segunda pode
   ser menor que a primeira, em vez de fingir que são a mesma.

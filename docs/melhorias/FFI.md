@@ -245,6 +245,117 @@ citado e o type-check; a contagem de como ele quebra em `memoria-chips` (que tem
 `flex-wrap`, `styles.css:4106`) com um motivo comprido é inferida do estilo, não
 observada.
 
+## A fronteira unsafe diz o que faz (2026-12-17)
+
+A régua desta passagem não foi um teste: foi o `cargo clippy --lib --all-targets`,
+que nesta árvore nunca tinha sido corrido. A contagem lida **antes** de mudar
+qualquer coisa foi de **13 erros e 117 avisos** no alvo da biblioteca e **183** no
+alvo de teste, e os treze erros eram uma classe só:
+
+```
+src\ai\ggml\ffi.rs:639:35: error: this public function might dereference a raw
+pointer but is not marked `unsafe`
+```
+
+### O que foi lido
+
+- Os treze erros caem em **doze funções distintas** de `ai/ggml/ffi.rs`
+  (`usar_codificador` aparece duas vezes, nos dois `unsafe` do corpo).
+- O crate tem **20** `pub unsafe fn`: 18 em `ai/ggml/ffi.rs` e 2 em `voz/ffi.rs`
+  (`falar`, `transcrever`). As doze que o clippy apontou **não** eram `unsafe`.
+- Os **8** `missing_safety_doc` caíam em funções que já eram `unsafe` e já tinham
+  o invariante escrito — a mensagem do lint é `unsafe function's docs are missing
+  a `# Safety` section`, e ele só lê o cabeçalho em inglês. A prova de que o
+  português não conta: depois de marcar as doze, o mesmo lint passou a acusar
+  **20**, e não 8+12 por falta de documento — as doze novas também têm a seção
+  escrita na linha de cima.
+
+### O que mudou
+
+1. **Doze assinaturas** de `pub fn` para `pub unsafe fn`
+   (`ai/ggml/ffi.rs`: `definir_aborte` :647, `dimensao_do_vetor`, `agrupamento`,
+   `usar_codificador`, `liberar_contexto`, `liberar_modelo`, `tamanho_contexto`,
+   `tamanho_lote`, `vocabulario`, `limpar_cache`, `apagar_de`, `liberar_adapter`
+   :1043). Seis já traziam o invariante; as outras seis ganhou `# Segurança`
+   escrita, no tom das que já existiam.
+2. **23 chamadas** em `ai/ggml/mod.rs` embrulhadas em `unsafe { }` — **20 blocos
+   novos**, porque o tuplo de `mod.rs:757` carrega quatro chamadas numa só.
+   Nenhuma em outro arquivo: o compilador nomeou todas as que faltavam (`E0133`),
+   e as que já estavam dentro de um bloco não mudaram.
+3. **Por que o invariante se sustenta:** `Motor` (`mod.rs:550`) e `Embutidor`
+   (`:820`) são os donos dos handles e os soltam no `Drop`, na ordem
+   adaptador → contexto → modelo. Qualquer método por `&self` vê handles vivos
+   por construção, e o `unsafe` fica dentro do módulo que tem a posse — não
+   espalhado por quem só pede um número.
+4. **O lint desligado com substituto:** `#![allow(clippy::missing_safety_doc)]`
+   em `ai/ggml/ffi.rs:24` e `voz/ffi.rs:14`, com o motivo e o nome do guarda
+   escritos no cabeçalho do módulo.
+5. **O guarda** `contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito`
+   (`contrato.rs:302`): varre todo `.rs` de `src`, e para cada `pub unsafe fn`
+   fora de bloco de teste exige `# Segurança` no bloco contíguo de `///` acima da
+   assinatura, subindo antes pelos atributos. Mesma forma do guarda de travas
+   (`trava_de_dado_puro_recupera_do_envenenamento`), na língua do projeto.
+6. **O MSRV declarado voltou a ser verdade.** `bancada.rs` usava
+   `Result::flatten`, estável desde **1.89**, com `Cargo.toml:6` declarando
+   `rust-version = "1.88"` — ou seja, quem construísse com o próprio MSRV
+   publicado não acha o método. As duas camadas de `Result` são desembrulhadas à
+   mão em `bancada.rs:422`, e o comentário na linha :414 diz por quê.
+7. **Dois `approx_constant`** que só apareceram quando o alvo de teste passou a
+   compilar: `ai/memoria.rs:4472` trazia `0.7071067` duas vezes num vetor de
+   teste na diagonal; agora é `std::f32::consts::FRAC_1_SQRT_2`. As asserções do
+   teste comparam texto e origem, não número, e o `piso: 0.5` continua satisfeito.
+
+### Provas
+
+- Clippy: erros **13 → 0** com `--all-targets`; `missing a # Safety` **→ 0**.
+- `cargo test --lib`: **1512 passaram, 0 falharam, 35 ignorados** (eram 1511; o
+  ganho é o guarda novo).
+- `cargo check --lib`: **zero** avisos.
+- Braço de mutação **M-U1** (`scratch/muta-unsafe.py`, corrida em
+  `scratch/muta-unsafe.log`): apagar a linha `# Segurança` de `dimensao_do_vetor`
+  deixa o guarda **vermelho** citando `ffi.rs:783 pub unsafe fn
+  dimensao_do_vetor(&self, modelo: *const c_void) -> usize {`, e a volta é
+  byte-idêntica — sha256 `b8ba67b7668fee5f8355832213f7689f69b4ddabafc8fc16a599e11e72c14d55`
+  antes e depois.
+- Régua do MSRV: `incompatible_msrv` **1 → 0**.
+- `npm run build` (a frente não foi tocada nesta passagem): `✓ built in 940ms`,
+  chunk de entrada **121.258 B** contra o teto de 160.000 B.
+
+### O que ficou de fora, com o motivo
+
+- **Cento e tantos avisos de legibilidade** ficaram: `collapsible_if` (29),
+  `too_many_arguments` (12), `manual_contains` (8), `needless_borrow` (7),
+  `unnecessary_lazy_evaluations` (5), `empty_line_after_doc_comments` (5),
+  `drop_non_drop` (4), `redundant_closure` (4), `unnecessary_to_owned` (4),
+  `needless_question_mark` (4), e o resto da contagem, medida lint a lint. Nenhum
+  deles é defeito, e mexer em cem sítios na mesma passagem que move a fronteira
+  unsafe misturaria dois tipos de mudança num só diff.
+- **`drop_non_drop`**, os quatro: `drop(state)` depois de clonar os `Arc` de
+  `app.state::<AppState>()` (`agentes.rs:1070` e `:1231`, `commands.rs:1900`,
+  `tarefas.rs:149`). `State` é referência, não trava — a chamada não libera nada,
+  e o que ela marca é o fim do empréstimo antes do `spawn`. Remover seria mudança
+  de estilo sem efeito.
+- **`neg_cmp_op_on_partial_ord`**, os dois: `ai/memoria.rs:1314` e `:1568`
+  escrevem `!(norma > 1e-9)`, que está **certo** para NaN — `!(NaN > x)` é
+  verdadeiro, então norma não-finita é recusada — e a linha de baixo diz o porquê.
+  Trocar por `<= || is_nan()` seria mais longo dizendo o mesmo.
+- **`too_many_arguments`** com 13 e 16 parâmetros (`agentes.rs:1266`,
+  `commands.rs:2214`) é cheiro de design de verdade, mas agrupar parâmetros é
+  refatorar a superfície de IPC, não corrigir: é passagem própria.
+
+### O que não foi medido
+
+- **Nenhum modelo foi carregado e nenhuma DLL foi exercitada** nesta passagem. A
+  mudança é de palavras-chave — o compilador prova que todo sítio reconhece a
+  fronteira — e o comportamento em runtime das chamadas não mudou. O que **não**
+  está provado é que os invariantes escritos nas seis seções novas se sustentem
+  sob carga real: eles foram lidos da posse (`Drop` solta os handles), não
+  observados.
+- **A toolchain 1.88 não está nesta máquina** (`rustup toolchain list`: stable
+  1.96 e 1.89). Portanto "constrói com 1.88" está provado pelo lint que lê o
+  `rust-version` do manifesto, não por uma build com aquele compilador. Instalar a
+  toolchain é mudança de máquina e pede decisão do dono.
+
 ## O que eu não pude medir, e por quê
 
 - **A carga real do codificador não rodou.** O task proíbe abrir o aplicativo,

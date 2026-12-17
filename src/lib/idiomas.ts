@@ -1,3 +1,5 @@
+import { ehSingular } from "./plural";
+
 /// A pasta `locales/` na raiz do projeto é a fonte dos idiomas. Cada JSON ali
 /// vira um idioma disponível: acrescentar um arquivo não exige mudar código.
 ///
@@ -140,11 +142,18 @@ export function traduzir(
   chave: string,
   valores?: Record<string, string | number>,
 ): string {
-  const texto =
-    carregadas.get(id)?.[chave] ?? carregadas.get(REFERENCIA)?.[chave];
+  const ativo = carregadas.get(id);
+  const referencia = carregadas.get(REFERENCIA);
+  let texto = ativo?.[chave] ?? referencia?.[chave];
   // Chave ausente volta como a própria chave: um defeito visível, nunca um
   // texto inventado no lugar do que deveria estar ali.
   if (texto === undefined) return chave;
+  // A forma do singular entra quando o primeiro número do texto é um. Sem a irmã
+  // `.um` no catálogo a chave dada volta — é o de sempre, e é por isso que as chaves
+  // que não flexionam não precisam de nada escrito à mão.
+  if (valores !== undefined && ehSingular(texto, valores)) {
+    texto = ativo?.[`${chave}.um`] ?? referencia?.[`${chave}.um`] ?? texto;
+  }
   if (valores === undefined) return texto;
   return texto.replace(/\{(\w+)\}/g, (marcador, nome: string) =>
     nome in valores ? String(valores[nome]) : marcador,

@@ -126,6 +126,10 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+    # A página de códigos OEM do console, que é onde o `cmd` escreve os acentos de
+    # um erro em português. Sem ela o texto do filho só tinha a página do Windows
+    # como alternativa, e "não é" chegava à tela como "nÆo ‚".
+    "Win32_Globalization",
     # A captura de tela: o contexto e o bitmap da GDI (a mesma API do PrintScreen)
     # e as métricas que dizem o tamanho da tela.
     "Win32_Graphics_Gdi",
@@ -148,6 +152,11 @@ windows = { version = "0.62", features = [
     "Win32_Devices_Display",
     "Win32_System_Com",
     "Win32_System_Shutdown",
+    # O corte da árvore no Parar (`local/terminal.rs`): um job object com
+    # KILL_ON_JOB_CLOSE derruba o filho e todos os netos de uma vez. O
+    # `taskkill /T /F` sozinho aborta no primeiro processo que não consegue matar e
+    # deixa o resto da árvore viva — medido nesta máquina com código 255.
+    "Win32_System_JobObjects",
     "Media_Control",
 ] }
 # Os tipos assíncronos do WinRT (`IAsyncOperation` e o seu handler de conclusão)

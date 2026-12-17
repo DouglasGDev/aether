@@ -45,6 +45,7 @@ const VEREDICTOS: (VeredictoAcao | "todos")[] = [
   "negada-card",
   "cancelada",
   "caiu-card",
+  "duplicada",
 ];
 
 /// O recorte mora num estado só, não um por campo: a leitura é função dele, e

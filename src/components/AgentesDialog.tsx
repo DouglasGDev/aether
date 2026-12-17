@@ -133,9 +133,7 @@ export function AgentesDialog({ onClose, onAbrirConversa }: Props) {
                         {t(ESTADO_AGENTE_KEY[item.estado])}
                       </span>
                       <span className="server-chip">
-                        {item.voltas === 1
-                          ? t("agentes.umaVolta")
-                          : t("agentes.voltasN", { n: item.voltas })}
+                        {t("agentes.voltasN", { n: item.voltas })}
                       </span>
                       {item.ordens > 0 && (
                         <span className="server-chip">

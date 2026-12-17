@@ -334,6 +334,18 @@ pub enum Vista {
     Agentes {
         itens: Vec<AgenteCartao>,
     },
+    /// O parecer de uma cabeça de fora, pedida pelo laço. Variante própria porque o
+    /// cartão tem de dizer *quem* respondeu e quanto demorou: um texto sem dono na
+    /// folha seria indistinguível de uma frase que o modelo escreveu sozinho — e é
+    /// justamente a prova que a rota deve deixar atrás de si.
+    Parecer {
+        /// O par que respondeu, como a máquina o rótula (`opencode · provedor/modelo`).
+        quem: String,
+        /// O que a reserva devolveu, ou a causa de não ter devolvido nada.
+        texto: String,
+        /// Milissegundos da volta conferida, medida antes de o cartão nascer.
+        ms: u64,
+    },
     /// As conexões de banco cadastradas. Nada de segredo aqui: o cartão mostra o
     /// que o dono já sabe que cadastrou.
     BancoConexoes {

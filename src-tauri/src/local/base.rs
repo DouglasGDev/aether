@@ -194,7 +194,7 @@ mod testes {
     }
 
     /// As chaves que esta família publica. Metade delas chega ao `tr` em uma linha
-    /// só e o varredor de `idiomas.rs:307` as acha sozinho; a outra metade é
+    /// só e o varredor de `idiomas.rs:324` as acha sozinho; a outra metade é
     /// montada em tempo de execução por `ferramenta()` e `campo()` (`format!`), ou
     /// escrita em várias linhas, e cai fora da varredura. Para essas o censo
     /// abaixo é o único censo que existe — e o teste é o que impede ele de ficar

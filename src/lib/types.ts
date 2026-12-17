@@ -331,6 +331,9 @@ export interface PendingApproval {
   effect: ToolEffect;
   compound: boolean;
   ageSeconds: number;
+  /// O que a ferramenta vai receber, em uma linha e sem credencial. Vem do
+  /// snapshot, então é o que a tela lê quando o evento não passou por aqui.
+  resumo: string;
 }
 
 export type AgentMode =
@@ -698,6 +701,18 @@ export type ChatEvent = ChatEventIdentity & (
     }
   | { type: "toolCall"; name: string; arguments: unknown }
   | {
+      /// O turno atolou e o mesmo problema foi perguntado a outra fonte. `quem` é
+      /// o rótulo de quem respondeu (vazio quando ninguém respondeu), `motivo` é o
+      /// que fez a escalada, `texto` é o parecer que entrou no prompt, `erro` é a
+      /// frase quando a reserva também não devolveu nada.
+      type: "escalada";
+      quem: string;
+      motivo: string;
+      texto: string;
+      erro: string | null;
+      ms: number;
+    }
+  | {
       type: "toolResult";
       name: string;
       ok: boolean;
@@ -923,7 +938,11 @@ export type Vista =
       duracaoMs: number;
     }
   | { type: "agenda"; itens: TarefaCartao[]; ilegiveis: number }
-  | { type: "agentes"; itens: AgenteCartao[] };
+  | { type: "agentes"; itens: AgenteCartao[] }
+  /** O parecer de uma cabeça de fora pedida pelo laço: quem respondeu, o que disse e
+   * quanto demorou. É variante própria porque um texto sem dono na folha não se
+   * distinguiria de uma frase que o próprio modelo escreveu. */
+  | { type: "parecer"; quem: string; texto: string; ms: number };
 
 /** Uma tarefa da agenda como o núcleo a devolve. O prazo vai cru, em
  * milissegundos: é a tela que formata na data do idioma, e `acao` é palavra de
@@ -954,7 +973,8 @@ export type VeredictoAcao =
   | "negada-modo"
   | "negada-card"
   | "cancelada"
-  | "caiu-card";
+  | "caiu-card"
+  | "duplicada";
 
 /** Uma linha da folha de ações. `efeito`, `modo` e `veredicto` chegam como
  * palavra de máquina, e o tempo cru em milissegundos: o rótulo legível e a data

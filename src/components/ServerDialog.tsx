@@ -58,6 +58,11 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
   const [censo, setCenso] = useState<CensoOpencode | null>(null);
   const [prova, setProva] = useState<ProvaOpencode | null>(null);
   const [apontado, setApontado] = useState("");
+  // O turno de prova: uma pergunta escrita à mão que a rota responde sem abrir
+  // conversa nenhuma. A cadeia sonda se o binário responde; isto diz o que ele
+  // responde, com as palavras de quem está olhando.
+  const [turno, setTurno] = useState("");
+  const [resposta, setResposta] = useState<string | null>(null);
   // As últimas linhas do filho, vivas ou mortas: é depois de ele cair que a pessoa
   // vai querer ler o que ele disse antes de cair.
   const [eco, setEco] = useState<string[]>([]);
@@ -70,7 +75,7 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
   // As últimas linhas do npm: a janela é um painel, não um terminal.
   const [obra, setObra] = useState<string[]>([]);
   const [acao, setAcao] = useState<
-    "nenhuma" | "instalando" | "abrindo" | "conferindo" | "validando"
+    "nenhuma" | "instalando" | "abrindo" | "conferindo" | "validando" | "provando"
   >("nenhuma");
   // Um clique por servidor: o npm não aceita duas escritas na mesma árvore.
   const ocupado = useRef<Set<string>>(new Set());
@@ -393,6 +398,26 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
       setAcao("nenhuma");
       await recarregarRota();
       onSaved();
+    }
+  };
+
+  // Um turno pela rota, sem conversa nenhuma no meio: o núcleo monta a mesma rota
+  // que um turno real monta, com as escalas salvas do dono, e devolve o texto. A
+  // cadeia sonda se o binário responde; isto diz o que ele responde.
+  //
+  // O portão do botão é `servindo`, e não «rota pronta»: `rota()` recusa sem filho de
+  // pé, então com o portão errado o clique só enchia a faixa de erro.
+  const provarTurno = async () => {
+    if (acao !== "nenhuma" || turno.trim() === "") return;
+    setAcao("provando");
+    setErro(null);
+    setResposta(null);
+    try {
+      setResposta(await api.opencodePerguntar(turno.trim()));
+    } catch (cause) {
+      setErro(message(cause));
+    } finally {
+      setAcao("nenhuma");
     }
   };
 
@@ -854,6 +879,31 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
                 </button>
               )}
             </div>
+            <div className="server-caminho">
+              <input
+                type="text"
+                value={turno}
+                onChange={(evento) => setTurno(evento.target.value)}
+                placeholder={t("opencode.turnoLugar")}
+                spellCheck={false}
+                onKeyDown={(evento) => {
+                  if (evento.key === "Enter") void provarTurno();
+                }}
+              />
+              <button
+                type="button"
+                className="ghost small"
+                onClick={() => void provarTurno()}
+                disabled={
+                  acao !== "nenhuma" ||
+                  turno.trim() === "" ||
+                  servindo === null
+                }
+              >
+                {t(acao === "provando" ? "opencode.provando" : "opencode.provarTurno")}
+              </button>
+            </div>
+            {resposta !== null && <pre className="server-log">{resposta}</pre>}
           </li>
         </ul>
 

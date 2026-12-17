@@ -775,6 +775,15 @@ export default function App() {
               descartadas: event.descartadas,
             };
             break;
+          case "escalada":
+            turn.escalada = {
+              quem: event.quem,
+              motivo: event.motivo,
+              texto: event.texto,
+              erro: event.erro,
+              ms: event.ms,
+            };
+            break;
           case "memoria":
             turn.memoria = {
               type: "memoria",

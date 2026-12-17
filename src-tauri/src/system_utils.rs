@@ -2,6 +2,11 @@
 /// Expõe Tauri commands para o frontend exibir no painel de utilitários.
 
 use serde::Serialize;
+// `ipconfig`, `tasklist` e `reg query` são programas de console desta máquina:
+// escrevem na página OEM, não em UTF-8, e o acento do nome de uma placa de rede
+// ou do processador se perde se alguém decodificar pela página errada.
+#[cfg(windows)]
+use crate::local::terminal::decodificar_console;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InfoSistema {
@@ -101,7 +106,7 @@ fn ler_cpu_nome() -> String {
         .output()
         .ok()
         .and_then(|out| {
-            let texto = String::from_utf8_lossy(&out.stdout).to_string();
+            let texto = decodificar_console(&out.stdout);
             texto
                 .lines()
                 .find(|l| l.contains("ProcessorNameString"))
@@ -192,7 +197,7 @@ pub fn info_rede() -> InfoRede {
 
         let mut interfaces = Vec::new();
         if let Some(out) = output {
-            let texto = String::from_utf8_lossy(&out.stdout);
+            let texto = decodificar_console(&out.stdout);
             let mut nome_atual = String::new();
             let mut ip_atual = String::new();
             let mut tipo_atual = "ethernet".to_string();
@@ -250,7 +255,7 @@ pub fn lista_processos() -> Vec<ProcessoInfo> {
 
         let mut processos = Vec::new();
         if let Some(out) = output {
-            let texto = String::from_utf8_lossy(&out.stdout);
+            let texto = decodificar_console(&out.stdout);
             for linha in texto.lines().take(50) {
                 let partes: Vec<&str> = linha.split("\",\"").collect();
                 if partes.len() >= 5 {

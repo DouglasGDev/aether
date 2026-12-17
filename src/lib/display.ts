@@ -115,6 +115,7 @@ export const VEREDICTO_KEY: Record<VeredictoAcao, string> = {
   "negada-card": "registro.veredicto.negada-card",
   cancelada: "registro.veredicto.cancelada",
   "caiu-card": "registro.veredicto.caiu-card",
+  duplicada: "registro.veredicto.duplicada",
 };
 
 /// A confiança que valia no momento do ato, não a de agora. A folha responde «o que

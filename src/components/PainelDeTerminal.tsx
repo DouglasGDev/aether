@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api, message } from "../lib/api";
 import { useT } from "../lib/i18n";
+import type { SessaoDeTerminal } from "../lib/types";
 import { Icon } from "./Icon";
 
 interface Props {
@@ -25,6 +26,17 @@ function deB64(texto: string): Uint8Array {
   return bytes;
 }
 
+/// O núcleo numera as sessões na ordem em que foram abertas (`s1`, `s2`, …) e a
+/// lista vem de um HashMap, cuja ordem ninguém promete. Ordenar aqui é o que faz
+/// «reaparelhar» pegar sempre a mesma casca — a mais velha ainda de pé.
+function numeroDaSessao(id: string): number {
+  return Number.parseInt(id.slice(1), 10) || 0;
+}
+
+function maisVelhaPrimeiro(a: SessaoDeTerminal, b: SessaoDeTerminal): number {
+  return numeroDaSessao(a.sessao) - numeroDaSessao(b.sessao);
+}
+
 /// A casca real da IDE: um ConPTY do lado de lá, o xterm.js do lado de cá.
 /// Os bytes viajam em base64 porque a saída de um programa não é texto — é
 /// UTF-8 que pode partir um acento exatamente no meio de dois eventos.
@@ -41,6 +53,10 @@ export function PainelDeTerminal({ raiz, visivel }: Props) {
   const sessaoRef = useRef<string | null>(null);
   sessaoRef.current = sessao;
   const [pedida, setPedida] = useState(0);
+  /// As cascas que vivem no núcleo e não são desta tela. Um reload da webview não
+  /// roda a limpeza do React: o ConPTY fica de pé sem dono, e sem esta lista ele só
+  /// apareceria como um processo a mais na máquina.
+  const [soltas, setSoltas] = useState<SessaoDeTerminal[]>([]);
 
   useEffect(() => {
     const dono = moldura.current;
@@ -112,7 +128,7 @@ export function PainelDeTerminal({ raiz, visivel }: Props) {
     return () => escuta.dispose();
   }, []);
 
-  function ajustar() {
+  function ajustar(dono: string | null = sessaoRef.current) {
     const fit = fitRef.current;
     const termo = termRef.current;
     if (!fit || !termo) return;
@@ -121,12 +137,64 @@ export function PainelDeTerminal({ raiz, visivel }: Props) {
     } catch {
       return;
     }
-    const id = sessaoRef.current;
-    if (!id || termo.cols < 2 || termo.rows < 2) return;
+    if (!dono || termo.cols < 2 || termo.rows < 2) return;
     api
-      .terminalRedimensionar(id, termo.cols, termo.rows)
+      .terminalRedimensionar(dono, termo.cols, termo.rows)
       .catch(() => undefined);
   }
+
+  /// Quem lê a lista é esta tela. Sem dono explícito, o dono é o que a tela tem
+  /// quando a resposta chega: ler o ref na hora da resposta é o que evita a
+  /// corrida entre a lista da montagem e a da casca que acabou de abrir.
+  function relerSoltas(dono: string | null = null) {
+    api
+      .terminalListar()
+      .then((todas) => {
+        const meu = dono ?? sessaoRef.current;
+        setSoltas(
+          todas
+            .filter((s) => s.viva && s.sessao !== meu)
+            .sort(maisVelhaPrimeiro),
+        );
+      })
+      .catch((e) => setErro(message(e)));
+  }
+
+  /// Voltar para uma casca que já está de pé. O xterm começa limpo de propósito: o
+  /// núcleo não guarda o histórico dela, então o que a linha cinza diz é a verdade
+  /// — o que volta é o que a casca tiver a partir de agora.
+  function reaparelhar(alvo: SessaoDeTerminal) {
+    const termo = termRef.current;
+    termo?.clear();
+    termo?.writeln(`\r\n\x1b[90m${t("ide.reaparelhou")}\x1b[0m`);
+    setSessao(alvo.sessao);
+    setPid(alvo.pid);
+    setMorta(null);
+    setErro(null);
+    termo?.focus();
+    ajustar(alvo.sessao);
+    relerSoltas(alvo.sessao);
+  }
+
+  /// Encerrar as cascas sem dono: são processos do dono que esta tela não lê e não
+  /// fecha. `terminalFechar` devolve falso quando a sessão já era — isso não é
+  /// falha; falha é o invoke recusar, e aí o motivo vai para a faixa de erro.
+  function fecharSoltas() {
+    void Promise.allSettled(
+      soltas.map((s) => api.terminalFechar(s.sessao)),
+    ).then((results) => {
+      const recusada = results.find((resultado) => resultado.status === "rejected");
+      if (recusada?.status === "rejected") setErro(message(recusada.reason));
+      relerSoltas();
+    });
+  }
+
+  // Ler a lista na montagem é o que traz as cascas sem dono para a tela: depois de
+  // um reload a limpeza do React não roda, e o núcleo fica com processos de pé que
+  // esta tela não sabe que tem.
+  useEffect(() => {
+    relerSoltas();
+  }, []);
 
   // Abrir a casca pertence à pasta aberta: trocar de projeto é abrir outra.
   useEffect(() => {
@@ -152,8 +220,13 @@ export function PainelDeTerminal({ raiz, visivel }: Props) {
         id = abertura.sessao;
         termRef.current?.focus();
         ajustar();
+        relerSoltas(abertura.sessao);
       })
-      .catch((e) => vivo && setErro(message(e)));
+      .catch((e) => {
+        if (!vivo) return;
+        setErro(message(e));
+        relerSoltas();
+      });
     return () => {
       vivo = false;
       const fechar = id ?? sessaoRef.current;
@@ -166,7 +239,9 @@ export function PainelDeTerminal({ raiz, visivel }: Props) {
   // zero: ajustar ali daria colunas 2 e a casca escreveria num cano estreito.
   useEffect(() => {
     if (!visivel) return;
-    const medir = requestAnimationFrame(ajustar);
+    // O quadro chega com o tempo do relógio, e `ajustar` lê o dono do ref: passar a
+    // função direto a tomaria pelo id da casca.
+    const medir = requestAnimationFrame(() => ajustar());
     return () => cancelAnimationFrame(medir);
   }, [visivel]);
 
@@ -189,6 +264,29 @@ export function PainelDeTerminal({ raiz, visivel }: Props) {
           {pid !== null && ` · ${pid}`}
         </span>
         <span className="ide-flex" />
+        {soltas.length > 0 && (
+          <>
+            <span className="ide-chip">
+              {t("ide.cascasSoltas", { n: soltas.length })}
+            </span>
+            <button
+              type="button"
+              className="ide-chip"
+              onClick={() => reaparelhar(soltas[0])}
+            >
+              <Icon name="refresh" />
+              {t("ide.reaparelhar")}
+            </button>
+            <button
+              type="button"
+              className="ide-chip"
+              onClick={fecharSoltas}
+              aria-label={t("ide.fecharSoltas")}
+            >
+              <Icon name="trash" />
+            </button>
+          </>
+        )}
         {morta !== null && (
           <button
             type="button"

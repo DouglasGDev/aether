@@ -307,6 +307,11 @@ fn catalogo_base() -> Vec<Ferramenta> {
     // catálogo base é criar uma segunda lista que o cadastro, a allowlist e o
     // gate não conhecem.
     .chain(crate::agentes::ferramentas())
+    // A rota do `opencode` pedida pelo laço entra encadeada pela mesma razão: declarada
+    // fora daqui, ela ficaria num catálogo que o cadastro, a allowlist e o gate não
+    // conhecem. É uma ferramenta só, e ela vive no módulo da máquina que ela usa
+    // (`ai/opencode.rs`), como `ler_resultado` vive no `ai/derrame.rs`.
+    .chain([crate::ai::opencode::ferramenta_rota()])
     // O painel da máquina entra encadeado pela mesma razão das outras duas: declarar
     // fora daqui é criar uma segunda lista que o cadastro, a allowlist e o gate não
     // conhecem. Ler a máquina já era (`info_sistema`); o que faltava era mexer nela
@@ -437,6 +442,10 @@ pub fn executar(
         "agente_mandar" => crate::agentes::ferramenta_mandar(&args),
         "agente_parar" => crate::agentes::ferramenta_parar(&args),
         "agente_concluir" => crate::agentes::ferramenta_concluir(&args),
+        // A cabeça de fora pedida pelo laço. A parada entra aqui pelo mesmo motivo do
+        // `cmd` e da rede: sem ela o `Parar` devolvia a conversa enquanto o turno da
+        // rota continuava rodando do outro lado da ponte.
+        "rota_perguntar" => crate::ai::opencode::rota_perguntar(&args, parada),
         // A única que fala com o mundo. Sem `rede.json` ligado ela não está no
         // catálogo e, mesmo chamada à mão pelo nome, recusa antes de abrir
         // soquete — o portão não é o catálogo, é a execução. A parada entra pela
@@ -638,14 +647,15 @@ mod tests {
             "agente_mandar",
             "agente_parar",
             "agente_concluir",
+            "rota_perguntar",
         ] {
             assert!(nomes.contains(&esperado), "falta {esperado}");
         }
-        // Trinta e uma, e não trinta e quatro: `buscar_na_web` e `ler_pagina` não estão
+        // Trinta e duas, e não trinta e quatro: `buscar_na_web` e `ler_pagina` não estão
         // aqui porque a rede está desligada neste processo. O número é a prova de que
         // desligado significa ausente, e não presente-e-recusando — e é aqui que uma
         // ferramenta declarada no módulo e esquecida no encadeamento aparece faltando.
-        assert_eq!(nomes.len(), 31);
+        assert_eq!(nomes.len(), 32);
         assert!(!nomes.contains(&"buscar_na_web"), "a rede ligou sozinha no catálogo");
         assert!(!nomes.contains(&"ler_pagina"), "a rede ligou sozinha no catálogo");
     }
@@ -657,8 +667,8 @@ mod tests {
     fn a_rede_ligada_e_a_unica_escolha_que_tira_ferramenta_do_catalogo() {
         let desligada = catalogo_com_rede(&web::Rede { ativa: false });
         let ligada = catalogo_com_rede(&web::Rede { ativa: true });
-        assert_eq!(desligada.len(), 31, "catálogo com a rede desligada");
-        assert_eq!(ligada.len(), 33, "a rede ligada não trouxe as duas ferramentas");
+        assert_eq!(desligada.len(), 32, "catálogo com a rede desligada");
+        assert_eq!(ligada.len(), 34, "a rede ligada não trouxe as duas ferramentas");
         let novas: Vec<&str> = ligada
             .iter()
             .map(|f| f.nome)
@@ -684,7 +694,13 @@ mod tests {
     #[test]
     fn a_ferramenta_de_rede_tem_o_efeito_que_o_gate_nao_deixa_passar() {
         use crate::permissions::{AgentMode, Decision, evaluate};
-        for ferramenta in [web::ferramenta(), navegador::ferramenta()] {
+        for ferramenta in [
+            web::ferramenta(),
+            navegador::ferramenta(),
+            // A terceira porta de saída do turno: o parecer vem de um provedor que não é
+            // a placa local, então ela declara o mesmo efeito das outras duas.
+            crate::ai::opencode::ferramenta_rota(),
+        ] {
             assert_eq!(ferramenta.efeito, ToolEffect::Rede, "{}", ferramenta.nome);
             for modo in [
                 AgentMode::Plan,
@@ -731,6 +747,28 @@ mod tests {
         assert!(!texto.contains(&format!("{CONECTOR}__ler_arquivo")), "{texto}");
     }
 
+    /// A porta da rota chega no despacho pelo nome, e o que ela devolve antes de o
+    /// aplicativo instalar a máquina é a recusa da máquina — nunca a lista de nomes do
+    /// catálogo, que diria ao modelo que a capacidade nunca existiu. Um turno de verdade
+    /// pela rota precisaria do binário de 213 megabytes, que nenhum teste levanta
+    /// (`ai/opencode.rs:4538`); o que este cobre é a fiação entre catálogo e despacho.
+    #[test]
+    fn a_rota_chega_no_despacho_e_recusa_por_falta_de_maquina() {
+        let pastas = pastas::Pastas::default();
+        let erro = executar(
+            crate::ai::opencode::FERRAMENTA_ROTA,
+            json!({ "pergunta": "por que o build cai?" }),
+            &pastas,
+            &memoria(),
+            &deposito("rota"),
+            None,
+        )
+        .expect_err("sem aplicativo de pé não há máquina da rota");
+        let texto = format!("{erro:#}");
+        assert_eq!(texto, tr("erros.rotaSemMaquina", &[]), "{texto}");
+        assert!(!texto.contains(&format!("{CONECTOR}__ler_arquivo")), "{texto}");
+    }
+
     /// O fio do `Parar` até a ferramenta de rede, conferido pela porta de
     /// execução e não pela função. A checagem da parada vem antes da da escolha do
     /// disco de propósito: assim o teste prova que o predicado atravessou o
@@ -760,6 +798,11 @@ mod tests {
                 // documento não salvo. As duas são `Destructive` pela régua de `apagar`:
                 // o que se perde não tem volta dentro do próprio turno.
                 "apagar" | "travar_tela" | "fechar_janela" => ToolEffect::Destructive,
+                // As portas por onde um texto da conversa sai da máquina. Não são
+                // `Mutating` porque nada aqui muda o estado do computador: o efeito é o
+                // mundo de fora, e o gate tem classe própria para isso — nenhum modo
+                // aprova `Rede` sozinho, e é ela que faz o cartão aparecer.
+                "buscar_na_web" | "ler_pagina" | "rota_perguntar" => ToolEffect::Rede,
                 // `janelas_abertas` é a única leitura de janela: olhar a lista não
                 // move nada, e é ela que um turno em Plano usa antes de tocar.
                 "ler_arquivo" | "listar_pasta" | "buscar_texto" | "buscar_memoria"
@@ -814,6 +857,25 @@ mod tests {
                 assert!(!descricao.is_empty(), "{}: {chave} sem descrição", ferramenta.nome);
                 assert!(!descricao.starts_with("argumentos."), "{chave} sem tradução");
             }
+        }
+    }
+
+    /// O contrato da linha de comando é lido pelo modelo no campo `comando`, e tem
+    /// de valer em todo idioma: `raw_arg` (`local/terminal.rs:248`) leva a linha
+    /// inteira ao `cmd` sem desescapar nada, então um `\"` escrito pelo modelo chega
+    /// ao `cmd` como `\"` e o comando morre dizendo que não reconhece as próprias
+    /// aspas. A promessa mora no texto, e esta guarda cobra cada catálogo embutido.
+    #[test]
+    fn a_descricao_do_comando_diz_a_que_shell_a_linha_vai_em_todo_idioma() {
+        for (id, json) in crate::idiomas::EMBUTIDOS {
+            let catalogo: Value = serde_json::from_str(json).expect("catálogo válido");
+            let descricao = catalogo["argumentos"]["comandoDescricao"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id} sem argumentos.comandoDescricao"));
+            assert!(
+                descricao.contains("cmd"),
+                "{id}: a descrição não diz a que shell a linha vai — {descricao}"
+            );
         }
     }
 

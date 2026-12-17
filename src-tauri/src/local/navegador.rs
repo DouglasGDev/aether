@@ -20,7 +20,7 @@
 //! não por nome: qualquer servidor público HTTPS serve, e nenhum endereço
 //! privado, de retorno, link-local ou de metadado de nuvem sai. A conferência é
 //! feita no nome **e** no endereço resolvido, amarrados ao cliente com
-//! `resolve_to_addrs`, pelo mesmo motivo de `web.rs:464`: um `hosts` hostil que
+//! `resolve_to_addrs`, pelo mesmo motivo de `web.rs:466`: um `hosts` hostil que
 //! aponte `exemplo.org` para `127.0.0.1` não passa.
 //!
 //! ## O que sai da máquina

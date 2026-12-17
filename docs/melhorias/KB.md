@@ -105,7 +105,7 @@ prova, truncada}`, uma por nota (`Indice::documentos` `memoria.rs:805`,
 `esquecer_documento` `:797`). A prova é `{bytes: nota.para_indexar().len(),
 modificado: nota.atualizado}` (`prova_da_nota`, `memoria.rs:596`), e o título
 está dentro do texto medido porque **o título também é indexado** —
-`mudar_o_titulo_e_mudar_a_nota_porque_o_titulo_tambem_indexa` (`memoria.rs:3894`)
+`mudar_o_titulo_e_mudar_a_nota_porque_o_titulo_tambem_indexa` (`memoria.rs:4969`)
 confere que a troca de título rejeita a prova antiga e manda a nota de volta para
 a fila.
 
@@ -118,11 +118,12 @@ ferramenta sabendo de menos do que diz.
 
 ## 3. A presa: o bloco do turno e a chave que fecha as duas portas
 
-`bloco_do_turno` (`memoria.rs:2407`) é o que a conversa injeta, e ele não é a
-busca: a lista é `self.fixados().into_iter().chain(buscados)` (`memoria.rs:2434`),
-com o teto somado — `TRECHOS_MAX` para o bloco inteiro, não por fonte — e o
+`bloco_do_turno` (`ai/memoria.rs:3395`) é o que a conversa injeta, e ele não é a
+busca: a lista é `self.fixados_com_lista(&vivas).into_iter().chain(buscados)`
+(`ai/memoria.rs:3428`), com o teto somado — `TRECHOS_MAX` (`ai/memoria.rs:43`) para o
+bloco inteiro, não por fonte — e o
 repetido entrando uma vez só, na frente, com a origem que diz por que ele está
-ali. Quem chama é `commands.rs:1044`, e chama só quando
+ali. Quem chama é `commands.rs:2376`, e chama só quando
 `buscar_memoria` está ativa no grafo: a mesma chave que tira a ferramenta do
 catalogo tira o bloco do prompt.
 
@@ -155,12 +156,12 @@ Não há ferramenta de leitura na base de propósito: `buscar_memoria` já respo
 por nota desde o item 2, e duas portas para a mesma busca são duas políticas que
 um dia divergem. O que só esta porta faz é escrever.
 
-`base_escrever` (`commands.rs:1648`) calcula `nova` lendo os ids ANTES da escrita
-e sincroniza a pasta inteira depois; `base_apagar` (`commands.rs:1676`) sincroniza
-pela diferença; `base_fixar` (`commands.rs:1694`) recebe `fixada: bool` e escreve
-o marcador. Os censos: `o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_e_sistema`
-(`local/mod.rs:434`) e `escrever_na_base_e_o_dispatch_que_a_executa`
-(`local/mod.rs:662`).
+`base_escrever` (`commands.rs:3402`) calcula `nova` lendo os ids ANTES da escrita
+e sincroniza a pasta inteira depois; `base_apagar` (`commands.rs:3430`) sincroniza
+pela diferença; `base_fixar` (`commands.rs:3448`) recebe `fixada: bool` e escreve
+o marcador. Os censos: `o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_sistema_aviso_e_painel`
+(`local/mod.rs:616`) e `escrever_na_base_e_o_dispatch_que_a_executa`
+(`local/mod.rs:975`).
 
 ## 5. A tela mostra três números, e não um
 
@@ -192,7 +193,7 @@ A família saiu inteira nas duas pastas na mesma roda em que o texto foi escrito
 8 dos argumentos. Paridade medida e nenhum placeholder divergente entre pt-BR e
 en-US.
 
-O varredor de `idiomas.rs:307` (`chaves_pedidas`) acha o `tr("literal")` inclusive
+O varredor de `idiomas.rs:385` (`chaves_pedidas`) acha o `tr("literal")` inclusive
 quando o argumento quebra linha depois do parêntese, então as 14 chaves escritas
 no fonte — as quatro do texto e as dez de recusa — já estavam cobradas. As 10
 que caem fora são as montadas por `format!` dentro de `ferramenta()` e `campo()`:

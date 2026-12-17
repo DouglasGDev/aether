@@ -5,6 +5,13 @@
 //! biblioteca é aberta em tempo de execução: se a DLL não estiver ao lado do
 //! executável, a voz fica indisponível e o resto do aplicativo segue funcionando
 //! — o processo não pode morrer por causa de um recurso de fala.
+//!
+//! O `clippy::missing_safety_doc` só reconhece o cabeçalho em inglês (`# Safety`),
+//! e aqui o invariante do chamador é escrito em português (`# Segurança`) — por
+//! isso o lint está desligado neste arquivo, com substituto: o
+//! `contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` varre o crate
+//! inteiro e reclama de qualquer `pub unsafe` sem a seção no documento de cima.
+#![allow(clippy::missing_safety_doc)]
 
 use crate::idiomas::tr;
 use libloading::Library;

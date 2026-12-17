@@ -158,7 +158,7 @@ ler o ambiente ele mesmo, e é por isso que a escolha é testável: procura `pws
 depois `$COMSPEC`, depois `powershell.exe`, depois `cmd.exe` (M-I5 arranca o primeiro
 degrau e o teste `casca_escolhe_o_powershell_moderno` vai ao vermelho).
 
-As sessões vivem num mapa `Sessoes` criado vazio em `mapa_vazio` (`terminal.rs:61`) e
+As sessões vivem num mapa `Sessoes` criado vazio em `mapa_vazio` (`ide/terminal.rs:70`) e
 registrado no estado do aplicativo (`lib.rs:55`). `abrir` (`terminal.rs:126`) usa
 `portable-pty` com ConPTY no Windows; `escrever` (`:239`) e `redimensionar` (`:251`) são o
 que o xterm chama quando a pessoa digita ou arrasta a divisória; `fechar` (`:270`),
@@ -217,7 +217,7 @@ nominal em `git_real_roda_e_a_tela_lê_o_que_ele_fez` (`git.rs:741-756`): encena
 sobre um `1` commitado, `Indice` responde `2\n` e `Cabeca` continua respondendo `1\n`. M-I7
 (§10) troca os dois e é exatamente aí que a suíte vai ao vermelho.
 
-A porta é uma por base: `git_original` (`commands.rs:4133`, registrado em `lib.rs:337`),
+A porta é uma por base: `git_original` (`commands.rs:4238`, registrado em `lib.rs:355`),
 `api.gitOriginal(caminho, base)` (`api.ts:223`) e
 `BaseDoOriginal = "cabeca" | "indice"` (`types.ts:1723`). Do lado da tela, `lerDiff`
 (`Ide.tsx:308-343`) pede base, diff e arquivo em paralelo: o carimbo e o `somenteLeitura`
@@ -472,12 +472,12 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
   outro processo», os error 32), e um wrapper com exit 0 não prova nada. Na passada anterior,
   duas corridas feitas *junto* com `npm run build` — erro meu, os dois no mesmo bloco paralelo —
   devolveram um vermelho nomeado `mcp::execucao::tests::o_parar_derruba_o_processo_do_comando`
-  ([`execucao.rs:998`](file:///C:/Aether%20AI/src-tauri/src/mcp/execucao.rs#L998)): é o teste que
-  dá ao Parar 120 ms de antecedência e um prazo de 3 s de parede (`execucao.rs:1023-1028`) para
-  derrubar um `cmd.exe` rodando `ping`, e com a máquina ocupada criando a cadeia do node o prazo
-  vence. Cinco corridas isoladas dele: 5/5 verdes em 1,74–1,76 s. Nesta corrida, com o build
-  feito antes e separado, não houve vermelho nenhum. O conserto — medir o processo em vez do
-  relógio — mexe em arquivo de outra frente e continua sem ser feito aqui de passagem.
+  ([`execucao.rs:1007` na forma daquele dia](file:///C:/Aether%20AI/src-tauri/src/mcp/execucao.rs#L1007) — hoje o mesmo teste mora em `:1005`
+  e não tem mais essa régua, ver a décima segunda leitura de `MCP.md`): ele dava ao Parar 120 ms
+  de antecedência contra um `ping -n 2` escrito com `>nul` — e `ping` de loopback com `>nul` leva ~0,13 s,
+  medido no tubo; a marca nascia antes da parada, então o verde dependia de o `spawn_blocking` atrasar, e
+  não da árvore ter caído. Cinco corridas isoladas dele: 5/5 verdes em 1,74–1,76 s. O conserto — medir o
+  processo em vez do relógio — foi feito adiante, na mesma frente do eco do filho.
 - `cargo test --lib ide::` → **75 passed; 0 failed** (0,92 s). Por módulo, cada um corrido
   isolado: arvore **16**, busca **11**, git **20**, problemas **10**, projeto **9**, terminal
   **9** = 75. A soma bate com a suíte cheia por outro caminho: a corrida isolada filtrou 1.337,
@@ -531,7 +531,7 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
 - **Sem depurador**: nenhum breakpoint, nenhuma pilha. O que a IDE dá é o terminal com a
   casca real, onde `cargo run` funciona.
 - **Uma raiz por janela**: `projeto.rs:89` limpa as abas ao trocar de raiz, e o teste
-  `trocar_de_projeto_esvazia_as_abas` (`projeto.rs:209`) garante que isso é regra, não acidente.
+  `trocar_de_projeto_esvazia_as_abas` (`projeto.rs:212`) garante que isso é regra, não acidente.
   Multi-projeto na mesma janela não foi feito, e a janela nova já existe no aplicativo.
 - **A aba de diff não se edita e não sobrevive**: as duas colunas nascem com
   `EditorState.readOnly.of(true)` (`DiffDeCodigo.tsx:121`) — o cursor anda, seleciona e copia, o
@@ -775,8 +775,8 @@ regras saem do núcleo e não da tela:
 pode, porque o cursor muda a cada pedido e mudar os primeiros tokens derruba o cache de prefixo da
 conversa inteira — a lentidão que `session.rs` já documenta para a memória. Por isso ele vai pelo
 mesmo trilho dela, colado no último pedido: `colado_no_pedido`
-([`commands.rs:347`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L347)), IDE primeiro e memória
-depois, entregue em `memoria:` (`:2501`). O histórico gravado não muda. Só o pedido digitado traz o
+([`commands.rs:332-337`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L332)), IDE primeiro e memória
+depois, entregue em `memoria:` (`:2534`). O histórico gravado não muda. Só o pedido digitado traz o
 contexto (`chat_send`, `:1650`): a agenda, a fila e o agente de fundo passam `None` em
 `lancar_turno` (`:1825`), porque não são a pessoa olhando para um arquivo.
 
@@ -861,7 +861,7 @@ próprio, 4.096 tokens (`:24`) — o `max_tokens` das Escalas é de conversa (90
 linhas reescritas no meio — e parada no marcador de turno; `extrair` (`:70`) pega o primeiro bloco
 cercado (uma cerca aberta e nunca fechada vale até o fim; uma crase dentro do código não fecha) e
 faz a quebra de linha final seguir a do trecho original, senão toda proposta comeria ou acrescentaria
-uma linha na emenda. O comando `ide_editar` (`commands.rs:2649`) reserva o motor como um turno e vai
+uma linha na emenda. O comando `ide_editar` (`commands.rs:2754`) reserva o motor como um turno e vai
 **direto no motor local**, mesmo com a rota do `opencode` escolhida: um trecho curto sem ferramentas
 pelo agente de fora custaria dezenas de segundos (§11 do `ROTA.md`). O modelo é o que já está na
 placa, senão o fixado nas Escalas, senão o menor completo (`modelo_para_ferramenta`, `:2682`) —
@@ -880,8 +880,8 @@ Gates: `cargo test --lib` → **1.447 passaram, 1 falhou, 35 ignorados**, 0 avis
 `cabecalho`, §16.1). Numa rodada anterior da mesma árvore caiu também
 `mcp::execucao::tests::o_parar_derruba_o_processo_do_comando` («o comando sobreviveu ao Parar e
 escreveu a marca»): sozinho ele passou três vezes seguidas (1,75–1,77 s), a rodada inteira seguinte
-passou, e `src/mcp/` não tem diff — é um teste sensível a tempo sob a carga da suíte, registrado aqui
-para não virar surpresa. `npm run build` → entrada 119.044 B. i18n: 1.817 chaves em cada língua, zero
+passou, e `src/mcp/` não tem diff — era o relógio do fixture: o `ping` com `>nul` leva ~0,13 s e
+escrevia a marca antes do `cancel`, não sobrava janela. Achado e trocado depois (`ROTA.md` §13.2). `npm run build` → entrada 119.044 B. i18n: 1.817 chaves em cada língua, zero
 de um lado só, zero placeholders divergentes.
 
 **Não medido.** Nenhuma proposta real foi pedida ao motor daqui — exigiria digitar na janela. A
@@ -944,7 +944,7 @@ do trabalho de quem estava lendo. A guarda agora é a raiz de verdade
 ### 18.2 Como foi medido, e por que não foi neste projeto
 
 O plano era apontar a IDE para o próprio `C:\Aether AI` e pintar a ondulina de um arquivo-sonda em
-`src/`. A janela recusou, e a recusa é a regra: `recusa_da_abertura` (`commands.rs:3746`) fecha a
+`src/`. A janela recusou, e a recusa é a regra: `recusa_da_abertura` (`commands.rs:3851`) fecha a
 porta para o fonte do aplicativo («`...` é o fonte do próprio Aether», `ide.raizEFonte`,
 `locales/pt-BR.json:1981`) — ler o fonte continua livre, o que não pode é ele virar raiz. A medida
 foi então para um projeto de fora: `Temp/aether-sonda/projeto`, com `package.json`, `tsconfig.json`
@@ -1152,7 +1152,8 @@ na primeira linha da tabela: antes desta passada, era «Nenhum problema relatado
 **Gates.** `cargo test --lib` → **1.463 passed, 0 failed, 35 ignored** em 11,13 s (eram 1.457 no
 fechamento do §13 do `ROTA.md`; os seis testes novos são os da tabela acima). O falso-vermelho
 isolado daquela passada, `mcp::execucao::o_parar_derruba_o_processo_do_comando`, correu verde nesta
-corrida paralela — o diagnóstico de flake externo se sustenta. `cargo check --lib` com o fonte
+corrida paralela — verde que não sustentava o diagnóstico de carga: a causa era o relógio do próprio
+fixture, medida e trocada depois (`ROTA.md` §13.2). `cargo check --lib` com o fonte
 tocado: **zero avisos**. `npm run build` → `tsc` limpo, chunk de entrada **119.044 B** ≤ 160.000 B,
 406 ms. Catálogo de idioma: **1.823 chaves** nos dois idiomas, paridade conferida, JSON parseia. O
 estado da janela foi devolvido como estava: `ide.json` restaurado byte a byte do backup
@@ -1176,7 +1177,7 @@ O §19.4 deixava o `cargo` como portador na lista do «não medido»: a trava do
 com `cmd /c type` de 800 KB, que é a mesma forma de saída aos tubos, mas não com o JSON de um
 projeto desta casa. A régua é [`scratch/portador-cargo.sh`](file:///C:/Aether%20AI/scratch/portador-cargo.sh):
 monta `%TEMP%/aether-cargo/projeto` fora do fonte do Aether — a janela recusa o próprio checkout
-(`recusa_da_abertura`, [`commands.rs:3746`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L3746)) —
+(`recusa_da_abertura`, [`commands.rs:3851`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L3851)) —
 com vinte e uma dependências em faixa solta e um erro único de propósito em `src/lib.rs:11`, e roda o
 comando exato do portador (`problemas.rs:75-81`) frio, depois de `cargo clean`. A faixa solta não é
 estilo: `serde = "=1.0.229"` devolve «version 1.0.229 is yanked» e a corrida morre antes do

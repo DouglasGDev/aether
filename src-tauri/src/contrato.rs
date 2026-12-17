@@ -290,4 +290,67 @@ mod testes {
             violacoes.join("\n")
         );
     }
+
+    /// O `clippy::missing_safety_doc` só reconhece o cabeçalho `# Safety` em
+    /// inglês, e este crate escreve o invariante do chamador em português, sob
+    /// `# Segurança`: as vinte funções `pub unsafe` do FFI (`ai/ggml/ffi.rs`,
+    /// `voz/ffi.rs`) apareciam como "sem documento" mesmo com a seção escrita na
+    /// linha de cima. A regra passa a ser conferida aqui, na língua do projeto, e
+    /// o lint fica desligado nos dois módulos que o disparavam — desligado com
+    /// substituto, não calado.
+    #[test]
+    fn todo_unsafe_publico_tem_o_invariante_escrito() {
+        let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut arquivos = Vec::new();
+        coletar_rs(&raiz, &mut arquivos);
+        assert!(
+            arquivos.len() > 30,
+            "a varredura não achou o crate em {raiz:?} — o teste não vale nada sem os arquivos"
+        );
+
+        let mut conferidas = 0usize;
+        let mut sem_invariante = Vec::new();
+        for arquivo in &arquivos {
+            let Ok(texto) = fs::read_to_string(arquivo) else { continue };
+            let nome = arquivo
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let originais: Vec<&str> = texto.lines().collect();
+            for (numero, linha) in producao(&texto) {
+                if !linha.trim_start().starts_with("pub unsafe fn") {
+                    continue;
+                }
+                conferidas += 1;
+                // Sobe pelos atributos e para no primeiro `///` que já não é
+                // contíguo: é o bloco que documenta esta assinatura.
+                let documento = originais
+                    .iter()
+                    .take(numero - 1)
+                    .rev()
+                    .skip_while(|linha| linha.trim_start().starts_with("#["))
+                    .take_while(|linha| linha.trim_start().starts_with("///"))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !documento.contains("# Segurança") {
+                    sem_invariante.push(format!("{nome}:{numero} {}", linha.trim()));
+                }
+            }
+        }
+        assert!(
+            conferidas > 0,
+            "a varredura não achou nenhuma função `pub unsafe` no crate — ou o FFI saiu de \
+             cena, ou o guarda parou de enxergar, e nenhuma das duas prova alguma coisa"
+        );
+        assert!(
+            sem_invariante.is_empty(),
+            "{} funções `pub unsafe` sem `# Segurança` no documento acima da assinatura. O \
+             invariante do chamador é a única coisa que separa uma chamada legítima de um \
+             ponteiro que a biblioteca vai dereferenciar.\n{}",
+            sem_invariante.len(),
+            sem_invariante.join("\n")
+        );
+    }
 }

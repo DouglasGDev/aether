@@ -44,7 +44,7 @@ export function ApprovalCard({
         {t(EFFECT_KEY[approval.effect])}
         {approval.compound && ` · ${t("aprovacao.comandoComposto")}`}
       </span>
-      {entries.length > 0 && (
+      {entries.length > 0 ? (
         <dl className="approval-args">
           <div className="approval-data">{t("aprovacao.dados")}</div>
           {entries.map(([key, value]) => (
@@ -56,7 +56,12 @@ export function ApprovalCard({
             </div>
           ))}
         </dl>
-      )}
+      ) : approval.resumo !== "" ? (
+        <div className="approval-args">
+          <div className="approval-data">{t("aprovacao.dados")}</div>
+          <div className="approval-resumo">{approval.resumo}</div>
+        </div>
+      ) : null}
       <div className="approval-actions">
         <button
           type="button"

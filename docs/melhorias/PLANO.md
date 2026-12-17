@@ -204,8 +204,8 @@ o derrotam:
 
 ## Recomendações documentadas (fora deste lote, com evidência)
 
-- ~~**TLS por conexão**~~ (`bancos/motor/mssql.rs:228` `confianca_da`,
-  `postgres.rs:165` `ficha_de`) — **fechado na terceira passagem** (`BANCOS.md`): a flag opt-in existe
+- ~~**TLS por conexão**~~ (`bancos/motor/mssql.rs:230` `confianca_da`,
+  `postgres.rs:172` `ficha_de`) — **fechado na terceira passagem** (`BANCOS.md`): a flag opt-in existe
   desde a segunda leva, mas não tinha caminho até a tela; agora `ConexaoView`
   devolve `tlsVerificado` e o `BancosDialog` tem o toggle. O padrão **mudou de
   lado** com `db1e282`: nasce ligado (`tls_por_padrao`, `config.rs:183`), e o
@@ -215,7 +215,7 @@ o derrotam:
   `rustls-native-certs` num `MakeTlsConnect` próprio, em Rust puro, sem cliente
   nativo, com as raízes do Windows lidas uma vez por processo. O que continua
   sem verificação medida é o byte na rede: o aperto de mão real está no teste
-  `#[ignore]` `com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:786`).
+  `#[ignore]` `com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:1137`).
 - ~~**MySQL TLS**~~ (`Cargo.toml:79`, `mysql_async`): **fechado** — a feature é
   `default-rustls-ring`, o mesmo `rustls` dos outros motores. A diferença que
   ficou e está escrita no código: as raízes do mysql são as embutidas do driver
@@ -282,7 +282,7 @@ o derrotam:
     magnitude aplicada, conferido contra um DoRA conhecido; é frente nova, com
     pesos na placa, não um número a mais na tela.
 - ~~**#39 embedder**: hardcode `-1` (`ggml/mod.rs:515`)~~ — **fechado na segunda
-  leva** (`FFI.md`): `despachar_codificador` (`ggml/mod.rs:482`) decide pelo
+  leva** (`FFI.md`): `despachar_codificador` (`ggml/mod.rs:609`) decide pelo
   veredito de alojamento, e o `-1` só aparece no ramo em que o cabeçalho não
   fechou — com o motivo real na mão, não em silêncio.
 - ~~**Chunk JS >500 kB**~~ — **fechado na segunda leva** (`FRONT2.md`, FU7): onze
@@ -588,7 +588,7 @@ sem nenhum instrumento. Dossiê completo em `CONTRATO.md`.
   vez de varrer, e estava certo: `flush_connector` mexe em duas coleções, e o
   meio-state de um panic entre as duas era o permissivo — conector ainda confiado
   com as aprovações apagadas, decidido `Allow` sem card depois de reconectar. A
-  correção foi a ordem (`permissions/mod.rs:164`): a confiança cai primeiro, o
+  correção foi a ordem (`permissions/mod.rs:325`, re-medido em 2026-12-17): a confiança cai primeiro, o
   meio que sobra passa a ser o restrito, e a trava volta a ser recuperável. O
   guarda fecha em **zero violações sem lista de exceção**.
 - **Regras que este lote quebrou de propósito, e o que aconteceu.** A regra 7
@@ -1092,9 +1092,9 @@ em `MEM.md`.
   publicar. Chave i18n nova nos dois idiomas (`locales/pt-BR.json:1188` e
   `locales/en-US.json:1188`), colocada pelo maintainer, único escritor dos
   locales; o guarda de paridade continua verde.
-- **As recusas que sobraram não eram lock, e ficaram.** `apagar` (`ai/memoria.rs:2737`) e
-  `soltar` (`ai/memoria.rs:2767`) não descargam pesos no meio de uma leitura; `revogar`
-  (`ai/memoria.rs:3025`), `fundir_conversas` (`ai/memoria.rs:3152`) e `sincronizar_base` (`ai/memoria.rs:3459`) cedem o
+- **As recusas que sobraram não eram lock, e ficaram.** `apagar` (`ai/memoria.rs:2743`) e
+  `soltar` (`ai/memoria.rs:2768`) não descargam pesos no meio de uma leitura; `revogar`
+  (`ai/memoria.rs:3030`), `fundir_conversas` (`ai/memoria.rs:3157`) e `sincronizar_base` (`ai/memoria.rs:3453`) cedem o
   índice à varredura, que é a dona dele naquele instante. A busca, não: o que ela
   responde é o snapshot publicado, renovado a cada `SALVAR_A_CADA` arquivos
   (`ai/memoria.rs:3851`).
@@ -1347,8 +1347,8 @@ instrumento `scratch/mede_atalhos.mjs` conta **16 atalhos, nenhum repetido**, co
 **O `@` escrevia uma palavra que o modelo nunca tinha visto.** A barra oferece
 `pasta.nome` e o prompt listava só caminhos (`commands.rs:1162`, antes do degrau),
 enquanto `local/pastas.rs:127` não resolve nome de raiz — junta o texto relativo na
-primeira raiz. Agora `nome_da_raiz` (`commands.rs:230`) é fonte única dos dois lados
-(`:241` para a vista, `pasta_nomendada` `:252` para a linha `nome (caminho)`), e os
+primeira raiz. Agora `nome_da_raiz` (`commands.rs:277`) é fonte única dos dois lados
+(`:288` para a vista, `pasta_nomendada` `:299` para a linha `nome (caminho)`), e os
 dois catálogos (`locales/pt-BR.json:114`, `locales/en-US.json:114`) dizem o que fazer
 com o nome. O caminho ficou de fora da barra por medida, não por gosto:
 `buscaDeMencao("olha @C:\Aether AI")` devolve `nenhuma`, porque o token morre no
@@ -1613,9 +1613,14 @@ teste-alvo e não um vizinho. Restaurado por edição e `touch`, o verde voltou 
 veio vermelho na segunda suíte completa («o comando sobreviveu ao Parar e escreveu a
 marca») e verde na primeira, **na mesma árvore**. Isolado com `--test-threads=1` ele passa
 (**1, 0, 950 filtrados, 1,74 s**) e a suíte inteira reexecutada logo depois volta
-**921, 0**. É a janela de 120 ms antes do `cancel` escorregando sob a carga dos testes em
-paralelo, num comando que precisa morrer antes do próprio `echo`. A roda não tocou em
-`mcp/execucao.rs`; o dente não estava registrado em doc e fica agora.
+**921, 0**. À época a culpa foi apontada para a janela de 120 ms antes do `cancel` escorregando sob a
+carga dos testes em paralelo, num comando que precisa morrer antes do próprio `echo`. Medido depois, a
+causa era o fixture: com `>nul` o `ping -n 2` de loopback leva ~0,13 s, a marca nascia antes da parada e
+o verde dependia de a `spawn_blocking` atrasar. Refeito com prova de mutação no `taskkill /T` (`ROTA.md`
+§13.2). A roda não tocou em `mcp/execucao.rs` naquela passagem; o dente não estava registrado em doc e fica.
+A mutação do `/T` morreu junto com o `taskkill`: medido depois, ele abortava com código 255 no primeiro
+processo que não derrubava e deixava o neto escrevendo, então o corte é hoje job object e as duas provas
+novas estão em `ROTA.md` §15.2 (M-P1 e M-P2), com a medição na leitura décima segunda de `MCP.md`.
 
 **Gates desta passagem.** `touch src/lib.rs && cargo check --all-targets` →
 **`Checking aether`** impresso, **zero** avisos, 8,63 s; o mesmo com `--features
@@ -1715,4 +1720,139 @@ agendado observado chegando à janela aberta. (4) Fica pago o item (2) da lista 
 da vigésima leva — «a agenda ainda não existe, então o `enviar` tem um writer só»: agora há
 dois writers do laço e duas chamadas da porta do aviso, e nenhuma das duas pontas foi vista
 funcionando fora do teste.
+
+## Passagem do maintainer sobre a vigésima segunda leva: a fronteira unsafe diz o que faz (medido 2026-12-17)
+
+**A régua desta roda não foi um teste, foi o `cargo clippy --lib --all-targets`**, que
+nesta árvore nunca tinha sido corrido. A contagem lida antes de mudar qualquer coisa foi
+de **13 erros e 117 avisos** no alvo da biblioteca e **183** no alvo de teste, e os
+treze erros eram uma classe só: `this public function might dereference a raw pointer but
+is not marked unsafe`. A fronteira com a biblioteca estava mentindo — doze funções
+públicas dereferenciavam ponteiro do chamador sem dizer isso na assinatura. O relatório
+completo, com a leitura, as sete mudanças e a lista do que ficou de fora lint a lint, está
+em `FFI.md`, na seção «A fronteira unsafe diz o que faz».
+
+**O que entrou.** Doze assinaturas de `pub fn` para `pub unsafe fn` em
+`ai/ggml/ffi.rs`, seis delas com `# Segurança` escrita que não existia; as **23 chamadas**
+que o compilador nomeou (`E0133`) embrulhadas em `ai/ggml/mod.rs`, em **20 blocos** novos
+— o tuplo de `mod.rs:757` leva quatro chamadas numa só. O invariante se sustenta pela
+posse: `Motor` (`mod.rs:550`) e `Embutidor` (`:820`) são os donos dos handles e os soltam
+no `Drop`, na ordem adaptador → contexto → modelo; qualquer método por `&self` vê handle
+vivo por construção, e o `unsafe` fica dentro do módulo que tem a posse, não espalhado por
+quem só pede um número.
+
+**O lint que só lê inglês virou regra na língua do projeto.**
+`clippy::missing_safety_doc` reconhece apenas `# Safety`, e o projeto escreve
+`# Segurança`: medido, as **8** funções que já eram `unsafe` e já tinham o invariante
+escrito eram acusadas de estar sem documento, e quando as doze viraram `unsafe` a acusação
+subiu para **20** — as doze novas também têm a seção na linha de cima. A regra então mudou
+de instrumento em vez de ser calada: o `#![allow(clippy::missing_safety_doc)]` fica nos
+dois arquivos de FFI (`ai/ggml/ffi.rs:24`, `voz/ffi.rs:14`) com o nome do substituto
+escrito no cabeçalho do módulo, e o substituto é o guarda
+`contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` (`contrato.rs:302`), que
+recorta o bloco de teste com `producao` e exige `# Segurança` no bloco contíguo de `///`
+acima de cada `pub unsafe fn`, subindo antes pelos atributos. É a mesma forma do guarda de
+travas de `CONTRATO.md`, registrado lá como **C5**.
+
+**O MSRV declarado voltou a ser verdade.** `bancada.rs` usava `Result::flatten`, estável
+desde **1.89**, com `Cargo.toml:6` declarando `rust-version = "1.88"`: quem construísse com
+o próprio MSRV publicado não acha o método. As duas camadas de `Result` são desembrulhadas
+à mão em `bancada.rs:422`, e o comentário de `:414` diz por quê — régua `incompatible_msrv`
+**1 → 0**. E dois `approx_constant` que só apareceram quando o alvo de teste passou a
+compilar: `ai/memoria.rs:4472` trazia `0.7071067` duas vezes num vetor de teste na
+diagonal; agora é `std::f32::consts::FRAC_1_SQRT_2`, e `cada_achado_diz_por_onde_entrou`
+continua verde porque compara texto e origem, não número.
+
+**Prova de que o guarda não é enfeite.** Braço **M-U1** (`scratch/muta-unsafe.py`, corrida
+em `scratch/muta-unsafe.log`): apagar a linha `# Segurança` de `dimensao_do_vetor` deixa o
+guarda **vermelho** citando `ffi.rs:783 pub unsafe fn dimensao_do_vetor(...)`, e a volta é
+byte-idêntica — sha256 `b8ba67b7668fee5f8355832213f7689f69b4ddabafc8fc16a599e11e72c14d55`
+antes e depois.
+
+**Gates desta passagem.** `cargo test --lib` → **1512 passaram, 0 falharam, 35
+ignorados** (eram 1511; o ganho é o guarda novo). `cargo check --lib` → **zero** avisos.
+`cargo clippy --lib --all-targets` → erros **13 → 0** e `missing a # Safety` **→ 0**.
+`npm run build` → **`✓ built in 940ms`**, chunk de entrada **121.258 B** contra o teto de
+160.000 B: a frente não tocou no frontal, e o build foi corrido para fechar a roda.
+
+**ALEGADO, não medido**, em três partes. (1) Nenhum modelo foi carregado e nenhuma DLL foi
+exercitada: as doze assinaturas novas foram medidas pelo compilador e pela suíte, não por
+uma geração de verdade — o caminho que roda dentro da biblioteca é o mesmo, só que não foi
+visto nesta máquina. (2) A toolchain **1.88** não está instalada (o `rustup` tem stable
+1.96 e 1.89), então o MSRV foi provado pela régua do clippy lendo o manifesto, e não por
+uma compilação real com o compiler declarado. (3) Cento e tantos avisos de legibilidade
+ficaram de fora de propósito, com o motivo escrito em `FFI.md`: mexer em cem sítios na
+mesma passagem que move a fronteira unsafe misturaria dois tipos de mudança num só diff.
+
+## Passagem do maintainer sobre a vigésima terceira leva: a casa inteira flexiona (medido 2026-12-17)
+
+**O pedido, na palavra do dono**: *"continue melhoradnoe seguindo plano"*. O plano punha na
+fila de `MCP.md` o item que esta fecha — «1 cascas sem dono» não flexionava, e a casa
+inteira não flexionava. O detalhe medido está em `I18N.md`, na quarta passagem; aqui fica o
+registro da leva.
+
+**O que era.** A chave `ide.cascasSoltas` dizia «3 cascas sem dono» para um e para três, e
+não era um caso: a varredura mede **83 chaves com `{n}`** nos dois locales (o número da fila
+era 82, estimativa) e nenhuma tinha forma do singular. O plural também estava escrito à
+mão em treze delas — `linha(s)`, `pedido(s) recusado(s)`, `painel(is) regulável(is)`,
+`panel(s)` — o que era o sinal objetivo de onde mexer, porque não deixa dúvida do que é
+escape e do que é palavra.
+
+**O que virou.** A forma do singular mora no catálogo como chave `.um` irmã da dada, escrita
+com o ponto dentro das aspas (`"faltando.um"` ao lado de `"faltando"`): o achatamento junta
+os segmentos com ponto, então isso vira `voz.faltando.um` e não `voz.um`, que colidiria com
+a irmã de qualquer chave vizinha. Entraram **65 irmãs por idioma** (130) e **13 plurais
+reescritos** por idioma. A regra que escolhe entre as duas é uma só, espelhada nos dois
+leitores: o primeiro buraco do texto cujo valor é inteiro decide (`src/lib/plural.ts:19` ↔
+`src-tauri/src/idiomas.rs:136`). Posicional de propósito — parar no primeiro buraco seja o
+que for daria o plural para um tensor de uma dimensão só (`erros.cabecalhoDimensoes` começa
+com `{nome}`), e olhar o último trocaria a contagem pelo teto (`registro.recentesCortadas`
+é «{acoes} ação mostrada de {total}»).
+
+**A regra mora fora de `idiomas.ts` por um motivo só.** Aquele monta `import.meta.glob`,
+macro do Vite, e importado fora do bundler não chega ao fim; o repo não tem runner de teste
+de front. Então `src/lib/plural.ts` é puro — entra texto e valores, sai veredicto — e
+`scratch/prova-plural.mjs` o lê direto no node, conferindo os 130 pares contra os catálogos
+reais: **154 buracos exercitados um a um** e 18 casos escritos à mão, veredito limpo. A
+prova não depende de quem chama: para cada par, cada buraco recebe `"1"`, depois `"3"`,
+`"1,5"` e `"1.000"`, com os outros recebendo o que não é número.
+
+**Três chamados da tela pararam de escrever o singular à mão** (`ToolCard.tsx:529`,
+`AgentesDialog.tsx:136`, `CanaisDialog.tsx:167`). A substituição é exata porque as chaves
+velhas diziam o que a irmã diz — «1 volta»/«1 turn», «1 sessão»/«1 session», byte por byte
+nos dois idiomas. As duas que ficaram (`agenda.umaVez`, `ide.umaAba`) são rótulo e frase que
+junta o número na mão, e estão numa censo com o motivo (`idiomas.rs:470`): uma quinta forma
+à mão quebra o teste e nomeia a chave.
+
+**Prova de que os guardas não são enfeite.** Oito braços corridos, cada um com a volta
+byte-idêntica provada por `sha256sum -c` contra snapshot gravado antes. Renomear uma irmã
+deixou quatro guardas vermelhos nomeando a chave; devolver um `(s)` e trocar `{n}` por `{q}`
+deixou outros quatro, citando «pt-BR:voz.faltando.um → {n} arquivo(s)» e «en-US:
+ide.cascasSoltas.um vs ide.cascasSoltas»; `ehSingular` sempre falso derrubou a prova do
+cliente com 162 defeitos; a varredura parando de pular o que não é inteiro, com 180; o
+predicado do Rust virando `== "2"`, três testes; virando sempre verdadeiro, dois («pt-BR: o
+plural mudou de forma»); uma quinta forma à mão nos dois idiomas derrubou **um** teste — a
+censo — com os outros 22 verdes, que é a atribuição limpa que se pede; e a censo da prova do
+cliente, com «1 volta inteira» contra a irmã e um `{n}` metido num rótulo, devolveu
+exatamente os dois defeitos que ela nomeia.
+
+**Gates.** `cargo test --lib` → **1521 passaram, 0 falharam, 35 ignorados**; o ganho são as
+nove guardas de `idiomas.rs`, contadas no arquivo (13 → 22 `#[test]`). `cargo check --lib` →
+**zero** avisos. `npm run build` → **`✓ built in 340ms`**, chunk de entrada **121.487 B**
+contra o teto de 160.000 B; os chunks de idioma seguem assíncronos (**115,29 kB** e
+**112,01 kB**) e o teto não os alcança. O bundle foi olhado também, porque é o que o
+aplicativo roda: o chunk de `pt-BR` traz as 65 irmãs e o `traduzir` compilado consulta
+`` `${t}.um` `` — a regra sobreviveu à minificação, não só ao tipo.
+
+**ALEGADO, não medido.** (1) Nenhuma pintura foi vista: o que está medido é catálogo, regra
+e os dois leitores, cada um contra os arquivos reais — o Rust lê os catálogos embutidos pelo
+build e a prova do cliente lê os JSON e o `plural.ts` de verdade — mas a tela do aplicativo
+nativo mostrando um contador em 1 não foi observada nesta máquina. (2) Dois pares têm um
+nome antes da contagem (`erros.lacoRepetido`, `erros.cabecalhoDimensoes`), e se esse nome
+fosse exatamente `"1"` a frase sairia no singular com a contagem certa; o defeito seria
+gramatical, numa frase de erro, e a causa vem de dado de fora. (3) `agentes.umaVolta` e
+`canais.umaSessao` ficaram mortas no catálogo: nenhum literal nos dois lados, e as famílias
+montadas em runtime não produzem esses nomes — remover é mudança de catálogo, e as provas
+foram corridas contra os bytes medidos, então fica registrado em vez de apagado às
+escondidas.
 

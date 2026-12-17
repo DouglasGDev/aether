@@ -4469,7 +4469,7 @@ mod testes {
         let indice = indice_com_palavras(&[
             ("norte", [1.0, 0.0]),
             ("leste e norte", [0.0, 1.0]),
-            ("oeste", [0.7071067, 0.7071067]),
+            ("oeste", [std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2]),
         ]);
         let raizes = [PathBuf::from("C:/concedida")];
         let vetor = [1.0f32, 0.0];

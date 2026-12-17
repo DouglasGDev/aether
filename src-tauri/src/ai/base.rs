@@ -388,7 +388,7 @@ pub fn censo(raiz: &Path) -> Result<(usize, u64, usize)> {
 ///   Quando a nota já estava fixada e o dono manda escrevê-la sem dizer nada, o
 ///   que ele tinha decidido continua.
 ///
-/// A escrita é atômica do jeito de `local/web.rs:185` — `.md.tmp` e `rename`: um
+/// A escrita é atômica do jeito de `local/web.rs:231` — `.md.tmp` e `rename`: um
 /// corte no meio da escrita deixa a nota antiga inteira, não um markdown pela
 /// metade que a busca indexaria como texto.
 pub fn escrever(

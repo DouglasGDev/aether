@@ -421,19 +421,19 @@ o que não mediu antes (#36), a regra passou a ser o portão:
 
 - `CENSO` (`catalog.rs:434`) — 49 linhas então, **60 hoje**, uma por arquivo
   oferecido, com os tipos lidos do cabeçalho dele;
-- `censo_do_arquivo` (`catalog.rs:499`) — a leitura, `None` para o arquivo que
+- `censo_do_arquivo` (`ai/catalog.rs:514`) — a leitura, `None` para o arquivo que
   ninguém abriu;
 - `censo_medido_de_todo_arquivo_oferecido_e_aberto_pelo_leitor`
   (`catalog.rs:814`) — cada arquivo do catálogo e dos codificadores tem de ter
   linha medida, nenhum nome pode se repetir (é a chave), e cada tipo da linha tem
   de ter conta de bloco no leitor. Este teste substituiu o de etiquetas;
-- `granites_sao_executaveis_pelo_caminho_de_cpu` (`catalog.rs:849`) — a parte que
+- `granites_sao_executaveis_pelo_caminho_de_cpu` (`catalog.rs:1273`) — a parte que
   é sobre o degrau mais estreito do caminho de CPU: sem placa a llama.cpp conta
   no processador e abre qualquer arquitetura que ela abra, e o candle só é
   alcançado quando essa carga também falha. O degrau de baixo existe só para o
   granite e escolhe pelo nome da quant, preservada (redescrita na frente #116,
   que acrescentou o degrau do meio);
-- `tipo_sem_bloco_medido_nao_vira_ficha_inventada` (`alojamento.rs:1155`) — o
+- `tipo_sem_bloco_medido_nao_vira_ficha_inventada` (`alojamento.rs:1466`) — o
   GGUF sintético de um tensor só, escrito na #109 como `tipo_fora_da_tabela_do_leitor_nao_vira_ficha_inventada`
   e reescrito na #111: com o tipo 8 a ficha sai e conta os 68 bytes reais
   (`q8_0`, 64 elementos = 2 blocos de 34), com o tipo 16 conta 66 (`iq2_xxs` —
@@ -614,7 +614,7 @@ real. Não entraram: 4, 5, **9 (`q8_1`)**, **15 (`q8_k`)**, 24–28 (`i8`, `i16`
 o parser do candle os conhece e calcularia um peso para eles, mas **nenhum dos 74
 arquivos lidos carrega um tensor daqueles** — pesar por tabela emprestada seria
 prometer um número que ninguém mediu. Está escrito em
-`tipo_sem_arquivo_lido_nao_tem_conta` (`cabecalho.rs:621`), que inclui os números
+`tipo_sem_arquivo_lido_nao_tem_conta` (`cabecalho.rs:645`), que inclui os números
 133, 139, 145 e 154 vistos em sondas de fork: não são do motor que o aplicativo
 carrega.
 

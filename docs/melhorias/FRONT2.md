@@ -199,54 +199,65 @@ não faz.
 
 ## FU5 — poda do mapa `requests` (era `FRONT.md:128-129`)
 
-**Depois:** `src/App.tsx:205-222` (dentro de `refresh`, logo depois de
+**Depois:** `src/App.tsx:421-431` (dentro de `refresh`, logo depois de
 `setPending(nextPending)`):
 
 ```tsx
-212      setRequests((current) => {
-213        const vivos = new Set(nextPending.map((entrada) => entrada.id));
-214        const proximo: Record<string, Record<string, unknown>> = {};
-215        for (const [id, args] of Object.entries(current)) {
-216          if (vivos.has(id)) proximo[id] = args;
-217        }
-218        // Nenhuma chave fora: devolve o objeto atual para não reacender render.
-219        return Object.keys(proximo).length === Object.keys(current).length
-220          ? current
-221          : proximo;
-222      });
+421      setRequests((current) => {
+422        const vivos = new Set(nextPending.map((entrada) => entrada.id));
+423        const proximo: Record<string, Record<string, unknown>> = {};
+424        for (const [id, args] of Object.entries(current)) {
+425          if (vivos.has(id)) proximo[id] = args;
+426        }
+427        // Nenhuma chave fora: devolve o objeto atual para não reacender render.
+428        return Object.keys(proximo).length === Object.keys(current).length
+429          ? current
+430          : proximo;
+431      });
 ```
 
-**Por quê:** `App.tsx:443-451` (`approvalRequested`) insere uma entrada por aprovação
+**Por quê:** `App.tsx:926-935` (`approvalRequested`) insere uma entrada por aprovação
 e nada a removia — o mapa crescia uma chave por aprovação da vida do processo,
 inclusive as resolvidas há horas. A poda fica no `refresh` porque é o único
 lugar que conhece **todas** as formas de morrer do pedido: resolvido
-(`resolveApproval` → `await refresh()`, `App.tsx:704` e `:717`), expirado no
+(`resolveApproval` → `await refresh()`, `App.tsx:1510` e `:1511`), expirado no
 núcleo, derrubado com o conector, e cada um dos pontos que já chamam
-`void refresh()` / `await refresh()`: todo evento MCP (`App.tsx:453`,
+`void refresh()` / `await refresh()`: todo evento MCP (`App.tsx:938`,
 `onMcpEvent`, evento `mcp-events`/`mcp-event` declarado em
-`src/lib/api.ts:165`), o atraso de fila (`App.tsx:459`, `api.ts:171`) e o fim de
-turno (`App.tsx:530`, no `finally` de `enviar`). Poda no clique de resolver cobriria um caso
+`src/lib/api.ts:443`), o atraso de fila (`App.tsx:942`, `api.ts:449`) e o fim de
+turno (`App.tsx:1953`, no `finally` de `enviar`, com o `await refresh()` em `:1961`). Poda no clique de resolver cobriria um caso
 só — seria duas políticas pela metade em vez de uma inteira.
 
 **Corrida (lida no código dos dois lados):** o medo é um snapshot antigo apagar
 os argumentos de um pedido recém-chegado — sobretudo porque o mesmo manipulador
-que insere em `requests` chama `void refresh()` em seguida (`App.tsx:453`), e se
+que insere em `requests` chama `void refresh()` em seguida (`App.tsx:926-935`), e se
 o `pending_approvals` daquele refresh ainda não trouxesse o id a entrada seria
 podada no ato e o cartão nasceria sem argumentos. Não acontece, e isso tem
 evidência lida do lado Rust: em `src-tauri/src/mcp/execucao.rs` o
-`insert_pending` (linha 144) vem **antes** do `send(McpEvent::ApprovalRequested)`
-(linha 156); o evento é a última coisa que acontece antes de a chamada ficar
+`insert_pending` (linha 255) vem **antes** do `send(McpEvent::ApprovalRequested)`
+(linha 267); o evento é a última coisa que acontece antes de a chamada ficar
 suspensa, então qualquer snapshot pedido depois dele já contém o id. Somam-se a
-isto o token monotônico herdado do F3 (`App.tsx:171` é o `useRef`, `:174` o
-incrementa, `:200` e `:235` são as duas portas que descartam snapshot velho),
+isto o token monotônico herdado do F3 (`App.tsx:380` é o `useRef`, `:383` o
+incrementa, `:409` e `:451` são as duas portas que descartam snapshot velho),
 que impede que um refresh mais velho escreva qualquer estado, e o fato de o
 cartão e a poda saírem do mesmo `nextPending` — nunca há `pending` vivo com
 `requests` podado. **Nada disso foi executado**: sem runner e sem abrir o app, a
 ordem acima é leitura das duas árvores, linha por linha.
 
+**Passada de 2026-12-17 (executada).** Os números acima foram re-medidos no fonte de
+hoje, e a corrida voltou pela janela aberta: a prova da dica de aspa (`MCP.md`) disparou um
+`call_tool` direto pela IPC da página, sem turno de conversa, e o cartão nasceu **sem**
+`.approval-args` — exatamente o caso que o parágrafo trata como improvável. Improvável num
+turno, real fora dele. Desde então o `PendingApproval` carrega `resumo`
+(`permissions/mod.rs:109`, `mcp/execucao.rs:264`) e o `pending_approvals` devolve a linha
+mascarada (`commands.rs:77`), então o cartão mostra `caminho=… · token=•` mesmo quando o
+`requests` não tem entrada (`ApprovalCard.tsx:47-64`). A ordenação por chave é o que o teste
+`o_resumo_do_pedido_ordena_as_chaves_e_cabe_na_tela` cobra, e o fio do `insert_pending` é o que
+cobra `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo`.
+
 **Retorno `current` quando nada mudou:** sem isto, cada refresh criaria um objeto
 novo e reacenderia o `ApprovalCard` a cada evento MCP. É a mesma preocupação que
-fez `App.tsx:445` usar `setRequests((current) => …)`.
+fez `App.tsx:421` usar `setRequests((current) => …)`.
 
 ## FU6 — exports mortos de `src/lib/api.ts` (era `FRONT.md:130-132`)
 
@@ -465,6 +476,53 @@ posso mover com os arquivos que tenho:
 
 ---
 
+## 2026-12-16 — o cartão tinha duas portas, e uma delas escrevia a credencial
+
+A régua do resumo (`FU` nenhum, é achado novo) saiu do instrumento: `scratch/cdp-resumo.mjs`
+chama `computador__executar_comando` pela `call_tool` real da página, com uma chave falsa no
+meio dos argumentos, e lê o cartão pelas duas portas antes de aprovar. A linha do snapshot
+vinha mascarada; a janela não. `scratch/cdp-pendencias.mjs`, que imprime o texto inteiro de
+cada `.approval-card`, pegou o valor escrito:
+
+```
+na tela: cartões= 1 | .approval-args= 1 | .approval-resumo= null | porta= evento
+cartão inteiro na tela: … Comando cmd /C echo …  Chave sk-…  Negar …
+```
+
+O conserto é no núcleo, não um espelho em TS: `ApprovalRequest::para_tela`
+([mcp/approval.rs:25](file:///C:/Aether AI/src-tauri/src/mcp/approval.rs#L25)) devolve a cópia
+mascarada e é por ela que o evento sai
+([mcp/execucao.rs:285](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L285)); a máscara em si
+é `argumentos_mascarados`/`varre_valor`
+([permissions/mod.rs:168](file:///C:/Aether AI/src-tauri/src/permissions/mod.rs#L168),
+`:175`), que troca por `•` quem tem nome de credencial e por `[redigido]` o valor que tem forma
+de credencial, descendo objeto e array. Depois:
+
+```
+na tela: cartões= 1 | .approval-args= 1 | … | porta= evento
+Comando cmd /C echo pronto-resumo  Chave •  Negar
+volta do comando: $ cmd /C echo pronto-resumo pronto-resumo código 0
+segredo no cartão inteiro da tela: não
+```
+
+E pela outra porta, com o reload no meio (`scratch/cdp-resumo-recarga.mjs`), a linha vem do
+snapshot e continua sem a chave:
+
+```
+.approval-resumo: "chave=• · comando=cmd /C echo recarga-resumo"
+```
+
+O que a máscara **não** pode fazer é mentir para quem roda: a ferramenta recebe o byte original,
+e isso está travado em `a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto`
+(`mcp/execucao.rs:1004`) escrevendo um arquivo real com a linha crua. Que a cópia mascarada não
+altera execução foi conferida no fonte antes de assinar: quem assina o
+`McpEvent::ApprovalRequested` em produção é um só (`lib.rs:251`, publicado em `lib.rs:259`), a
+janela usa o `request` apenas para desenhar, e o que vai para a ferramenta é o `argumentos` do
+chamador. Os braços de mutação que provam as cinco regras estão em `scratch/muta-resumo.py`
+(M-R6 a M-R10), com a corrida registrada em `MCP.md`.
+
+---
+
 ## Chaves i18n
 
 **Nenhuma chave nova.** Nada aqui precisa de inserção nos locales. As chaves
@@ -489,11 +547,18 @@ alegação já está em `README.md:3-5`).
    (FU6; é o terreno da frente A9/dead code no Rust).~~ **Fechado no núcleo em
    2026-12-16** — os quatro saíram, com `mcp/catalog.rs`, `mcp/intent.rs`,
    `McpManager::search_tools`/`catalog` e os registros de `lib.rs`; a guarda
-   `todo_comando_registrado_tem_um_chamador_na_frente` (`commands.rs:4610`)
-   segura a superfície em 179 comandos com chamador (`MCP.md`).
-3. `vozFalar` (`src/lib/api.ts:114`) é a única chave do `api` sem nenhuma menção
+   `todo_comando_registrado_tem_um_chamador_na_frente` (`commands.rs:4738`)
+   segura a superfície em 179 comandos com chamador **então** (`MCP.md`). A guarda
+   foi endurecida no mesmo dia: menção literal não é chamada, e sete comandos
+   passaram verdes com um wrapper da `api.ts` que ninguém chama — hoje exigem nome
+   pedido fora da `api.ts` ou wrapper chamado fora dela, e o censo refeito conta
+   176 (`MCP.md`, oitava leitura).
+3. ~~`vozFalar` (`src/lib/api.ts:114`) é a única chave do `api` sem nenhuma menção
    fora de `api.ts` na árvore de hoje; deixei viva por risco de colisão com a
-   frente que está em `VozDialog.tsx` agora (FU6).
+   frente que está em `VozDialog.tsx` agora (FU6).~~ **Fechado em 2026-12-16** —
+   `VozDialog.tsx:120` a chama, num campo da aba Fala para dizer o que está salvo
+   agora (`VozDialog.tsx:302-319`); o wrapper está em `src/lib/api.ts:306`
+   (`MCP.md`, oitava leitura).
 4. Os dois blocos que ainda pesam na abertura — `Conversation` (markdown) e o
    glob `eager` de `idiomas.ts` (FU7, com o pré-requisito de cada um).
 5. `index.html:6` mantém `<title>Aether</title>` literal — janela do WebView,

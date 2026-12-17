@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use crate::state::trava_estado;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -946,7 +946,7 @@ async fn saida_do_catalogo(binario: &Path) -> Result<String> {
 /// Medido nesta máquina em 13/12/2026: o `opencode.exe` do censo abriu uma conexão
 /// `Established` para `104.18.11.66:443` nos 2,1 s do pedido, e devolveu 564 131 bytes /
 /// 30 375 linhas. O catálogo vem do registro de modelos, não do pacote — é mais um motivo
-/// para o censo rodar só no braço grátis (`opencode.rs:2525`), que já autorizou tráfego de
+/// para o censo rodar só no braço grátis (`opencode.rs:2571`), que já autorizou tráfego de
 /// fora: chamá-lo na placa mandaria um pedido para fora num braço que promete o contrário.
 pub async fn catalogar(binario: &Path) -> Result<Censo> {
     Ok(censo_da_saida(&saida_do_catalogo(binario).await?))
@@ -1034,8 +1034,8 @@ impl Servidor {
     /// A config vai pela variável, nunca por arquivo: somar à config do usuário é o
     /// que permite apontar o provedor para a ponte sem editar nada que seja dele.
     ///
-    /// O `eco` é onde as linhas do filho caem enquanto ele vive; a máquina é que o
-    /// guarda, porque a pergunta pela morte dele chega depois de o filho sair.
+    /// O `eco` recebe os dois tubos do filho, não só o de erro: o `serve` fala no de
+    /// dentro — medido no 1.19.6, 52 bytes de banner no `stdout`, zero no `stderr`.
     pub async fn abrir(
         binario: &Path,
         ponte_base: &str,
@@ -1058,7 +1058,7 @@ impl Servidor {
             .env(VAR_CONFIG, &config)
             .env(ponte::VARIAVEL_TOKEN, ponte_token)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: nada de console na tela.
@@ -1068,9 +1068,9 @@ impl Servidor {
                 &[("caminho", &binario.display().to_string()), ("detalhe", &e.to_string())]
             ))
         })?;
-        if let Some(erro) = filho.stderr.take() {
-            regar(erro, Arc::clone(eco));
-        }
+        // Um tipo por tubo, então duas chamadas: `regar` é genérico no leitor.
+        if let Some(dentro) = filho.stdout.take() { regar(dentro, Arc::clone(eco)); }
+        if let Some(fora) = filho.stderr.take() { regar(fora, Arc::clone(eco)); }
         let url = format!("http://127.0.0.1:{porta}");
         let mut servidor = Self {
             filho,
@@ -1235,6 +1235,54 @@ const OCIOSA: &str = "session.idle";
 const PERMISSAO: &str = "permission.asked";
 const ERRO: &str = "session.error";
 
+/// Quantos caracteres da frase do provedor cabem na causa de um erro.
+///
+/// O corpo que um gateway devolve pode ser uma página. A causa vai para o cartão e para a
+/// folha do turno, e um cartão de três telas não é diagnóstico: é outro problema.
+const CAUSA_MAX: usize = 400;
+
+/// A causa de um `session.error`, dita com as palavras que o filho recebeu.
+///
+/// O `name` sozinho não conta nada: medido no 1.19.6 (cartão vivo de 2026-12-16,
+/// `scratch/escalada-viva.log`), um provedor de fora que recusou o pedido escreveu
+/// `name: "APIError"` e a resposta inteira em `data.message` — «Status code: 400, body:
+/// {…}». Um cartão com a palavra «APIError» manda a pessoa procurar sozinha o que o
+/// provedor disse, que é justamente o que o cartão existe para evitar.
+///
+/// O nome vem primeiro, e depois a frase: o nome é a classe que uma régua de contagem
+/// agrupa, a frase é a causa que a pessoa lê para saber o que fazer.
+fn causa_do_erro(error: &Value) -> String {
+    // Duas formas chegam do filho: o objeto `{name, data{message}}` e a string solta que o
+    // schema também admite. Na string não há nome separável, então ela é a causa inteira.
+    if let Some(solta) = error.as_str() {
+        return recortar(solta);
+    }
+    let nome = error.get("name").and_then(Value::as_str).unwrap_or("desconhecido");
+    let frase = error
+        .get("data")
+        .and_then(|d| d.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|f| !f.is_empty());
+    match frase {
+        Some(frase) => format!("{nome}: {}", recortar(frase)),
+        None => nome.to_string(),
+    }
+}
+
+/// Colapsa o espaço e corta a frase do provedor no que cabe no cartão, sem partir
+/// caractere acentuado ao meio.
+fn recortar(frase: &str) -> String {
+    let limpa = frase.split_whitespace().collect::<Vec<_>>().join(" ");
+    let corte = limpa
+        .char_indices()
+        .nth(CAUSA_MAX)
+        .map(|(i, _)| i)
+        .unwrap_or(limpa.len());
+    limpa[..corte].to_string()
+}
+
 /// Aplica um evento do `/event` ao andamento e devolve o texto novo, se houve.
 ///
 /// O filtro por sessão é obrigatório e não é decoração: o `/event` global conta o que
@@ -1304,15 +1352,10 @@ pub fn absorver(valor: &Value, sessao: &str, andamento: &mut Andamento) -> Optio
             None
         }
         ERRO => {
-            andamento.falha = Some(
-                props
-                    .get("error")
-                    .and_then(|e| e.get("name").and_then(Value::as_str).or_else(|| {
-                        e.as_str()
-                    }))
-                    .unwrap_or("desconhecido")
-                    .to_string(),
-            );
+            andamento.falha = props
+                .get("error")
+                .map(causa_do_erro)
+                .or_else(|| Some("desconhecido".to_string()));
             None
         }
         _ => None,
@@ -2577,6 +2620,188 @@ pub struct Cadeia {
     pub falta_instalar: bool,
 }
 
+// ---------------------------------------------------------------------------
+// A ferramenta do laço: `rota_perguntar`
+// ---------------------------------------------------------------------------
+
+/// As peças que a ferramenta da rota precisa, reunidas uma vez na abertura.
+///
+/// O despacho de ferramenta é síncrono e roda num `spawn_blocking` do runtime do turno,
+/// onde não há `State<AppState>` na mão. É o mesmo acordo de `agenda::instalar` e do
+/// cadastro de `agentes.rs`: o estado gerido é entregue uma vez, na abertura, e a
+/// ferramenta lê dali em vez de fingir que fabrica uma máquina à parte — duas `Maquina`
+/// seriam dois slots de filho, e a tela mostraria a cara de uma enquanto a outra trabalha.
+struct Mao {
+    maquina: Arc<Maquina>,
+    ponte: Arc<ponte::Ponte>,
+    ai: Arc<crate::state::AiRuntime>,
+}
+
+static MAO: OnceLock<Mao> = OnceLock::new();
+
+/// Entrega à rota o que só existe depois de o aplicativo estar de pé. Chamada uma vez em
+/// `setup`; chamar de novo não troca nada, porque a máquina do estado gerido é a única
+/// verdade e uma segunda foto dela seria um filho órfão do encerramento. O nome diz
+/// "ferramenta" porque `instalar` já é o do binário de fora (`:540`).
+pub fn ferramenta_instalar(
+    maquina: &Arc<Maquina>,
+    ponte: &Arc<ponte::Ponte>,
+    ai: &Arc<crate::state::AiRuntime>,
+) {
+    let _ = MAO.set(Mao {
+        maquina: Arc::clone(maquina),
+        ponte: Arc::clone(ponte),
+        ai: Arc::clone(ai),
+    });
+}
+
+/// Nome da ferramenta no catálogo. É o que o modelo lê depois do prefixo do conector
+/// (`computador__rota_perguntar`).
+pub const FERRAMENTA_ROTA: &str = "rota_perguntar";
+
+/// A declaração da ferramenta. O efeito é `Rede` de propósito: o parecer sai da máquina
+/// para o provedor que a rota usa, e é o único efeito que nenhum modo aprova sozinho
+/// (`local/mod.rs:680`). classificar isto de `ReadOnly` transformaria o cartão em rodapé.
+pub fn ferramenta_rota() -> crate::local::Ferramenta {
+    crate::local::ferramenta(
+        FERRAMENTA_ROTA,
+        "rotaPerguntar",
+        crate::permissions::ToolEffect::Rede,
+        crate::local::objeto(
+            json!({
+                "pergunta": crate::local::campo("string", "pergunta"),
+                "motivo": crate::local::campo("string", "motivo"),
+            }),
+            &["pergunta"],
+        ),
+    )
+}
+
+/// O passo com que o `Parar` é olhado durante um turno da rota. É o mesmo passo do
+/// `cmd` (`PASSO`, `local/terminal.rs:22`): abaixo disso o fio acorda mais que o humano percebe,
+/// acima disso o Parar vira espera.
+const PASSO_DA_PARADA: Duration = Duration::from_millis(30);
+
+/// Ponte entre o `Parar` do turno — uma closure — e a reserva, que lê um `AtomicBool`.
+///
+/// Sem este fio o `Parar` devolvia a conversa e o turno da rota corria até o fim dentro
+/// do `gerar`, exatamente o defeito que a volta do `cmd` já tinha custado corrigir. O
+/// `Drop` é o que garante que o fio morre: a ferramenta devolve por três caminhos e um
+/// deles é o pânico de outro código.
+struct Vigia {
+    acabou: Arc<AtomicBool>,
+    fio: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Vigia {
+    /// `None` quando o fio não nasce. Preferir um turno que ignora o Parar a um turno que
+    /// não acontece é uma escolha, e ela é dita aqui em vez de virar um pânico.
+    fn novo(parada: &crate::local::Parada, sinal: &Arc<AtomicBool>) -> Option<Self> {
+        let acabou = Arc::new(AtomicBool::new(false));
+        let parada = Arc::clone(parada);
+        let le_sinal = Arc::clone(sinal);
+        let olha = Arc::clone(&acabou);
+        let fio = std::thread::Builder::new()
+            .name("aether-rota-parar".to_string())
+            .spawn(move || {
+                while !olha.load(Ordering::Relaxed) {
+                    if parada() {
+                        le_sinal.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(PASSO_DA_PARADA);
+                }
+            })
+            .ok()?;
+        Some(Self { acabou, fio: Some(fio) })
+    }
+}
+
+impl Drop for Vigia {
+    fn drop(&mut self) {
+        self.acabou.store(true, Ordering::Relaxed);
+        if let Some(fio) = self.fio.take() {
+            let _ = fio.join();
+        }
+    }
+}
+
+/// Veste o parecer da reserva como cartão de ferramenta.
+///
+/// O `Parecer` entra como texto lido e o `Vazio` entra como cartão de erro com a causa:
+/// `concluir` (`mcp/execucao.rs:473`) rubrica os dois como ato que aconteceu e falhou, que
+/// é outra coisa de o portão ter negado. Uma função só porque a regra tem duas pontas que
+/// um teste precisa alcançar sem levantar um filho de 213 megabytes.
+fn escala_em_saida(rotulo: &str, escala: crate::ai::session::Escala, ms: u64) -> crate::local::Saida {
+    use crate::ai::session::Escala;
+    use crate::local::{Saida, Vista};
+    match escala {
+        Escala::Parecer { quem, texto } => {
+            let visto = texto.clone();
+            Saida::nova(texto, Vista::Parecer { quem, texto: visto, ms })
+        }
+        Escala::Vazio { por_que } => Saida {
+            texto: por_que.clone(),
+            vista: Vista::Parecer { quem: rotulo.to_string(), texto: por_que, ms },
+            erro: true,
+        },
+    }
+}
+
+/// Um pedido de fora dentro do turno de dentro: o modelo pergunta, a rota responde, e o
+/// parecer entra como resultado de ferramenta — sem trocar o roteador da conversa e sem
+/// esperar o terceiro tropeço do laço (§14 da folha de rota).
+///
+/// A escala é a do dono (`geracao.json`), a sessão é nova de propósito: amarrar a
+/// ferramenta à sessão da conversa era pedir à rota memória que ela não pediu, e a volta
+/// viva de §14 mostrou o rótulo trocando de dono quando a sessão é compartilhada.
+pub fn rota_perguntar(
+    args: &serde_json::Map<String, Value>,
+    parada: Option<crate::local::Parada>,
+) -> Result<crate::local::Saida> {
+    let mao = MAO.get().ok_or_else(|| anyhow!(tr("erros.rotaSemMaquina", &[])))?;
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|_| anyhow!(tr("erros.rotaSemMaquina", &[])))?;
+    let pergunta = crate::local::obrigatorio(args, "pergunta")?;
+    let ajustes = mao.ai.ajustes();
+    let janela = mao.ai.janela().unwrap_or(ajustes.contexto as usize);
+    // O rótulo é lido antes de `abrir`: é ele que diz a quem lê a folha qual par estava
+    // gravado quando o pedido saiu, e `abrir` pode trocar o par no meio (braço grátis).
+    let rotulo = match mao.maquina.alvo() {
+        Ok(alvo) => format!("opencode · {}/{}", alvo.provedor, alvo.modelo),
+        Err(_) => "opencode".to_string(),
+    };
+    let pedido = match crate::local::texto(args, "motivo") {
+        Some(motivo) => format!(
+            "{}\n\n{}",
+            tr("conversa.rotaPergunta", &[("pergunta", &pergunta)]),
+            tr("conversa.rotaMotivo", &[("motivo", &motivo)]),
+        ),
+        None => tr("conversa.rotaPergunta", &[("pergunta", &pergunta)]),
+    };
+    // `abrir` é chamado sempre, e não só quando falta servidor: é ele que testa a vida do
+    // filho, e um slot herdado de porta morta erraria no mesmo lugar do turno (§14.4).
+    let sinal = Arc::new(AtomicBool::new(false));
+    let vigia = parada.as_ref().and_then(|p| Vigia::novo(p, &sinal));
+    runtime.block_on(mao.maquina.abrir(
+        &mao.ponte,
+        ajustes.contexto as usize,
+        ajustes.max_tokens as usize,
+    ))?;
+    let mut rota = mao.maquina.rota(janela)?;
+    let inicio = Instant::now();
+    let escala = crate::commands::reserva_perguntada(
+        rotulo.clone(),
+        &mut rota,
+        pedido,
+        &ajustes.amostragem(),
+        &sinal,
+    );
+    let ms = inicio.elapsed().as_millis() as u64;
+    drop(vigia);
+    Ok(escala_em_saida(&rotulo, escala, ms))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3326,6 +3551,59 @@ mod tests {
         );
         absorver(&erro, "ses_1", &mut andamento);
         assert_eq!(andamento.falha.as_deref(), Some("ContextOverflowError"));
+    }
+
+    /// A forma medida vivo em 2026-12-16: o provedor de fora recusou com 400, o filho pôs
+    /// a classe em `name` e a frase inteira em `data.message`. Guardar só o nome dava um
+    /// cartão «APIError» — três palavras que mandam a pessoa descobrir sozinha o que o
+    /// gateway respondeu, que é exatamente o que o cartão existe para evitar.
+    #[test]
+    fn a_frase_do_provedor_chega_na_causa_do_erro() {
+        let mut andamento = Andamento::default();
+        let erro = evento(
+            ERRO,
+            json!({"sessionID": "ses_1", "error": {
+                "name": "APIError",
+                "data": {
+                    "message": "Status code: 400, body: {\"error\":{\"message\":\"Please check \n your user email and password.\"}}",
+                    "metadata": {"statusCode": 400}
+                }
+            }}),
+        );
+        absorver(&erro, "ses_1", &mut andamento);
+        let causa = andamento.falha.expect("a rota tem de ver a causa");
+        assert!(causa.starts_with("APIError: "), "{causa}");
+        assert!(causa.contains("email and password"), "{causa}");
+        assert!(!causa.contains('\n'), "o corpo não pode levar a folha ao cartão: {causa}");
+        assert!(!causa.contains("  "), "espaço duplo é a folha indo no cartão: {causa}");
+    }
+
+    /// Uma frase de cinco mil caracteres não entra: o corte é por caractere, não por byte,
+    /// e acento no limite é justamente onde um corte ingênuo panicaria.
+    #[test]
+    fn a_causa_e_cortada_no_teto_sem_partir_acento() {
+        let frase = "ação difícil ".repeat(600);
+        let mut andamento = Andamento::default();
+        let erro = evento(
+            ERRO,
+            json!({"sessionID": "ses_1", "error": {"name": "APIError", "data": {"message": frase}}}),
+        );
+        absorver(&erro, "ses_1", &mut andamento);
+        let causa = andamento.falha.expect("a rota tem de ver a causa");
+        assert_eq!(causa.chars().count(), "APIError: ".chars().count() + CAUSA_MAX);
+        assert!(causa.ends_with(' ') || causa.ends_with('ã') || !causa.is_empty());
+    }
+
+    #[test]
+    fn um_erro_sem_objeto_e_a_causa_inteira() {
+        let mut andamento = Andamento::default();
+        let erro = evento(ERRO, json!({"sessionID": "ses_1", "error": "o filho não respondeu"}));
+        absorver(&erro, "ses_1", &mut andamento);
+        assert_eq!(andamento.falha.as_deref(), Some("o filho não respondeu"));
+        // E um `error` vazio não some: sem nome nem frase, o cartão ainda diz que houve erro.
+        let mut mudo = Andamento::default();
+        absorver(&evento(ERRO, json!({"sessionID": "ses_1", "error": {}})), "ses_1", &mut mudo);
+        assert_eq!(mudo.falha.as_deref(), Some("desconhecido"));
     }
 
     #[test]
@@ -4204,5 +4482,202 @@ mod tests {
             1
         });
         assert_eq!(contado, 1);
+    }
+
+    /// Os dois tubos, no mesmo anel. O `a_saida_do_filho_chega_ao_anel` de cima cobre o
+    /// de erro; este cobre o de dentro, que é por onde o `serve` realmente fala — e foi
+    /// lendo só o outro que o anel passou meses devolvendo `[]` para a tela.
+    ///
+    /// Não há asserção de ordem entre os tubos: são duas tarefas lendo dois canos, e a
+    /// que chega primeiro depende do escalonador. A ordem dentro de cada tubo é o que o
+    /// `o_eco_da_saida_guarda_a_ordem_e_para_no_teto` já segura.
+    #[tokio::test]
+    async fn os_dois_tubos_do_filho_chegam_ao_mesmo_anel() {
+        let eco = Arc::new(Mutex::new(VecDeque::new()));
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "echo dentro-do-tubo & echo fora-do-tubo 1>&2"]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "echo dentro-do-tubo; echo fora-do-tubo 1>&2"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: nada de console na tela.
+        let mut filho = cmd.kill_on_drop(true).spawn().expect("o filho nasce");
+        let dentro = filho.stdout.take().expect("o filho nasce com o tubo de dentro");
+        let fora = filho.stderr.take().expect("o filho nasce com o tubo de fora");
+        let um = regar(dentro, Arc::clone(&eco));
+        let outro = regar(fora, Arc::clone(&eco));
+        filho.wait().await.expect("o filho sai");
+        for leitor in [um, outro] {
+            tokio::time::timeout(Duration::from_secs(10), leitor)
+                .await
+                .expect("cada leitor termina com o filho")
+                .expect("nenhum leitor panica");
+        }
+        let ditas = trava_estado(&eco).iter().cloned().collect::<Vec<_>>().join(" | ");
+        assert!(
+            ditas.contains("dentro-do-tubo") && ditas.contains("fora-do-tubo"),
+            "o anel só recebeu metade do que o filho disse: {ditas:?}"
+        );
+    }
+
+    /// Guarda de fonte, não de comportamento: `Servidor::abrir` tampar de novo o tubo de
+    /// dentro é invisível para qualquer teste nosso — o filho da rota é um binário de
+    /// 213 megabytes que nenhum teste levanta. Foi assim que o eco nasceu mudo.
+    ///
+    /// Mutações que vestem o guarda de vermelho, cada uma na frase que nomeia o dano:
+    /// (a) trocar `.stdout(Stdio::piped())` de volta por `.stdout(Stdio::null())` no
+    /// `Servidor::abrir`; (b) comentar uma das duas linhas que chamam `regar`.
+    #[test]
+    fn o_filho_do_serve_deixa_os_dois_tubos_para_serem_lidos() {
+        let fonte = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai/opencode.rs"),
+        )
+        .expect("li src/ai/opencode.rs");
+        let abre = fonte
+            .find("    pub async fn abrir(\n        binario: &Path,")
+            .expect("o abrir do Servidor está no arquivo");
+        let corpo = &fonte[abre..];
+        let fim = ["\n    fn ", "\n    pub fn ", "\n    async fn "]
+            .into_iter()
+            .filter_map(|corte| corpo.find(corte))
+            .min()
+            .expect("o `abrir` do Servidor é seguido de outro item, senão o recorte é todo o arquivo");
+        // Linha comentada não conta. Commentar um dos `regar` é a mutação mais barata
+        // que existe e era invisível para a contagem: o texto continuava no arquivo.
+        let bloco = corpo[..fim]
+            .lines()
+            .filter(|linha| !linha.trim_start().starts_with("//"))
+            .collect::<Vec<&str>>()
+            .join("\n");
+        assert!(
+            bloco.matches('\n').count() > 30,
+            "o leitor do bloco quebrou: {} linhas",
+            bloco.matches('\n').count()
+        );
+        assert!(
+            bloco.contains(".stdout(Stdio::piped())"),
+            "o tubo de dentro do `serve` voltou a nascer tampado"
+        );
+        assert!(
+            !bloco.contains(".stdout(Stdio::null())"),
+            "tem `.stdout(Stdio::null())` no `Servidor::abrir`"
+        );
+        assert_eq!(
+            bloco.matches("regar(").count(),
+            2,
+            "a leitura dos tubos do filho deixou de ser duas"
+        );
+        assert!(
+            bloco.contains("filho.stdout.take()") && bloco.contains("filho.stderr.take()"),
+            "um dos tubos do filho saiu da leitura"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // A ferramenta do laço
+    // -----------------------------------------------------------------------
+
+    /// O cartão que a rota devolve ao laço. Duas pontas conferidas: parecer vira texto
+    /// lido com dono e tempo, e o vazio vira cartão de erro com a causa no lugar do
+    /// parecer. Trocar um dos dois — devolver `erro: false` num turno que não respondeu —
+    /// é o que faria a folha contar ajuda onde houve só tentativa.
+    #[test]
+    fn o_parecer_vira_cartao_lido_e_o_vazio_vira_cartao_de_erro() {
+        use crate::ai::session::Escala;
+        use crate::local::Vista;
+
+        let lido = escala_em_saida(
+            "opencode · openrouter/auto",
+            Escala::Parecer {
+                quem: "opencode · openrouter/auto".into(),
+                texto: "RODE O TESTE ANTES".into(),
+            },
+            1234,
+        );
+        assert!(!lido.erro, "parecer que chegou não é falha");
+        assert_eq!(lido.texto, "RODE O TESTE ANTES");
+        let Vista::Parecer { quem, ms, .. } = &lido.vista else {
+            panic!("o cartão não é de parecer: {:?}", lido.vista);
+        };
+        assert_eq!(quem, "opencode · openrouter/auto");
+        assert_eq!(*ms, 1234);
+
+        let mudo = escala_em_saida(
+            "opencode · openrouter/auto",
+            Escala::Vazio { por_que: "a rota está parada".into() },
+            7,
+        );
+        assert!(mudo.erro, "turno que não respondeu é cartão de erro");
+        assert_eq!(mudo.texto, "a rota está parada");
+        let Vista::Parecer { quem, texto, ms } = &mudo.vista else {
+            panic!("o cartão não é de parecer: {:?}", mudo.vista);
+        };
+        assert_eq!(quem, "opencode · openrouter/auto", "o rótulo é o de quem foi pedido");
+        assert_eq!(texto, "a rota está parada");
+        assert_eq!(*ms, 7);
+    }
+
+    /// A ponte entre o `Parar` e o sinal que a reserva lê. O filho da rota não é nosso
+    /// processo para matar, então o que o Parar faz é atravessar para o `AtomicBool` que o
+    /// `gerar` consulta — e é este fio que faz a travessia. As três asserções separam as
+    /// três mutações possíveis: dormir sem olhar (o sinal nunca acorda), olhar uma vez só
+    /// (o sinal acorda tarde demais) e esquecer o `join` (o fio sobrevive à ferramenta).
+    #[test]
+    fn o_parar_do_turno_acorda_o_sinal_da_rota() {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let virou = Arc::new(AtomicBool::new(false));
+        let sinal = Arc::new(AtomicBool::new(false));
+        let parada: crate::local::Parada = {
+            let virou = Arc::clone(&virou);
+            Arc::new(move || virou.load(SeqCst))
+        };
+        let vigia = Vigia::novo(&parada, &sinal).expect("o fio do Parar nasce");
+        assert!(!sinal.load(SeqCst), "o sinal acordou sem ninguém ter parado");
+
+        virou.store(true, SeqCst);
+        for _ in 0..100 {
+            if sinal.load(SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sinal.load(SeqCst), "o Parar não atravessou para o sinal da reserva");
+
+        // O fio já devolveu; derrubar o vigia tem de terminar sem esperar nada.
+        drop(vigia);
+        // Um vigia sem Parar é `None`, e a ferramenta continua rodando sem vigia: é o
+        // caminho do turno que ninguém pode parar, e ele não pode virar pânico.
+        let sempre: crate::local::Parada = Arc::new(|| false);
+        assert!(Vigia::novo(&sempre, &Arc::new(AtomicBool::new(false))).is_some());
+    }
+
+    /// A declaração da ferramenta existe no catálogo com o nome que o despacho conhece. É
+    /// a guarda mais barata que existe e é ela que avisa quando alguém renomeia um dos
+    /// dois lados e deixa o outro apontando para o vazio.
+    #[test]
+    fn a_rota_perguntar_tem_nome_decreto_e_esquema_batendo() {
+        use crate::idiomas::tem_texto;
+        let ferramenta = ferramenta_rota();
+        assert_eq!(ferramenta.nome, "rota_perguntar");
+        assert_eq!(ferramenta.nome, FERRAMENTA_ROTA);
+        assert_eq!(ferramenta.efeito, crate::permissions::ToolEffect::Rede);
+        let obrigatorios = ferramenta.esquema["required"].as_array().expect("lista");
+        assert_eq!(obrigatorios.len(), 1, "só a pergunta é obrigatória");
+        assert_eq!(obrigatorios[0], json!("pergunta"));
+        let propriedades = ferramenta.esquema["properties"].as_object().expect("objeto");
+        assert!(propriedades.contains_key("motivo"), "o motivo saiu do esquema");
+        assert!(tem_texto(&format!("ferramentas.rotaPerguntar.titulo")));
+        assert!(tem_texto(&format!("ferramentas.rotaPerguntar.descricao")));
+        assert!(tem_texto("erros.rotaSemMaquina"));
+        assert!(tem_texto("conversa.rotaPergunta"));
+        assert!(tem_texto("conversa.rotaMotivo"));
     }
 }

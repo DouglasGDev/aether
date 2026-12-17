@@ -113,6 +113,13 @@ pub enum SessionEventKind {
     /// letra, e o que ele escreveu no lugar. `mensagens` é o que ele leu, não o
     /// que saiu do prompt: o que saiu sem ser lido está em `descartadas`.
     Resumo { texto: String, mensagens: usize, descartadas: usize, tokens: usize },
+    /// O turno atolou e o mesmo problema foi pedir a outra fonte. `quem` é o rótulo
+    /// de quem respondeu, `motivo` é o que fez a escalada, `texto` é o parecer que
+    /// entrou no prompt, `erro` é a frase quando a reserva também não devolveu nada
+    /// (aí `texto` vem vazio), `ms` é o tempo wall-clock do pedido. O cartão existe
+    /// porque a pessoa tem o direito de ver o assistente mudando de resposta depois
+    /// de ter chamado ajuda — sem isto a mudança parece hallucinação.
+    Escalada { quem: String, motivo: String, texto: String, erro: Option<String>, ms: u64 },
     ToolCall { name: String, arguments: serde_json::Value },
     /// O que a injeção automática pôs no prompt antes do primeiro token. Não é
     /// uma ferramenta que o modelo pediu: é memória que ele recebeu sem ter que
@@ -400,6 +407,79 @@ impl Repeticoes {
         }
         recusa
     }
+}
+
+/// Quantas chamadas que não rodaram, em fila, o turno tolera antes de pedir fora.
+/// Medido no `acoes.sqlite` vivo (587 linhas, 2026-12-16): a fila mais longa de recusas
+/// de card é 3, e ocorre duas vezes — as duas voltas em que isto disparou. Não é
+/// calibração por frequência, é «a terceira vez sem nada mudar já é parede». Contar a
+/// coluna `ok` daria 6, e são eixos diferentes: `ok = 0` inclui chamada que rodou e
+/// errou, e erro com efeito novo é progresso, não parede.
+const FALHAS_SEGUIDAS_TETO: usize = 3;
+
+/// O quanto o laço sabe do próprio atolar. Separado de `Repeticoes` porque as duas
+/// perguntas são diferentes: aquela mede se o modelo repete o gesto, esta mede se o
+/// gesto falhou. Um turno pode repetir sem falhar — reler depois de editar é conferir
+/// — e falhar sem repetir, que é o modelo chamando três ferramentas que não existem.
+#[derive(Default)]
+struct Atolar {
+    /// Chamadas que não rodaram, em fila. Um sucesso zera: o que se procura é a
+    /// parede, não o histórico do dia.
+    seguidas: usize,
+    /// As ferramentas que não rodaram, na ordem, com teto. O briefing cita nomes, e
+    /// cem falhas não precisam de cem nomes no prompt de ninguém.
+    nomes: Vec<String>,
+    /// Quantas vezes este turno já bateu na porta de fora. Uma só, contada no
+    /// instante da tentativa e não do sucesso: uma reserva caída não merece ser
+    /// perguntada de novo a cada volta, e o turno não pode gastar a placa tentando.
+    pedidas: usize,
+}
+
+impl Atolar {
+    /// Registra o veredito de uma chamada executada. `cancelada` não conta: quem
+    /// assistiu apertou Parar, e isso não é o modelo tendo atolado.
+    fn marcar(&mut self, nome: &str, ok: bool, cancelada: bool) {
+        if cancelada {
+            return;
+        }
+        if ok {
+            self.seguidas = 0;
+            // A escada é a fila atual, não o catálogo do turno: guardar nomes de uma
+            // escada que um sucesso encerrou faria o briefing culpar a reserva por
+            // falhas que ela não viu.
+            self.nomes.clear();
+            return;
+        }
+        self.seguidas += 1;
+        if self.nomes.len() < FALHAS_SEGUIDAS_TETO {
+            self.nomes.push(nome.to_string());
+        }
+    }
+}
+
+/// O que a mão que conhece as outras fontes devolve ao laço quando ele atola.
+#[derive(Debug)]
+pub enum Escala {
+    /// Outra fonte respondeu. `quem` é o rótulo dela — o par `provedor/modelo` ou o
+    /// nome do serviço cadastrado — e `texto` é o parecer tal como ele saiu.
+    Parecer { quem: String, texto: String },
+    /// Não havia a quem pedir, ou quem foi pedido também não devolveu nada. A frase
+    /// vai à tela: «a rota está parada» e «não há outro serviço cadastrado» são
+    /// notícias diferentes para quem assistiu, e nenhuma delas é «não aconteceu nada».
+    Vazio { por_que: String },
+}
+
+/// O que o laço entrega a quem conhece as fontes: o atolar dito em palavras que um
+/// modelo de fora lê. As frases são do idioma da vez porque a mesma string é a que a
+/// tela mostra no cartão — duas fontes de verdade para o mesmo fato seria a primeira
+/// delas errada.
+pub struct Atolamento<'a> {
+    /// O que fez o laço pedir fora, em uma frase.
+    pub motivo: String,
+    /// As ferramentas que não rodaram, na ordem em que falharam.
+    pub falhas: &'a [String],
+    /// Quantas voltas de ferramenta o turno já tinha consumido.
+    pub rodadas: usize,
 }
 
 /// O que uma rodada de chamadas decide sobre o turno: `None` é siga trabalhando,
@@ -1125,6 +1205,58 @@ fn roda_em_lote(
     })
 }
 
+/// Pede o problema a outra fonte e devolve `true` quando o turno passou a ter um
+/// parecer na mesa. Uma tentativa por turno, contada **antes** da resposta chegar: uma
+/// reserva caída não é re-perguntada a cada volta, e quem assiste não paga duas vezes
+/// pelo mesmo silêncio. `false` deixa o laço onde ele já estava — o corte de repetição
+/// corta, a escada de falhas continua sendo escada — e o cartão sai mesmo sem parecer,
+/// dizendo por que não saiu.
+fn pedir_fora(
+    atolando: &mut Atolar,
+    parecer: &mut Option<String>,
+    motivo: String,
+    rodadas: usize,
+    mut escalar: impl FnMut(&Atolamento) -> Escala,
+    mut emit: impl FnMut(SessionEventKind),
+) -> bool {
+    if parecer.is_some() || atolando.pedidas > 0 {
+        return false;
+    }
+    atolando.pedidas += 1;
+    let falhas = atolando.nomes.clone();
+    let inicio = std::time::Instant::now();
+    let escala = escalar(&Atolamento { motivo: motivo.clone(), falhas: &falhas, rodadas });
+    let ms = inicio.elapsed().as_millis() as u64;
+    match escala {
+        Escala::Parecer { quem, texto } if !texto.trim().is_empty() => {
+            // A fila e a escada zeram junto com o parecer: medir escada antiga contra
+            // uma resposta que acabou de chegar acusaria de atolar um turno que tem
+            // novidade na mesa.
+            atolando.seguidas = 0;
+            atolando.nomes.clear();
+            *parecer =
+                Some(tr("conversa.escaladaBloco", &[("quem", &quem), ("texto", &texto)]));
+            emit(SessionEventKind::Escalada { quem, motivo, texto, erro: None, ms });
+            return true;
+        }
+        Escala::Parecer { quem, .. } => emit(SessionEventKind::Escalada {
+            quem,
+            motivo,
+            texto: String::new(),
+            erro: Some(tr("conversa.escaladaVazia", &[])),
+            ms,
+        }),
+        Escala::Vazio { por_que } => emit(SessionEventKind::Escalada {
+            quem: String::new(),
+            motivo,
+            texto: String::new(),
+            erro: Some(por_que),
+            ms,
+        }),
+    }
+    false
+}
+
 /// Um turno completo: gera, executa as ferramentas que o modelo pediu e volta a
 /// gerar com os resultados, até responder em prosa ou atingir o teto de rodadas.
 ///
@@ -1133,6 +1265,12 @@ fn roda_em_lote(
 /// escreve, apaga ou sai pela rede continua uma por vez, porque o gate Ask é uma
 /// fila de uma resposta por vez e porque o efeito de uma chamada pode ser justamente
 /// o que a próxima ia ler.
+///
+/// `escalar` é a mão que conhece as outras fontes, e o laço não sabe o que ela sabe:
+/// quem pergunta é daqui (uma escada de chamadas que não rodaram, ou a mesma chamada
+/// pedida pela terceira vez), quem responde é de fora, e o parecer entra no prompt como
+/// bloco de sistema no topo — nunca como mensagem no meio da conversa, pelo mesmo
+/// motivo do `memoria` em `com_estado`. Um turno sem reserva termina como terminava.
 pub fn run_turn(
     gerador: &mut dyn Gerador,
     template: &ChatTemplate,
@@ -1144,6 +1282,7 @@ pub fn run_turn(
     mut emit: impl FnMut(SessionEventKind),
     run_tool: impl Fn(&ToolCall) -> Result<ToolOutcome> + Sync,
     mut persistir_resumo: impl FnMut(&Resumo, &FeitoDeDobra) -> Result<()>,
+    mut escalar: impl FnMut(&Atolamento) -> Escala,
 ) -> Result<TurnOutcome> {
     // O que fecha um turno é o vocabulário do modelo que está em memória, e não
     // um marcador suposto: um arquivo cujo EOS é outro token pararia sempre no
@@ -1160,6 +1299,14 @@ pub fn run_turn(
     // As chamadas repetidas do turno. O `rounds` acima mede quanto o turno custa;
     // isto mede se ele anda.
     let mut repeticoes = Repeticoes::default();
+    // As chamadas que não rodaram do turno. `rounds` mede o custo, `repeticoes` mede
+    // se o turno anda, isto mede se o turno esbarra: três paredes seguidas são outra
+    // notícia, e a resposta para ela não é mais uma volta da mesma placa.
+    let mut atolando = Atolar::default();
+    // O parecer de fora, uma vez pedido. Entra em toda rodada seguinte como bloco de
+    // sistema no topo do prompt: o histórico gravado continua sendo o que a pessoa
+    // pediu e o que o modelo respondeu.
+    let mut parecer: Option<String> = None;
     // Continuações de uma mesma chamada cortada no teto. Não é rodada de
     // ferramenta — nada foi executado —, mas também não é para ir até o modelo
     // cansar: o teto é o espaço que sobra na janela, e o `CONTINUACOES_MAX` é a
@@ -1208,6 +1355,12 @@ pub fn run_turn(
         } else {
             config.objetivo.clone()
         };
+        if let Some(bloco) = parecer.as_deref() {
+            objetivo = Some(match objetivo.take() {
+                Some(objetivo) => format!("{objetivo}\n\n{bloco}"),
+                None => bloco.to_string(),
+            });
+        }
         if !resposta_parcial.is_empty() {
             let instrucao = tr(
                 "conversa.continuarResposta",
@@ -1549,7 +1702,26 @@ pub fn run_turn(
             config.max_rounds,
         ) {
             match veredito {
-                VereditoRodada::Repeticao(motivo) => bail!("{motivo}"),
+                VereditoRodada::Repeticao(motivo) => {
+                    // A mesma chamada pela terceira vez é o modelo batendo na mesma
+                    // tecla. Antes de derrubar o turno, uma vez, pergunta-se a outra
+                    // fonte o que fazer: se ela responder, o laço dá mais uma volta com
+                    // o parecer no topo. Sem parecer, o corte é o de sempre, com a
+                    // frase de sempre — a guarda não perdeu o dente, só teve uma
+                    // chance de se corrigir antes de morder.
+                    if pedir_fora(
+                        &mut atolando,
+                        &mut parecer,
+                        motivo.clone(),
+                        rounds,
+                        &mut escalar,
+                        &mut emit,
+                    ) {
+                        emit(SessionEventKind::Replace { text: String::new() });
+                        continue;
+                    }
+                    bail!("{motivo}")
+                }
                 VereditoRodada::Teto(_) if !sintese_sem_ferramentas => {
                     sintese_sem_ferramentas = true;
                     emit(SessionEventKind::Replace {
@@ -1581,7 +1753,8 @@ pub fn run_turn(
                         // histórico, como entrava antes.
                         bail!(tr("erros.pedidoCancelado", &[]));
                     }
-                    let Execucao { ok, texto, vista, ms, .. } = execução;
+                    let Execucao { ok, texto, vista, ms, cancelada } = execução;
+                    atolando.marcar(&call.name, ok, cancelada);
                     emit(SessionEventKind::ToolResult {
                         name: call.name.clone(),
                         ok,
@@ -1624,7 +1797,8 @@ pub fn run_turn(
                     }
                     for (i, execução) in indices.iter().zip(execuções) {
                         let call = &calls[*i];
-                        let Execucao { ok, texto, vista, ms, .. } = execução;
+                        let Execucao { ok, texto, vista, ms, cancelada } = execução;
+                        atolando.marcar(&call.name, ok, cancelada);
                         emit(SessionEventKind::ToolResult {
                             name: call.name.clone(),
                             ok,
@@ -1636,6 +1810,29 @@ pub fn run_turn(
                         push(history, ChatMessage::new("tool", para_modelo));
                     }
                 }
+            }
+        }
+        // A escada de chamadas que não rodaram é outra notícia que a repetição: aqui o
+        // modelo até muda o que pede, e quem não roda é a ferramenta — negar a parede
+        // porque as chamadas eram diferentes é o erro de 07:48 ao contrário. Uma vez
+        // só: se o parecer vier, a volta seguinte trabalha com ele; se não vier, o
+        // turno segue exatamente o caminho de antes, com o cartão dizendo por quê.
+        if atolando.seguidas >= FALHAS_SEGUIDAS_TETO {
+            let escada = atolando.nomes.join(", ");
+            let motivo = tr(
+                "conversa.escaladaEscada",
+                &[("n", &atolando.seguidas.to_string()), ("ferramentas", &escada)],
+            );
+            if pedir_fora(
+                &mut atolando,
+                &mut parecer,
+                motivo,
+                rounds,
+                &mut escalar,
+                &mut emit,
+            ) {
+                emit(SessionEventKind::Replace { text: String::new() });
+                continue;
             }
         }
     }
@@ -2991,6 +3188,7 @@ mod tests {
             |_| {},
             |_| unreachable!("não havia ferramentas"),
             |_, _| Ok(()),
+            sem_fora,
         )
         .unwrap();
 
@@ -3052,6 +3250,7 @@ mod tests {
             |_| {},
             |_| unreachable!("não havia ferramentas"),
             |_, _| Ok(()),
+            sem_fora,
         )
         .err()
         .map(|e| e.to_string())
@@ -3141,6 +3340,7 @@ mod tests {
                 })
             },
             |_, _| Ok(()),
+            sem_fora,
         )
         .unwrap();
 
@@ -3174,14 +3374,34 @@ mod tests {
         assert!(!historia.last().unwrap().content.contains(CALL_OPEN));
     }
 
+    /// A reserva muda de teste para teste, então «não há fora» é dito à mão. Um padrão
+    /// silencioso deixaria os testes de escalada provando que nada aconteceu.
+    fn sem_fora(_: &Atolamento) -> Escala {
+        Escala::Vazio { por_que: "sem fora".into() }
+    }
+
     /// O cano de um turno sobre `GeradorDeTeste`: o mesmo template, a mesma
-    /// `test__echo` conectada, o mesmo histórico de um pedido só. Devolve os prompts
-    /// na ordem, quantas chamadas executaram, o histórico final e o desfecho — o que
-    /// muda entre um teste e outro é só o que o gerador ia dizer.
+    /// `test__echo` conectada, o mesmo histórico de um pedido só e nenhuma fonte de
+    /// fora. Devolve os prompts na ordem, quantas chamadas executaram, o histórico
+    /// final e o desfecho — o que muda entre um teste e outro é só o que o gerador ia
+    /// dizer.
     fn um_turno(
         gerador: &mut GeradorDeTeste,
         teto: usize,
         thinking: bool,
+    ) -> (Vec<String>, usize, Vec<ChatMessage>, Result<TurnOutcome>) {
+        um_turno_de(gerador, teto, thinking, None, sem_fora)
+    }
+
+    /// O mesmo turno com as duas mãos que os testes de escalada precisam: `falhas` são
+    /// os números de chamada que não rodam (1-based — o resto executa), e `reserva` é o
+    /// que a fonte de fora devolve quando o laço bate na porta.
+    fn um_turno_de(
+        gerador: &mut GeradorDeTeste,
+        teto: usize,
+        thinking: bool,
+        falhas: Option<&[usize]>,
+        mut reserva: impl FnMut(&Atolamento) -> Escala,
     ) -> (Vec<String>, usize, Vec<ChatMessage>, Result<TurnOutcome>) {
         let template = ChatTemplate::from_string(
             "{{ messages | tojson }}\nTOOLS={{ tools | tojson }}{% if add_generation_prompt %}assistant{% endif %}",
@@ -3218,10 +3438,14 @@ mod tests {
             &HashSet::new(),
             |_| {},
             |_| {
-                executadas.fetch_add(1, Ordering::Relaxed);
+                let n = executadas.fetch_add(1, Ordering::Relaxed) + 1;
+                if falhas.is_some_and(|escada| escada.contains(&n)) {
+                    return Err(anyhow::anyhow!("a ferramenta não rodou"));
+                }
                 Ok(ToolOutcome { text: "resultado concluído".into(), vista: None })
             },
             |_, _| Ok(()),
+            &mut reserva,
         );
         (
             std::mem::take(&mut gerador.prompts),
@@ -3252,6 +3476,219 @@ mod tests {
             prompts: Vec::new(),
         };
         um_turno(&mut gerador, teto, false)
+    }
+
+    /// A escada medida no registro de ações do dono da máquina: três chamadas que não
+    /// rodam, e o laço leva o problema a outra fonte — uma vez só, dizendo o que não
+    /// rodou. O parecer entra no prompt da volta seguinte, que continua com as
+    /// ferramentas, e nunca entra no histórico: o que a conversa guarda é o que a pessoa
+    /// pediu e o que o próprio modelo respondeu.
+    #[test]
+    fn tres_chamadas_que_nao_rodam_pedem_fora_uma_vez() {
+        let mut saidas: std::collections::VecDeque<String> =
+            (0..3).map(chamada_de_teste).collect();
+        saidas.push_back("Então era isso: o caminho era outro.".to_string());
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let batidas = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let contador = batidas.clone();
+        let (prompts, executadas, historia, outcome) = um_turno_de(
+            &mut gerador,
+            12,
+            false,
+            Some(&[1, 2, 3]),
+            move |atolamento| {
+                contador.set(contador.get() + 1);
+                assert_eq!(atolamento.rodadas, 3);
+                assert!(
+                    atolamento.falhas.iter().all(|f| f == "test__echo"),
+                    "o briefing tem de dizer o que não rodou"
+                );
+                Escala::Parecer { quem: "openrouter/auto".into(), texto: "PARECER-EXTERNO".into() }
+            },
+        );
+        assert_eq!(batidas.get(), 1, "pedir fora é uma vez por turno");
+        assert_eq!(executadas, 3);
+        assert_eq!(prompts.len(), 4);
+        assert!(
+            prompts[..3].iter().all(|p| !p.contains("PARECER-EXTERNO")),
+            "o parecer entrou num prompt antes de existir"
+        );
+        assert!(prompts[3].contains("PARECER-EXTERNO"));
+        assert!(
+            !prompts[3].contains("TOOLS=[]"),
+            "a volta depois do parecer perdeu as ferramentas"
+        );
+        let outcome = outcome.expect("com o parecer na mesa o turno conclui");
+        assert_eq!(outcome.rounds, 3);
+        assert_eq!(outcome.text, "Então era isso: o caminho era outro.");
+        assert!(
+            historia.iter().all(|m| !m.content.contains("PARECER-EXTERNO")),
+            "o parecer de fora virou linha da conversa"
+        );
+    }
+
+    /// Falha alternada com trabalho que anda não é parede: a escada zera a cada sucesso,
+    /// e um turno que troca de ferramenta e consegue rodar não gasta a reserva — do
+    /// contrário cada erro isolado de um turno longo mandaria o problema para fora.
+    #[test]
+    fn um_sucesso_no_meio_nao_deixa_a_escada_fechar() {
+        let mut saidas: std::collections::VecDeque<String> = (0..6).map(chamada_de_teste).collect();
+        saidas.push_back("Pronto.".to_string());
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let batidas = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let contador = batidas.clone();
+        let (prompts, executadas, _, outcome) = um_turno_de(
+            &mut gerador,
+            12,
+            false,
+            Some(&[1, 2, 4, 5]),
+            move |_| {
+                contador.set(contador.get() + 1);
+                Escala::Parecer { quem: "fora".into(), texto: "PARECER-EXTERNO".into() }
+            },
+        );
+        assert_eq!(batidas.get(), 0, "duas falhas e um sucesso no meio não são atolar");
+        assert_eq!(executadas, 6);
+        assert_eq!(prompts.len(), 7);
+        assert_eq!(outcome.unwrap().text, "Pronto.");
+    }
+
+    /// O cartão existe para os dois lados: quando a reserva responde e quando ela não
+    /// responde. Um turno que pediu fora e ouviu «a rota está parada» tem de dizer isso
+    /// na tela — o contrário é o assistente mudando de humor sem explicação — e o
+    /// turno continua o de sempre, sem parecer no prompt.
+    #[test]
+    fn a_reserva_que_nao_responde_sai_no_cartao_e_nao_muda_o_turno() {
+        let mut saidas: std::collections::VecDeque<String> = (0..3).map(chamada_de_teste).collect();
+        saidas.push_back("Terminei assim mesmo.".to_string());
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let template = ChatTemplate::from_string(
+            "{{ messages | tojson }}\nTOOLS={{ tools | tojson }}{% if add_generation_prompt %}assistant{% endif %}",
+            "teste",
+        )
+        .unwrap();
+        let tools = vec![ToolSpec {
+            name: "test__echo".into(),
+            description: "eco".into(),
+            parameters: serde_json::json!({ "type": "object" }),
+            alvo: super::super::chat::Alvo::default(),
+        }];
+        let params = SamplingParams::default();
+        let config = TurnConfig {
+            tools: &tools,
+            params: &params,
+            enable_thinking: false,
+            max_rounds: 12,
+            resumo: None,
+            memoria: None,
+            objetivo: None,
+            pastas: None,
+            derrame: None,
+        };
+        let history = Mutex::new(vec![ChatMessage::new("user", "Faça o trabalho.")]);
+        let eventos = Mutex::new(Vec::new());
+        let executadas = std::sync::atomic::AtomicUsize::new(0);
+        let batidas = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let contador = batidas.clone();
+        let outcome = run_turn(
+            &mut gerador,
+            &template,
+            &history,
+            &config,
+            1,
+            &AtomicBool::new(false),
+            &HashSet::new(),
+            |evento| eventos.lock().unwrap().push(evento),
+            |_| {
+                executadas.fetch_add(1, Ordering::Relaxed);
+                Err(anyhow::anyhow!("a ferramenta não rodou"))
+            },
+            |_, _| Ok(()),
+            move |_| {
+                contador.set(contador.get() + 1);
+                Escala::Vazio { por_que: "a rota está parada".into() }
+            },
+        )
+        .unwrap();
+        assert_eq!(batidas.get(), 1, "uma tentativa de reserva por turno");
+        assert_eq!(executadas.load(Ordering::Relaxed), 3);
+        assert_eq!(outcome.text, "Terminei assim mesmo.");
+        assert!(
+            gerador.prompts.iter().all(|p| !p.contains("a rota está parada")),
+            "a frase do cartão não é prompt do modelo"
+        );
+        let cartoes: Vec<_> = eventos
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                SessionEventKind::Escalada { quem, texto, erro, ms, .. } => {
+                    Some((quem.clone(), texto.clone(), erro.clone(), *ms))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cartoes.len(), 1);
+        let (quem, texto, erro, _) = &cartoes[0];
+        assert!(quem.is_empty() && texto.is_empty(), "sem parecer não há o que mostrar");
+        assert_eq!(erro.as_deref(), Some("a rota está parada"));
+    }
+
+    /// A mesma chamada pela terceira vez tinha um único desfecho: o corte. Agora o laço
+    /// pede fora uma vez, e se o modelo bater na mesma tecla depois do parecer corta com
+    /// a frase de sempre. A guarda não perdeu o dente — teve uma chance de se corrigir
+    /// antes de morder, que é o que o registro de ações pedia.
+    #[test]
+    fn a_repeticao_pede_fora_antes_de_cortar_e_corta_na_segunda() {
+        let mesma = chamada_de_teste(7);
+        let saidas: std::collections::VecDeque<String> =
+            (0..4).map(|_| mesma.clone()).collect();
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let batidas = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let contador = batidas.clone();
+        let (prompts, executadas, _, outcome) = um_turno_de(
+            &mut gerador,
+            12,
+            false,
+            None,
+            move |_| {
+                contador.set(contador.get() + 1);
+                Escala::Parecer { quem: "fora".into(), texto: "PARECER-EXTERNO".into() }
+            },
+        );
+        let erro = outcome
+            .err()
+            .map(|e| e.to_string())
+            .expect("o laço repetido tem de cortar");
+        assert_eq!(batidas.get(), 1, "a escalada é uma vez, mesmo cortando depois");
+        assert_eq!(executadas, 2, "a terceira chamada não executa antes do veredito");
+        assert_eq!(prompts.len(), 4);
+        assert!(
+            prompts[3].contains("PARECER-EXTERNO"),
+            "o modelo repetiu sem ler o parecer que tinha na mesa"
+        );
+        let esperado = tr("erros.lacoRepetido", &[("nome", "test__echo"), ("n", "4")]);
+        assert!(erro.contains(&esperado), "a frase do corte não é a da repetição: {erro}");
     }
 
     /// A rodada de síntese sem uma vírgula de prosa: o modelo imitou a chamada de

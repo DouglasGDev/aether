@@ -46,27 +46,28 @@ isso (§8). O par dele é `busy_timeout` de 5 s mais `journal_mode=WAL` e `synch
 
 ## 2. O que a linha sabe, e o que ela nunca vê
 
-Uma linha do registro é o que o gate respondeu, não o que a ferramenta devolveu. Os seis
-veredictos (`registro.rs:124-137`) são `permitida`, `aprovada`, `negada-modo`,
-`negada-card`, `cancelada`, `caiu-card` — quatro recusas com o mesmo peso de um
+Uma linha do registro é o que o gate respondeu, não o que a ferramenta devolveu. Os sete
+veredictos (`registro.rs:124-140`) são `permitida`, `aprovada`, `negada-modo`,
+`negada-card`, `cancelada`, `caiu-card`, `duplicada` — cinco recusas com o mesmo peso de um
 sucesso, porque a folha que só ganha linha quando a ferramenta roda não responde
-«o que ele tentou?». As quatro portas de recusa escrevem no próprio lugar da decisão, em
+«o que ele tentou?». As cinco portas de recusa escrevem no próprio lugar da decisão, em
 `mcp/execucao.rs`:
 
 | veredicto | onde nasce | linha |
 | --- | --- | --- |
-| `negada-modo` | `execucao.rs:237-244` | o modo vetou antes de perguntar |
-| `negada-card` | `execucao.rs:293-300` | a pessoa negou o card |
-| `caiu-card` | `execucao.rs:301-308` | a espera caiu sem resposta |
-| `cancelada` | `execucao.rs:231-233`, `:273-290`, `:312-314` | o Parar venceu antes de rodar |
-| `permitida` / `aprovada` | `execucao.rs:315-317` | o `Decisao` que sai vivo |
+| `negada-modo` | `execucao.rs:238-243` | o modo vetou antes de perguntar |
+| `duplicada` | `execucao.rs:276-282` | a mesma chamada já estava pendurada — recarga de janela reentrega o pedido (SEC) |
+| `negada-card` | `execucao.rs:312-317` | a pessoa negou o card |
+| `caiu-card` | `execucao.rs:320-325` | a espera caiu sem resposta |
+| `cancelada` | `execucao.rs:232`, `:303-307`, `:331` | o Parar venceu antes de rodar |
+| `permitida` / `aprovada` | `execucao.rs:333` | o `Decisao` que sai vivo |
 
-As duas mãos que gravam são [`Execucao::recusa`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L350)
-(`execucao.rs:350-361`, uma linha por chamada vetada) e
+As duas mãos que gravam são [`Execucao::recusa`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L368)
+(`execucao.rs:368-379`, uma linha por chamada vetada) e
 [`Decisao::registrar`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L80)
-(`execucao.rs:80-84`, chamada por [`Execucao::concluir`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L473),
-`execucao.rs:473-482`, que fecha também o erro da própria ferramenta). A entrada nasce em
-`Execucao::abrir` (`execucao.rs:324-346`) no instante em que o pedido chegou, com o
+(`execucao.rs:80-84`, chamada por [`Execucao::concluir`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L491),
+`execucao.rs:491-500`, que fecha também o erro da própria ferramenta). A entrada nasce em
+`Execucao::abrir` (`execucao.rs:342-364`) no instante em que o pedido chegou, com o
 `Instant::now()` ao lado, então `duracao_ms` conta a espera do card — o número que alguém
 consulta justamente quando quer saber quanto o assistente ficou parado na sua frente.
 

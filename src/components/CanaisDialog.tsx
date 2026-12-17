@@ -45,6 +45,9 @@ export function CanaisDialog({ onClose, onAbrirConversa }: Props) {
   /// serviria para a primeira e as outras mostrariam a instrução gravada por cima
   /// do que a pessoa estava escrevendo.
   const [rascunhos, setRascunhos] = useState<Record<string, string>>({});
+  /// A ordem do canal aberto, também por id: trocar de canal troca o que está na
+  /// tela, e um rascunho velho não é ordem de nada.
+  const [rascunhosCanal, setRascunhosCanal] = useState<Record<string, string>>({});
   const [webhook, setWebhook] = useState<WebhookCanal | null>(null);
 
   /// O canal novo, em três campos. O id é um slug que a pessoa escreve e o registro
@@ -76,10 +79,12 @@ export function CanaisDialog({ onClose, onAbrirConversa }: Props) {
   }, [refresh]);
 
   /// Trocar de canal troca as sessões, e os rascunhos vão junto: digitado para uma
-  /// sessão que já não está na tela não é instrução de nada.
+  /// sessão que já não está na tela não é instrução de nada — nem a ordem do canal
+  /// que fechado.
   const abrirSessoes = useCallback(
     async (id: string) => {
       setRascunhos({});
+      setRascunhosCanal({});
       if (aberto === id) {
         setAberto(null);
         setSessoes([]);
@@ -151,7 +156,7 @@ export function CanaisDialog({ onClose, onAbrirConversa }: Props) {
                     <p className="server-pacote">
                       {canal.id} · {t("canais.tipoHttp")}
                     </p>
-                    {canal.instrucoes !== "" && (
+                    {canal.instrucoes !== "" && aberto !== canal.id && (
                       <p className="server-descricao">{canal.instrucoes}</p>
                     )}
                     <div className="server-marcas">
@@ -159,9 +164,7 @@ export function CanaisDialog({ onClose, onAbrirConversa }: Props) {
                         {t(canal.ativo ? "canais.canalLigado" : "canais.canalDesligado")}
                       </span>
                       <span className="server-chip">
-                        {canal.sessoes === 1
-                          ? t("canais.umaSessao")
-                          : t("canais.sessoesN", { n: canal.sessoes })}
+                        {t("canais.sessoesN", { n: canal.sessoes })}
                       </span>
                       {canal.agente !== null && (
                         <span className="server-chip ok">{canal.agente}</span>
@@ -261,6 +264,52 @@ export function CanaisDialog({ onClose, onAbrirConversa }: Props) {
                         <Icon name="trash" />
                       </button>
                     </div>
+
+                    {aberto === canal.id && (
+                      <div className="server-valor-bloco">
+                        <span className="server-valor-rotulo">
+                          {t("canais.ordem")}
+                        </span>
+                        <p className="server-descricao">
+                          {t("canais.ordemDica")}
+                        </p>
+                        <textarea
+                          value={rascunhosCanal[canal.id] ?? canal.instrucoes}
+                          disabled={ocupada}
+                          aria-label={`${t("canais.ordem")} · ${canal.nome}`}
+                          onChange={(evento) =>
+                            setRascunhosCanal((atos) => ({
+                              ...atos,
+                              [canal.id]: evento.target.value,
+                            }))
+                          }
+                        />
+                        <div className="server-acoes">
+                          <button
+                            type="button"
+                            className="ghost small"
+                            onClick={() =>
+                              void agir(async () => {
+                                trocar(
+                                  await api.canaisDefinirInstrucoes(
+                                    canal.id,
+                                    rascunhosCanal[canal.id] ?? canal.instrucoes,
+                                  ),
+                                );
+                                setRascunhosCanal((atos) => {
+                                  const novos = { ...atos };
+                                  delete novos[canal.id];
+                                  return novos;
+                                });
+                              })
+                            }
+                            disabled={ocupada}
+                          >
+                            {t("canais.gravar")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {aberto === canal.id && (
                       <div className="server-valor-bloco">
