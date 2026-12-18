@@ -6,8 +6,12 @@ tem um teste que a vigia.
 
 ## Antes de codar
 
-1. `npm install` e coloque as DLLs vendorizadas no lugar
-   ([`src-tauri/vendor/README.md`](src-tauri/vendor/README.md)).
+1. `npm ci` — o `ci` obedece o `package-lock.json` versionado; o `install`
+   re-resolve e te entrega outra árvore. As DLLs vendorizadas
+   ([`src-tauri/vendor/README.md`](src-tauri/vendor/README.md)) não são passo
+   obrigatório para compilar nem para rodar: sem elas o build avisa e segue, e o
+   aplicativo baixa o runtime na tela *Runtime nativo*. Só precisa delas no lugar
+   quem vai empacotar um instalador que as leve.
 2. `cd src-tauri && cargo test --lib` — tem de estar verde antes de você começar.
    Se algo já está vermelho, diga na issue; não conserte de carona em um PR de
    outro assunto.

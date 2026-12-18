@@ -20,10 +20,25 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem O lancador so chegava ate o Node: num PC sem Rust o "npm run tauri dev"
+rem morria no meio da compilacao com uma mensagem do cargo, que nao diz a pessoa
+rem o que instalar. O nucleo pede rust-version 1.94 (src-tauri/Cargo.toml).
+where cargo >nul 2>nul
+if errorlevel 1 (
+  echo.
+  echo  O Rust nao esta instalado ^(cargo nao encontrado^). Instale em https://rustup.rs
+  echo  A versao minima deste projeto e a 1.94 ^(rustup update stable resolve^).
+  pause
+  exit /b 1
+)
+
 if not exist "node_modules" (
   echo.
   echo  Instalando dependencias ^(so na primeira vez^)...
-  call npm install
+  rem npm ci, e nao npm install: ci obedece o package-lock.json que esta no
+  rem git, install re-resolve e pode trazer outra coisa para o PC de quem
+  rem clonou. A arvore versionada passa no "npm ci --dry-run" com exito zero.
+  call npm ci
   if errorlevel 1 (
     echo  Falhou ao instalar as dependencias.
     pause

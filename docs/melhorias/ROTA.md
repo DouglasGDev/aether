@@ -895,14 +895,163 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
   (`:2571`): um par escolhido antes da medição atravessa a tela com `censo: null` e `prova: null`, e
   é servido assim. As peças do remendo existem (`catalogar` `:951`, `Maquina::catalogar` `:2190`,
   `Maquina::provar` `:2211`); falta ligá-las. Isso é tarefa, não nota.
+
+  **Fechado em 2026-12-18 — ligado, e não do jeito que a nota pedia.** A fuga não era arbitrária:
+  `Maquina::catalogar` gravava o topo do ranking **sempre**, então correr o censo com um modelo
+  escolhido era a máquina trocando o par da rota por um que ninguém pediu. Por isso a porta não foi
+  aberta — o que foi feito é separar *medir* de *eleger*. `eleger_no_vazio` (`opencode.rs:967`) é a
+  única porta de escrita do censo na preferência (`opencode.rs:2220`): sem nada gravado, o ranking
+  elege; com algo gravado, o censo conta e não toca. `erguer` (`:2571`) corre censo e sonda no braço
+  grátis **inteiro** (`:2604`), e não só no vazio, porque `candidatos_de_sonda` (`:2293`) já põe o
+  gravado em primeiro lugar — logo a sonda responde à pergunta que a tela faz («o par da rota
+  atende?») em vez de provar um modelo que ninguém escolheu.
+  Os ponteiros desta nota eram do arquivo antes da passada e foram re-derivados: `Maquina::catalogar`
+  `:2190`→`:2211`, `Maquina::provar` `:2211`→`:2232`, `Maquina::abrir` `:2385`→`:2406`, `rotulo`
+  `:2313`→`:2334`, `vivo` `:1132`→`:1152`, `erguer` `:2568`→`:2571`, e a porta do censo `:2571`→
+  `:2604`.
+  A medição que falha vira **dado**, não exceção: `censo_erro`/`prova_erro` (`:2672-2673`) saem ao
+  lado da medida ausente. Propagar o `Err` era a escolha errada porque `aplicar` da tela não roda num
+  `Err` — o painel perdia até o endereço do filho que acabou de subir, e o botão diria «nada» onde há
+  um processo de pé. Do outro lado: `censoErro`/`provaErro` (`types.ts:200-201`), o estado
+  (`ServerDialog.tsx:61-62`), a gravação (`:353-354`) e as duas caixas que dizem por que o chip não
+  está ali (`:790-800`), pelas chaves `opencode.censoFalhou`/`opencode.provaFalhou` nos dois catálogos.
+  **Continua aberto** o que a nota também dizia: `rotulo` (`:2334`) é chamado por `abrir` (`:2406`)
+  sem consultar censo nem sonda, então o rótulo entregue a uma abertura continua sendo um par não
+  provado. O que mudou é que «conferir a cadeia» mede ao lado do rótulo e confessa quando não mediu —
+  não que o rótulo tenha passado a saber. E o censo segue fora da placa (`:2604`) por decisão, porque
+  ele pede lista para fora.
+  **Mutação que prova as três portas de `eleger_no_vazio`** (o hash do arquivo antes de qualquer
+  braço era `2e8d2ae657a6d66065a2f5b9b107b43188f58bca83bd56add93872c048993bf1`, restaurado byte a byte
+  depois de cada um): porta invertida → vermelho em `opencode.rs:4356`
+  («sem modelo gravado, o topo do ranking é a eleição»); `trim()` removido → vermelho em `:4361`
+  («espaço não é escolha»); eleger sempre, que é o atropelo original → vermelho em `:4366`
+  («modelo gravado não é reescrito pelo ranking do censo»). Três braços, três linhas diferentes:
+  nenhuma das três portas é coberta por outra.
+  **Gates medidos na árvore:** `cargo test --lib` 1531 aprovados / 0 falhas / 35 ignorados;
+  `cargo check --all-targets` sem um aviso; `npm run build` ✓ em 812 ms com o chunk de entrada em
+  121 487 B sobre o teto de 160 000 B, e a guarda das chaves em 664 chaves escritas à mão / 78
+  arquivos / 14 famílias / 2 idiomas.
+  **ALEGADO, não medido:** nenhuma rodada viva nesta passada. Os dois campos novos só foram
+  exercitados por compilação e typecheck — não houve filho de pé com o provedor recusando o
+  catálogo, que é exatamente o caso em que a caixa deveria aparecer na tela.
 - ~~**`opencode_saida` devolve `[]` no vivo**~~ — resolvido nesta passada, e nenhuma das duas hipóteses
   estava certa: o filho escreve, mas nós tampávamos a fonte. `Servidor::abrir` nascia com
   `.stdout(Stdio::null())`, e o banner do `opencode serve` 1.19.6 sai justamente no `stdout` — é o tubo
-  de dentro, aberto com `.stdout(Stdio::piped())` (`opencode.rs:1061`) e bebido no mesmo bloco que o
-  `stderr` (`filho.stdout.take()`, `:1072`). O `[]` que esta linha registrava era o tubo fechado, não o
+  de dentro, aberto com `.stdout(Stdio::piped())` (`opencode.rs:1081`) e bebido no mesmo bloco que o
+  `stderr` (`filho.stdout.take()`, `:1092`). O `[]` que esta linha registrava era o tubo fechado, não o
   filho mudo: com a leitura no lugar o vivo devolve **1** linha (§3). O tubo virou leitura com guarda de fonte
-  (`opencode.rs:4538`) e teste de comportamento (`opencode.rs:4495`). Continua aberto o que a rota *faz*
+  (`opencode.rs:4627`) e teste de comportamento (`opencode.rs:4584`). Continua aberto o que a rota *faz*
   com o que ouve: censo e prova seguem sem ligação (`:951`, `:2190`, `:2211`).
+
+  **Fechado em 2026-12-18** — a ligação foi feita; ver a nota acima, que diz o remendo que se evitou
+  e o que sobrou aberto. Os quatro ponteiros deste item estavam vencidos na árvore desta passada e
+  foram re-derivados: `:1061`→`:1081`, `:1072`→`:1092`, `:4538`→`:4627`, `:4495`→`:4584`. Os três do
+  parágrafo anterior (`:951`, `:2190`, `:2211`) viraram `:951`, `:2211`, `:2232`.
+
+### 14.8 A régua estava na carta, não no `Ok` (medido 2026-12-18)
+
+O dono pediu, com estas palavras: «preciso que o modelo entenda se ele não conseguiu resolver
+um problema por algumas tentativas, ele mande pro opencode». Ele também alegou que não havia
+fallback automático. Fui checar a alegação e ela saiu **refutada como código e confirmada como
+experiência**, que é a pior espécie de bug: a máquina faz o que manda a nota e mesmo assim o
+trabalho não anda.
+
+A escada existe e está ligada — `commands.rs:2652` constrói a mão `escalar`, `:2724` a entrega,
+`run_turn` (`session.rs:1287`) a segura, e ela bate em dois lugares: a repetição (`:1725`) e
+`atolando.seguidas >= FALHAS_SEGUIDAS_TETO` (`:1833`, teto `3` em `:418`), ambas por dentro de
+`pedir_fora` (`:1227`), que chama `escalar(&Atolamento{…})` em `:1241`. Quatro testes de turno
+cobrem a fiação inteira.
+
+O que não existia era **contagem do caso que o dono viveu**. A escada só ouvia o `Err` da
+ferramenta. Um comando que o prazo derruba, ou que sai mancando, devolve `Ok` — e cada `Ok`
+zera `seguidas`. Na prática, três `npm run build` que nunca terminam são um turno atolado que a
+máquina registra como três vitórias e nunca pede a segunda cabeça.
+
+**As três noções de «deu certo», antes desta passada.**
+
+| Quem pergunta | O que lê | Onde | O que dizia de um `cmd` com código 1 |
+|---|---|---|---|
+| A escada do turno | `Execucao.ok` = «`run_tool` não devolveu `Err`» | `session.rs:1157-1159` | deu certo |
+| A folha de ações | `is_error` ← `Saida.erro`, cujo único produtor do backend inteiro era `opencode.rs:2800` | `execucao.rs:607` | ato concluído |
+| O cartão na tela | `vista.codigo === 0 && !vista.estourou` | `ToolCard.tsx:287` | **não** deu certo |
+
+Ou seja: a mesma chamada vestia chip verde na lista (`Conversation.tsx:348-355`), cruz vermelha
+dentro do cartão (`ToolCard.tsx:325-327`) e linha de «feito» na folha. A frente já sabia a
+resposta honesta; o núcleo era que não a escutava.
+
+**Por que não virar `Saida.erro` a saída não-nula.** Era o remendo de uma linha e ele custa dois
+pedaços de trabalho real. (a) `texto_para_modelo` derrama a saída longa no disco **só quando
+`ok` é verdadeiro** (`session.rs:687-691`) — marcar o ato como erro joga fora o texto que o
+modelo precisa para se corrigir. (b) `commands.rs:2564` transforma `is_error` em `bail!`, e o
+braço de `Err` de `roda_uma` devolve `vista: None` (`session.rs:1159`) — o cartão de comando
+richo viraria parágrafo de erro. O que faltava era um sinal **novo**, consumido só pela escada e
+pela folha, sem tocar no fio.
+
+**A régua escolhida: `codigo: null`, não `codigo != 0`.** `codigo` é `None` exatamente quando o
+processo não chegou a fim por conta própria — o prazo (`terminal.rs`) ou um `try_wait` ruim. O
+cancelamento sai por `Err` e nem chega a ter carta. Contar saída não-nula trataria um `grep` sem
+correspondência — um `1` legítimo — como parede, e três buscas que não acharam nada, que é um
+turno saudável de exploração, fechariam a escada e mandariam o problema para fora **no meio do
+trabalho certo**. A fronteira está escrita em `local/vista.rs:477` e pinada por
+`um_codigo_diferente_de_zero_nao_deixa_a_escada_fechar` (`session.rs:3629`): o teste existe para
+ficar vermelho se alguém alargar a porta por engano. Alargar de propósito é decisão do dono, não
+remendo — ver «O que fica aberto» abaixo.
+
+**Onde a régua entrou.** Uma função pura, duas representações da mesma regra, amarradas por
+teste: `Vista::sem_fim` (`local/vista.rs:443`) lê o tipo antes de serializar, porque a folha
+decide com a carta na mão e um `para_json` só para ver um campo copiaria cem kilobytes de
+`stdout` à toa; `comando_sem_fim` (`:477`) lê o JSON, porque o turno só tem o
+`structured_content` clonado em `commands.rs:2567`. Três bocas passaram a consultar a carta: o
+lote serial (`session.rs:1770`), o lote paralelo (`:1814`) — ambas por `completou` (`:447`) — e o
+registro de ações (`execucao.rs:548`). O portão do `type` dentro de `comando_sem_fim` não é
+decoração: o JSON que chega é de **qualquer** servidor MCP de fora, e um campo `codigo` de
+terceiro — código de país, código de voo — não tem o direito de contar como comando derrubado.
+
+**A segunda boca que nenhum teste de comportamento alcança.** `lotes_de` (`session.rs:1120`) só
+sobrepõe ferramenta listada em `somente_leitura`, e `executar_comando` é declarado `Mutating`
+(`local/mod.rs:278`): nenhuma carta de comando entra num lote paralelo de verdade, então o sitio
+`:1814` é inalcançável por teste de turno. Isso foi **medido, não suposto** — trocar `:1814` de
+volta para o `ok` cru deixou a suíte inteira verde. A fiação está segurada por guarda de fonte,
+`as_duas_bocas_da_escada_consultam_a_carta` (`session.rs:3677`), o mesmo remédio que a casa já
+aceitou para os tubos do `serve` (`opencode.rs:4627`): recorte do corpo até `#[cfg(test)]`,
+linhas comentadas descartadas antes de contar.
+
+**Mutação que prova as duas bocas e as três camadas** — cada arquivo restaurado byte a byte e
+confirmado por hash depois de cada braço (session `853791f9…`, vista `6a2d599f…`, execução
+`551d89ba…`):
+
+| Braço | O que finge | Vermelho |
+|---|---|---|
+| M1 | a folha volta a ler só `Saida.erro` | `execucao.rs:1787` |
+| M2 | boca serial passa o `ok` cru | `session.rs:3613` |
+| M2b | boca paralela passa o `ok` cru | `session.rs:3703` |
+| M2c | boca paralela comentada | `session.rs:3698` |
+| M3 | `Vista::sem_fim` sempre falso | `vista.rs:600` |
+| M4 | `comando_sem_fim` ignora o `type` | `vista.rs:567` |
+| M5 | a régua alargada para «código ≠ 0» | `vista.rs:536`, `vista.rs:556`, `vista.rs:600`, `session.rs:3652` |
+
+Os números acima são da árvore restaurada. M4 é o único braço que apaga uma linha do próprio
+arquivo antes do teste, então a corrida mutante imprime `:566` onde a asserção mora em `:567`.
+
+M2b e M2c existem **porque** a M2b sobrevivente foi o que abriu este buraco: a guarda de fonte
+foi escrita depois de medir que o mutante verde. M5 é o retrato da porta que se recusou
+alargar — quatro vermelhos, incluindo o teste cujo nome é a recusa.
+
+**Gates medidos na árvore:** `cargo test --lib` 1539 aprovados / 0 falhas / 35 ignorados.
+
+**ALEGADO, não medido:** nada disto saiu de uma corrida viva. Os cartões de prazo foram fabricados
+em teste (`cartao_de_comando`), e `o_comando_que_o_prazo_derruba_deixa_falha_na_folha` usa um
+`ping -n 30` real com `tempoLimite: 1` — real o bastante para o processo ser morto, não bastante
+para provar que a tela do dono mostra a régua nova. O turno atolado de verdade, com `npm run
+build` pendurado, continua por rodar.
+
+**O que fica aberto, dito com o número.** (1) **Contar código ≠ 0 na escada** é decisão do dono:
+a máquina hoje trata `1` como resultado lido. (2) A escada continua **viva só dentro do turno** —
+`Atolar` nasce dentro de `run_turn`, então três turnos que atolam do mesmo jeito não fecham a
+escada (`ROTA.md:883`). (3) A folha ganhou a régua, mas o **chip de fora** (`Conversation.tsx:348`)
+ainda pinta verde um comando que o prazo derrubou, porque ele lê `tool.ok` e não a carta: a
+contradição visual sobrevive na borda, e o `_2` da linha 358 (`falha={tool.ok === false}`) é o
+ponto exato onde ela se resolve.
 
 ---
 

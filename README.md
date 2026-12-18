@@ -440,16 +440,23 @@ mesmos placeholders.
 
 ## Rodar
 
-Pré-requisitos: Windows 10+, Rust (stable), Node 20+ e WebView2 Runtime. As DLLs
-vendorizadas (link acima) não são pré-requisito para compilar nem para rodar: sem
-elas o build avisa e segue, e o aplicativo as instala pela tela *Runtime nativo*.
-Colocá-las em `src-tauri/vendor/*/lib/` antes de empacotar ainda é o que faz o
-instalador levá-las — aí o usuário não baixa nada na primeira execução.
+Pré-requisitos: Windows 10+, Rust 1.94+ (stable, o piso é o `rust-version` de
+`src-tauri/Cargo.toml`), Node 20+ e WebView2 Runtime. As DLLs vendorizadas (link
+acima) não são pré-requisito para compilar nem para rodar: sem elas o build avisa
+e segue, e o aplicativo as instala pela tela *Runtime nativo*. Colocá-las em
+`src-tauri/vendor/*/lib/` antes de empacotar ainda é o que faz o instalador levá-las
+— aí o usuário não baixa nada na primeira execução.
 
 ```sh
-npm install
+npm ci
 npm run tauri dev
 ```
+
+`npm ci` e não `npm install`: o `ci` obedece o `package-lock.json` versionado, e o
+`install` re-resolve — num PC novo isso é a diferença entre rodar a árvore que foi
+testada e rodar outra. Na raiz há um `start.bat` que faz o mesmo caminho com uma
+mão: fecha o que sobrou de uma execução anterior, confere Node e cargo, instala as
+dependências e sobe o `tauri dev`.
 
 A janela de desenvolvimento serve a interface em `http://localhost:5173` (Vite).
 Para o pacote:

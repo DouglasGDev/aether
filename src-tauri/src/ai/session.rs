@@ -435,6 +435,19 @@ struct Atolar {
     pedidas: usize,
 }
 
+/// O que a escada conta como «a chamada rodou». A ferramenta respondeu (`ok`) **e** a
+/// carta não declara um comando sem fim.
+///
+/// O segundo pedaço é o que faltava: um processo morto pelo prazo devolve `Ok` com
+/// `codigo: null` — a ferramenta fez o trabalho dela certinho, avisou que estourou, e o
+/// `Execucao.ok` fica verdadeiro. Alimentar a fila só com `ok` fazia três comandos que
+/// nunca terminaram zerarem a escada um a um, no exato turno que passou três voltas sem
+/// concluir nada. Não é o caso do código diferente de zero, que é resultado e continua de
+/// fora (`local/vista.rs:comando_sem_fim`, `ROTA.md` §14.8).
+fn completou(ok: bool, vista: Option<&serde_json::Value>) -> bool {
+    ok && !crate::local::vista::comando_sem_fim(vista)
+}
+
 impl Atolar {
     /// Registra o veredito de uma chamada executada. `cancelada` não conta: quem
     /// assistiu apertou Parar, e isso não é o modelo tendo atolado.
@@ -1754,7 +1767,7 @@ pub fn run_turn(
                         bail!(tr("erros.pedidoCancelado", &[]));
                     }
                     let Execucao { ok, texto, vista, ms, cancelada } = execução;
-                    atolando.marcar(&call.name, ok, cancelada);
+                    atolando.marcar(&call.name, completou(ok, vista.as_ref()), cancelada);
                     emit(SessionEventKind::ToolResult {
                         name: call.name.clone(),
                         ok,
@@ -1798,7 +1811,7 @@ pub fn run_turn(
                     for (i, execução) in indices.iter().zip(execuções) {
                         let call = &calls[*i];
                         let Execucao { ok, texto, vista, ms, cancelada } = execução;
-                        atolando.marcar(&call.name, ok, cancelada);
+                        atolando.marcar(&call.name, completou(ok, vista.as_ref()), cancelada);
                         emit(SessionEventKind::ToolResult {
                             name: call.name.clone(),
                             ok,
@@ -3380,6 +3393,24 @@ mod tests {
         Escala::Vazio { por_que: "sem fora".into() }
     }
 
+    /// A carta de um comando, montada na `Vista` de verdade e serializada — para o teste
+    /// cobrar o nome real da chave, não o que quem escreveu o teste imaginou.
+    /// `codigo: None` é o processo que o prazo derrubou (o `estourou` acompanha);
+    /// `Some(n)` é um comando que rodou e saiu com `n`.
+    fn cartao_de_comando(codigo: Option<i32>) -> serde_json::Value {
+        crate::local::vista::Vista::Comando {
+            comando: "npm run build".into(),
+            pasta: "C:/projeto".into(),
+            codigo,
+            saida: String::new(),
+            erro: String::new(),
+            duracao_ms: 1_500,
+            estourou: codigo.is_none(),
+            truncado: false,
+        }
+        .para_json()
+    }
+
     /// O cano de um turno sobre `GeradorDeTeste`: o mesmo template, a mesma
     /// `test__echo` conectada, o mesmo histórico de um pedido só e nenhuma fonte de
     /// fora. Devolve os prompts na ordem, quantas chamadas executaram, o histórico
@@ -3390,17 +3421,24 @@ mod tests {
         teto: usize,
         thinking: bool,
     ) -> (Vec<String>, usize, Vec<ChatMessage>, Result<TurnOutcome>) {
-        um_turno_de(gerador, teto, thinking, None, sem_fora)
+        um_turno_de(gerador, teto, thinking, None, &[], sem_fora)
     }
 
     /// O mesmo turno com as duas mãos que os testes de escalada precisam: `falhas` são
     /// os números de chamada que não rodam (1-based — o resto executa), e `reserva` é o
     /// que a fonte de fora devolve quando o laço bate na porta.
+    ///
+    /// `cartas` é o terceiro jeito de uma chamada não terminar bem: ela responde `Ok`
+    /// — a ferramenta fez o trabalho dela — e traz uma carta de comando com este código
+    /// de saída. `None` é o processo que nunca chegou a fim (prazo, `try_wait` ruim);
+    /// `Some(n)` é um comando que rodou e saiu com `n`. A distinção é toda o ponto dos
+    /// testes que usam isto.
     fn um_turno_de(
         gerador: &mut GeradorDeTeste,
         teto: usize,
         thinking: bool,
         falhas: Option<&[usize]>,
+        cartas: &[(usize, Option<i32>)],
         mut reserva: impl FnMut(&Atolamento) -> Escala,
     ) -> (Vec<String>, usize, Vec<ChatMessage>, Result<TurnOutcome>) {
         let template = ChatTemplate::from_string(
@@ -3442,7 +3480,13 @@ mod tests {
                 if falhas.is_some_and(|escada| escada.contains(&n)) {
                     return Err(anyhow::anyhow!("a ferramenta não rodou"));
                 }
-                Ok(ToolOutcome { text: "resultado concluído".into(), vista: None })
+                let codigo = cartas.iter().find(|(i, _)| *i == n).map(|(_, c)| *c);
+                let vista = match codigo {
+                    Some(Some(n)) => Some(cartao_de_comando(Some(n))),
+                    Some(None) => Some(cartao_de_comando(None)),
+                    None => None,
+                };
+                Ok(ToolOutcome { text: "resultado concluído".into(), vista })
             },
             |_, _| Ok(()),
             &mut reserva,
@@ -3501,6 +3545,7 @@ mod tests {
             12,
             false,
             Some(&[1, 2, 3]),
+            &[],
             move |atolamento| {
                 contador.set(contador.get() + 1);
                 assert_eq!(atolamento.rodadas, 3);
@@ -3532,6 +3577,142 @@ mod tests {
         );
     }
 
+    /// Um comando que o prazo derrubou **não rodou** no sentido que a escada pergunta: a
+    /// ferramenta respondeu certinho, devolveu `Ok` e a carta diz `codigo: null`, mas o
+    /// processo nunca chegou a fim. Contar isto como sucesso era zerar a fila três vezes
+    /// seguidas num turno que passou três voltas sem terminar nada — o buraco que a
+    /// frente fechou, porque `Execucao.ok` sozinho não vê a carta.
+    #[test]
+    fn tres_comandos_que_o_prazo_derruba_pedem_fora_uma_vez() {
+        let mut saidas: std::collections::VecDeque<String> =
+            (0..3).map(chamada_de_teste).collect();
+        saidas.push_back("Era prazo, não caminho.".to_string());
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let batidas = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let contador = batidas.clone();
+        let (prompts, executadas, _, outcome) = um_turno_de(
+            &mut gerador,
+            12,
+            false,
+            None,
+            &[(1, None), (2, None), (3, None)],
+            move |atolamento| {
+                contador.set(contador.get() + 1);
+                assert!(
+                    atolamento.falhas.iter().all(|f| f == "test__echo"),
+                    "a carta sem fim tinha de entrar na escada"
+                );
+                Escala::Parecer { quem: "fora".into(), texto: "PARECER-EXTERNO".into() }
+            },
+        );
+        assert_eq!(batidas.get(), 1, "três comandos sem fim pedem fora, uma vez");
+        assert_eq!(executadas, 3);
+        assert!(
+            prompts[..3].iter().all(|p| !p.contains("PARECER-EXTERNO")),
+            "o parecer entrou num prompt antes de existir"
+        );
+        assert!(prompts[3].contains("PARECER-EXTERNO"));
+        outcome.expect("com o parecer na mesa o turno conclui");
+    }
+
+    /// O outro lado da mesma linha, escrito para não ser mudado por engano: **código
+    /// diferente de zero é resultado**, e não fecha a escada. Um `grep` sem correspondência
+    /// é um `1` legítimo, e três buscas que não acharam nada são um turno saudável de
+    /// exploração — fechar a escada ali mandaria o problema para fora no meio do trabalho
+    /// certo. Contar saída não-nula é decisão do dono (`ROTA.md` §14.8), não remendo.
+    #[test]
+    fn um_codigo_diferente_de_zero_nao_deixa_a_escada_fechar() {
+        let mut saidas: std::collections::VecDeque<String> =
+            (0..3).map(chamada_de_teste).collect();
+        saidas.push_back("Achei na quarta busca.".to_string());
+        let mut gerador = GeradorDeTeste {
+            saidas,
+            paradas: std::collections::VecDeque::new(),
+            gerados: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        let batidas = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let contador = batidas.clone();
+        let (prompts, executadas, _, outcome) = um_turno_de(
+            &mut gerador,
+            12,
+            false,
+            None,
+            &[(1, Some(1)), (2, Some(1)), (3, Some(1))],
+            move |_| {
+                contador.set(contador.get() + 1);
+                Escala::Parecer { quem: "fora".into(), texto: "PARECER-EXTERNO".into() }
+            },
+        );
+        assert_eq!(batidas.get(), 0, "grep sem correspondência não é parede");
+        assert_eq!(executadas, 3);
+        assert!(
+            prompts.iter().all(|p| !p.contains("PARECER-EXTERNO")),
+            "a escada fechou sobre código não-nulo"
+        );
+        let outcome = outcome.expect("o turno de busca legítima conclui sozinho");
+        assert_eq!(outcome.text, "Achei na quarta busca.");
+    }
+
+    /// Guarda de fonte, não de comportamento. A escada tem duas bocas — o lote serial e o
+    /// lote paralelo — e a série é coberta por `tres_comandos_que_o_prazo_derruba_pedem_fora_uma_vez`.
+    /// A paralela **não pode** ser coberta assim: `lotes_de` (`:1120`) só sobrepõe ferramenta
+    /// listada em `somente_leitura`, e `executar_comando` é `Mutating` (`local/mod.rs:278`),
+    /// então nenhuma carta de comando entra num lote paralelo de verdade. Foi medido, não
+    /// suposto: trocar o segundo sitio de volta para o `ok` cru deixou a suíte inteira
+    /// verde. O que segura a fiação é ler o fonte, do mesmo jeito que
+    /// `o_filho_do_serve_deixa_os_dois_tubos_para_serem_lidos` (`opencode.rs:4627`) segura
+    /// os tubos do `serve` — recorte para, o que vem depois de `#[cfg(test)]` é o próprio
+    /// teste e não pode contar como evidência dele.
+    ///
+    /// Mutações que vestem o guarda de vermelho: (a) trocar um dos dois `completou(ok,
+    /// vista.as_ref())` de volta para `ok`; (b) comentar uma das duas linhas de `marcar`;
+    /// (c) acrescentar uma terceira boca da escada que não consulte a carta.
+    #[test]
+    fn as_duas_bocas_da_escada_consultam_a_carta() {
+        let fonte = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai/session.rs"),
+        )
+        .expect("li src/ai/session.rs");
+        let abre = fonte.find("pub fn run_turn(").expect("o `run_turn` está no arquivo");
+        let fecha = fonte[abre..]
+            .find("#[cfg(test)]")
+            .expect("a suíte de testes fecha o recorte do `run_turn`");
+        // Linha comentada não conta — comentar um `marcar` é a mutação mais barata que
+        // existe, e sem o filtro o texto continuaria no arquivo e a contagem ficaria verde.
+        let corpo = fonte[abre..abre + fecha]
+            .lines()
+            .filter(|linha| !linha.trim_start().starts_with("//"))
+            .collect::<Vec<&str>>()
+            .join("\n");
+        assert!(
+            corpo.matches('\n').count() > 300,
+            "o recorte do `run_turn` é pequeno demais para ser o corpo: {} linhas",
+            corpo.matches('\n').count()
+        );
+        assert_eq!(
+            corpo.matches("atolando.marcar(").count(),
+            2,
+            "a escada mudou de bocas: o recorte tem outra conta de `marcar`"
+        );
+        assert_eq!(
+            corpo.matches("atolando.marcar(&call.name, completou(ok, vista.as_ref()), cancelada)")
+                .count(),
+            2,
+            "uma das bocas voltou a alimentar a escada com o `ok` cru"
+        );
+        assert_eq!(
+            corpo.matches("atolando.marcar(&call.name, ok,").count(),
+            0,
+            "tem um `marcar` de `ok` cru no `run_turn`"
+        );
+    }
+
     /// Falha alternada com trabalho que anda não é parede: a escada zera a cada sucesso,
     /// e um turno que troca de ferramenta e consegue rodar não gasta a reserva — do
     /// contrário cada erro isolado de um turno longo mandaria o problema para fora.
@@ -3552,6 +3733,7 @@ mod tests {
             12,
             false,
             Some(&[1, 2, 4, 5]),
+            &[],
             move |_| {
                 contador.set(contador.get() + 1);
                 Escala::Parecer { quem: "fora".into(), texto: "PARECER-EXTERNO".into() }
@@ -3671,6 +3853,7 @@ mod tests {
             12,
             false,
             None,
+            &[],
             move |_| {
                 contador.set(contador.get() + 1);
                 Escala::Parecer { quem: "fora".into(), texto: "PARECER-EXTERNO".into() }

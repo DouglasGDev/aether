@@ -38,8 +38,16 @@ o sintoma disso não é erro de compilação, é leitura de memória alheia.
 | sherpa-onnx | `v1.13.8` | `sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2` | 8.032.957 |
 
 Os hashes dos dois pacotes oficiais foram conferidos contra as somas
-versionadas: **20 de 20** arquivos no llama.cpp e **3 de 3** no sherpa-onnx. A
-prova roda de novo com
+versionadas, e a contagem é a da pasta, não a da lista: o `SHA256SUMS.txt` do
+llama.cpp tem **22 linhas** e uma árvore de desenvolvimento tem **20 arquivos
+delas** — os dois ausentes são `mtmd.dll` e `llama-mtmd-cli.exe`, que o
+instalador não leva (o `tauri.conf.json` publica 19 DLLs do llama + 3 do
+sherpa) e que o `.gitignore` desta raiz não deixaria versionar de qualquer
+jeito. Os 20 presentes batem todos. As duas linhas a mais ficam na lista porque
+o carregador aceita o conjunto que o aplicativo baixa para a pasta de dados, e
+`runtime.rs:517-518` cobra que as somas cubram esse conjunto inteiro — um
+arquivo que o FFI abre e não está conferido é o motivo da lista ser superset.
+No sherpa a conta é exata: **3 de 3**. A prova do pacote oficial inteiro roda com
 
 ```sh
 cargo test --lib runtime -- --ignored
@@ -68,10 +76,13 @@ O conjunto mínimo que o carregador procura:
 `ggml.dll` procura os próprios backends na pasta de onde foi carregada, por isso
 os arquivos precisam ficar juntos — não espalhe.
 
-A integridade é verificável: `SHA256SUMS.txt` nesta pasta cobre cada arquivo.
+A integridade é verificável: `SHA256SUMS.txt` nesta pasta cobre cada arquivo que
+o carregador aceita — 22 linhas, das quais uma árvore de desenvolvimento costuma
+ter 20 (ver acima). Daí o `--ignore-missing`: sem ele o `sha256sum` responde
+`FAILED open or read` para o que a pasta não leva, e isso não é hash errado.
 
 ```sh
-cd src-tauri/vendor/llama-cpp && sha256sum -c SHA256SUMS.txt
+cd src-tauri/vendor/llama-cpp && sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
 Se os hashes não baterem com os arquivos que você baixou, a sua release é outra

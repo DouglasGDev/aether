@@ -435,6 +435,14 @@ impl Vista {
     pub fn para_json(&self) -> serde_json::Value {
         serde_json::to_value(self).expect("vista é sempre serializável")
     }
+
+    /// A carta declara que o processo não chegou a fim. É a mesma regra de
+    /// `comando_sem_fim`, dita sobre o tipo antes de serializar — porque o registro de
+    /// ações decide isto com a carta na mão, e pedir um `para_json` só para ler um campo
+    /// copiaria a saída inteira do comando à toa. Os dois lados são amarrados por teste.
+    pub fn sem_fim(&self) -> bool {
+        matches!(self, Vista::Comando { codigo: None, .. })
+    }
 }
 
 /// Extensão do arquivo, para o cartão mostrar de que tipo de código se trata.
@@ -450,6 +458,27 @@ pub fn nome(caminho: &std::path::Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| caminho.display().to_string())
+}
+
+/// A carta de um comando que não chegou a fim. A régua é o **código de saída**, não o
+/// `estourou`: os dois caminhos que dão `codigo: null` ainda como resultado são o prazo e
+/// um `try_wait` ruim — o cancelamento sai por `Err` e nem chega a ter carta. Uma
+/// ferramenta sem vista, uma vista de outra espécie, ou um JSON onde o campo não existe
+/// não declaram nada: `false`. O portão do `type` é o que segura isso: o JSON vem do
+/// `structured_content` clonado em `commands.rs:2567`, que é de **qualquer** servidor MCP
+/// de fora, e um campo `codigo` de terceiro não tem o direito de contar como comando. A
+/// mesma regra mora em `Vista::sem_fim`, que a lê do tipo antes de serializar; os dois
+/// lados são amarrados por teste.
+///
+/// A pergunta é «a chamada terminou?», não «o trabalho deu certo». Um código diferente de
+/// zero é **resultado** — é o que `terminal.rs:358` decide ao devolver `Ok`, e contar
+/// `grep` sem correspondência como parede fecharia a escada no meio de um turno saudável
+/// de busca. Essa porta é decisão do dono, não remendo; está em `ROTA.md` §14.8.
+pub fn comando_sem_fim(vista: Option<&serde_json::Value>) -> bool {
+    vista.is_some_and(|carta| {
+        carta.get("type").and_then(serde_json::Value::as_str) == Some("comando")
+            && carta.get("codigo").is_some_and(serde_json::Value::is_null)
+    })
 }
 
 #[cfg(test)]
@@ -473,6 +502,116 @@ mod tests {
         assert_eq!(json["duracaoMs"], 42);
         assert_eq!(json["codigo"], 0);
         assert!(json.get("duracao_ms").is_none());
+    }
+
+    /// A régua que a escada de falhas lê. O caso que a criou é o do meio: um prazo que
+    /// derruba o processo devolve `codigo: null`, e a ferramenta continua tendo
+    /// respondido — só a carta sabe que aquilo não terminou.
+    #[test]
+    fn a_carta_de_comando_diz_quando_o_processo_nao_chegou_a_fim() {
+        let carta = |codigo: Option<i32>, estourou: bool| {
+            Vista::Comando {
+                comando: "npm run build".into(),
+                pasta: "C:/projeto".into(),
+                codigo,
+                saida: String::new(),
+                erro: String::new(),
+                duracao_ms: 30_000,
+                estourou,
+                truncado: false,
+            }
+            .para_json()
+        };
+        assert!(
+            comando_sem_fim(Some(&carta(None, true))),
+            "prazo estourado sem código não é um comando que rodou"
+        );
+        assert!(
+            comando_sem_fim(Some(&carta(None, false))),
+            "um `try_wait` ruim também deixa a carta sem código"
+        );
+        // Os dois abaixo são a fronteira, e ela é deliberada: código diferente de zero é
+        // resultado lido pelo modelo, não parede. `grep` sem correspondência sai com `1`.
+        assert!(!comando_sem_fim(Some(&carta(Some(0), false))));
+        assert!(
+            !comando_sem_fim(Some(&carta(Some(1), false))),
+            "código não-nulo não é «não terminou»: a escada não conta isto"
+        );
+    }
+
+    #[test]
+    fn uma_carta_que_nao_e_de_comando_nao_declara_nada() {
+        // Sem vista (um servidor MCP qualquer), vista de outra espécie, e — o caso que
+        // importa — uma carta de comando **sem o campo**: ausência não é declaração de
+        // null, e inventar falha aqui derrubaria um turno que foi bem.
+        assert!(!comando_sem_fim(None));
+        let apagado = Vista::Apagado {
+            caminho: "C:/projeto/x.txt".into(),
+            nome: "x.txt".into(),
+            pasta: false,
+        }
+        .para_json();
+        assert!(!comando_sem_fim(Some(&apagado)));
+        let sem_campo = serde_json::json!({ "type": "comando", "estourou": true });
+        assert!(!comando_sem_fim(Some(&sem_campo)));
+        // O nome da chave é o serializado, não o do campo Rust.
+        let em_snake = serde_json::json!({ "type": "comando", "codigo_de_saida": null });
+        assert!(!comando_sem_fim(Some(&em_snake)));
+        // Aqui mora o motivo de o portão do `type` não ser decoração. O JSON que chega em
+        // `session.rs:1770` não é só o nosso `para_json`: é o `structured_content`
+        // clonado de `commands.rs:2567`, ou seja, de qualquer servidor MCP de fora. Uma
+        // ferramenta de terceiro com um campo `codigo` que significa outra coisa — código
+        // de país, código de status de voo — não tem o direito de contar como comando que
+        // o prazo derrubou. Somente a carta que se declara `comando` declara fim.
+        let estrangeira = serde_json::json!({ "codigo": null });
+        assert!(
+            !comando_sem_fim(Some(&estrangeira)),
+            "carta de fora sem tipo declarou um comando incompleto"
+        );
+        let outro_tipo = serde_json::json!({ "type": "consulta", "codigo": null });
+        assert!(
+            !comando_sem_fim(Some(&outro_tipo)),
+            "carta de outro tipo declarou um comando incompleto"
+        );
+        // E a mesma chave, com o tipo certo, continua valendo — o portão não engoliu a
+        // regra que deveria deixar passar.
+        assert!(comando_sem_fim(Some(&serde_json::json!(
+            { "type": "comando", "codigo": null }
+        ))));
+    }
+
+    /// As duas leituras da mesma regra — o tipo antes de serializar, e o JSON depois —
+    /// não podem discordar: uma alimenta a folha de ações, a outra alimenta a escada do
+    /// turno. Um dia elas descreveriam o mesmo comando de dois jeitos.
+    #[test]
+    fn a_regra_do_tipo_e_a_do_json_dizem_o_mesmo() {
+        for codigo in [None, Some(0), Some(1), Some(127), Some(-1)] {
+            for estourou in [false, true] {
+                let vista = Vista::Comando {
+                    comando: "cargo test".into(),
+                    pasta: "C:/a".into(),
+                    codigo,
+                    saida: "s".into(),
+                    erro: "e".into(),
+                    duracao_ms: 7,
+                    estourou,
+                    truncado: true,
+                };
+                assert_eq!(
+                    vista.sem_fim(),
+                    comando_sem_fim(Some(&vista.para_json())),
+                    "codigo={codigo:?} estourou={estourou}"
+                );
+            }
+        }
+        // E a vista que não é de comando não declara nada pelos dois caminhos.
+        let apagado = Vista::Apagado {
+            caminho: "C:/x".into(),
+            nome: "x".into(),
+            pasta: false,
+        };
+        assert!(!apagado.sem_fim());
+        assert!(!comando_sem_fim(Some(&apagado.para_json())));
     }
 
     #[test]

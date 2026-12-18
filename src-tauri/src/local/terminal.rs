@@ -580,12 +580,18 @@ mod tests {
         let saida = executar(&args, &pastas).expect("executei");
         assert!(inicio.elapsed() < Duration::from_secs(20), "demorou demais");
         match saida.vista {
-            Vista::Comando { estourou, duracao_ms, .. } => {
+            Vista::Comando { estourou, duracao_ms, codigo, .. } => {
                 assert!(estourou);
                 assert!(duracao_ms < 20_000, "{duracao_ms}");
+                assert_eq!(codigo, None, "prazo sem código de saída: {codigo:?}");
             }
             outra => panic!("vista errada: {outra:?}"),
         }
+        // O que a escada do turno e a folha de ações passaram a ler aqui: sem código não
+        // houve fim, e é isto que declara a parede — não o `erro` da ferramenta, que
+        // continua falso porque o trabalho de executar aconteceu.
+        assert!(saida.vista.sem_fim(), "a carta do prazo não se declarou incompleta");
+        assert!(!saida.erro, "estourar não é a ferramenta ter falhado");
         assert!(saida.texto.contains("interrompido"), "{}", saida.texto);
     }
 

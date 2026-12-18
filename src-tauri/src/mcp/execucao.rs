@@ -541,8 +541,13 @@ impl Execucao {
     fn concluir(&self, decisao: Decisao, saida: Result<local::Saida>) -> Result<local::Saida> {
         match &saida {
             // Uma ferramenta que respondeu com cartão de erro devolve `Ok`: o ato
-            // aconteceu e falhou, que é outra coisa de o portão ter negado.
-            Ok(saida) if saida.erro => decisao.registrar(&self.registro, Some(&saida.texto)),
+            // aconteceu e falhou, que é outra coisa de o portão ter negado. O comando que
+            // não chegou a fim é do mesmo tipo: a ferramenta respondeu certa, e o ato não
+            // se completou — a folha não pode dizer «feito» de um processo que o prazo
+            // derrubou.
+            Ok(saida) if saida.erro || saida.vista.sem_fim() => {
+                decisao.registrar(&self.registro, Some(&saida.texto))
+            }
             Ok(_) => decisao.registrar(&self.registro, None),
             Err(e) => decisao.registrar(&self.registro, Some(&e.to_string())),
         }
@@ -1755,6 +1760,54 @@ mod tests {
             1,
             "uma chamada, uma linha"
         );
+    }
+
+    /// Um comando que o prazo derrubou deixa linha de **falha**. A ferramenta respondeu
+    /// certinho — `Saida.erro` é falso e o cartão existe — mas o ato não se completou, e
+    /// a folha é justamente o lugar onde alguém procura, depois, o que parou. Antes desta
+    /// costura a linha dizia «feito» sobre um processo morto, porque a folha só lia
+    /// `Saida.erro`.
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn o_comando_que_o_prazo_derruba_deixa_falha_na_folha() {
+        let (execucao, _raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        execucao
+            .ferramenta(
+                local::CONECTOR,
+                "executar_comando",
+                ToolEffect::Mutating,
+                json!({ "comando": "ping -n 30 127.0.0.1", "tempoLimite": 1 }),
+            )
+            .await
+            .expect("o prazo é resultado da ferramenta, não recusa do portão");
+        let linha = ultima(&execucao);
+        assert_eq!(linha.ferramenta, "executar_comando", "{linha:?}");
+        assert_eq!(linha.veredicto, "permitida", "o portão deixou passar: {linha:?}");
+        assert!(!linha.ok, "comando interrompido não é ação concluída: {linha:?}");
+    }
+
+    /// O outro lado, escrito para não virar «melhoria» amanhã por engano: código diferente
+    /// de zero é **resultado**. O ato se completou — o comando rodou e saiu — e a folha não
+    /// tem nada a dizer de um `grep` que não achou. Confundir os dois encheria a folha de
+    /// falhas falsas, que é o jeito certo de fazer ninguém ler a folha.
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn um_codigo_nao_zero_deixa_linha_de_ato_concluido() {
+        let (execucao, _raiz, _guarda) =
+            execucao_com(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let saida = execucao
+            .ferramenta(
+                local::CONECTOR,
+                "executar_comando",
+                ToolEffect::Mutating,
+                json!({ "comando": "cmd /c exit 3", "tempoLimite": 30 }),
+            )
+            .await
+            .expect("exit 3 é resposta, não erro de chamada");
+        assert!(!saida.erro, "a ferramenta não falhou: {:?}", saida.texto);
+        let linha = ultima(&execucao);
+        assert!(linha.ok, "código não-zero não é o ato ter falhado: {linha:?}");
     }
 
     /// A recusa do modo é a linha que uma folha de marketing apagaria, e é justamente
