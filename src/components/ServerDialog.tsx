@@ -53,10 +53,13 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
   const [rota, setRota] = useState<DescobertaOpencode | null>(null);
   const [servindo, setServindo] = useState<ServindoOpencode | null>(null);
   // As escolhas da rota (braço, modelo grátis, binário apontado) e as duas contas que a
-  // cadeia devolve: o censo que o binário anuncia e a sonda que respondeu.
+  // cadeia devolve: o censo que o binário anuncia e a sonda que respondeu. Quando uma das
+  // duas não veio, vem a causa no lugar — sem ela o chip simplesmente sumiria da linha.
   const [escolhas, setEscolhas] = useState<PreferenciasOpencode | null>(null);
   const [censo, setCenso] = useState<CensoOpencode | null>(null);
   const [prova, setProva] = useState<ProvaOpencode | null>(null);
+  const [censoErro, setCensoErro] = useState<string | null>(null);
+  const [provaErro, setProvaErro] = useState<string | null>(null);
   const [apontado, setApontado] = useState("");
   // O turno de prova: uma pergunta escrita à mão que a rota responde sem abrir
   // conversa nenhuma. A cadeia sonda se o binário responde; isto diz o que ele
@@ -338,14 +341,17 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
     }
   };
 
-  // A cadeia inteira ditada de uma vez: descobrir, levantar o filho e — no braço grátis
-  // ainda sem modelo — contar o catálogo e sondar até algum responder. Instalar é da
+  // A cadeia inteira ditada de uma vez: descobrir, levantar o filho e — no braço grátis,
+  // com modelo escolhido ou não — contar o catálogo e sondar até algum responder. O censo
+  // não troca uma escolha já gravada; só elege onde não havia nenhuma. Instalar é da
   // garantia que roda na abertura (`FaixaOpencode`); o botão daqui é o refazer à mão.
   const aplicar = (cadeia: CadeiaOpencode) => {
     setRota(cadeia.descoberta);
     setServindo(cadeia.servindo);
     setCenso(cadeia.censo);
     setProva(cadeia.prova);
+    setCensoErro(cadeia.censoErro);
+    setProvaErro(cadeia.provaErro);
   };
 
   const conferir = async () => {
@@ -778,6 +784,21 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
                 </span>
               )}
             </div>
+            {/* A causa de não ter conta. Sem estas duas linhas a tela só cala: o chip do
+                censo desaparece e quem olha não tem como saber se a conta não tem nada,
+                se o catálogo não respondeu, ou se a cadeia nem tentou. */}
+            {censoErro && (
+              <div className="server-eco">
+                <span className="server-sub">{t("opencode.censoFalhou")}</span>
+                <pre className="server-log">{censoErro}</pre>
+              </div>
+            )}
+            {provaErro && (
+              <div className="server-eco">
+                <span className="server-sub">{t("opencode.provaFalhou")}</span>
+                <pre className="server-log">{provaErro}</pre>
+              </div>
+            )}
             {servindo && (
               <Copiavel rotulo={t("opencode.endereco")} valor={servindo.url} />
             )}

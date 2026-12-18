@@ -190,12 +190,15 @@ export interface ProvaOpencode {
 }
 
 /** A cadeia automática dita de uma vez: o binário, o filho, o censo e a sonda.
- * `faltaInstalar` é o único passo que ainda é da pessoa. */
+ * `faltaInstalar` é o único passo que ainda é da pessoa. As duas causas vêm ao lado da
+ * medida ausente para a tela dizer por que o chip não está ali, em vez de sumir com ele. */
 export interface CadeiaOpencode {
   descoberta: DescobertaOpencode;
   servindo: ServindoOpencode | null;
   censo: CensoOpencode | null;
   prova: ProvaOpencode | null;
+  censoErro: string | null;
+  provaErro: string | null;
   faltaInstalar: boolean;
 }
 

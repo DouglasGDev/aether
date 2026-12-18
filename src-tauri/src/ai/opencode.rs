@@ -946,10 +946,30 @@ async fn saida_do_catalogo(binario: &Path) -> Result<String> {
 /// Medido nesta máquina em 13/12/2026: o `opencode.exe` do censo abriu uma conexão
 /// `Established` para `104.18.11.66:443` nos 2,1 s do pedido, e devolveu 564 131 bytes /
 /// 30 375 linhas. O catálogo vem do registro de modelos, não do pacote — é mais um motivo
-/// para o censo rodar só no braço grátis (`opencode.rs:2571`), que já autorizou tráfego de
+/// para o censo rodar só no braço grátis (`opencode.rs:2604`), que já autorizou tráfego de
 /// fora: chamá-lo na placa mandaria um pedido para fora num braço que promete o contrário.
 pub async fn catalogar(binario: &Path) -> Result<Censo> {
     Ok(censo_da_saida(&saida_do_catalogo(binario).await?))
+}
+
+/// A eleição que o censo pode fazer: só no vazio. Devolve o id a gravar, ou `None`
+/// quando não há o que gravar.
+///
+/// O censo ranqueia o que a conta anuncia hoje, e a `escolha` dele é o topo desse
+/// ranking — não uma resposta sobre o modelo que a pessoa escolheu. Fixá-lo em cima de
+/// uma escolha gravada seria a máquina trocando o par da rota por um que ninguém pediu,
+/// e era para evitar isso que `erguer` nem corria o censo com o campo cheio: a fuga
+/// escolheu o silêncio em vez do atropelo, e o custo é a tela ficar sem censo nem prova
+/// justamente no caso em que alguém já escolheu algo (`ROTA.md` §14.7).
+///
+/// A resposta correta não é medir menos, é medir sem eleger: o censo continua contando,
+/// e só escreve na preferência quando não havia nada escrito.
+fn eleger_no_vazio(gravado: &str, escolha: Option<&str>) -> Option<String> {
+    if gravado.trim().is_empty() {
+        escolha.map(str::to_string)
+    } else {
+        None
+    }
 }
 
 /// A conta sobre uma saída já lida. Pura para o censo ter teste sem binário nenhum.
@@ -2183,7 +2203,8 @@ impl Maquina {
         Ok(achado)
     }
 
-    /// Roda o censo no binário achado e guarda a eleição.
+    /// Roda o censo no binário achado e guarda a eleição — mas só eleição de vazio:
+    /// com um modelo já gravado, o censo mede e não toca na escolha (`eleger_no_vazio`).
     ///
     /// Guardar só a escolha, e não a lista: o catálogo muda com o pacote, e uma cópia
     /// dele no arquivo do aplicativo seria uma segunda verdade sobre o que existe lá fora.
@@ -2196,9 +2217,9 @@ impl Maquina {
             ))
         })?;
         let censo = catalogar(Path::new(&caminho)).await?;
-        if let Some(id) = &censo.escolha {
+        if let Some(id) = eleger_no_vazio(&self.preferencias().modelo, censo.escolha.as_deref()) {
             let mut p = self.preferencias();
-            p.modelo = id.clone();
+            p.modelo = id;
             self.fixar(p)?;
         }
         Ok(censo)
@@ -2539,7 +2560,10 @@ impl Maquina {
     }
 
     /// A cadeia toda que a tela mostra: o binário está lá, o filho está de pé, e no
-    /// braço grátis há um modelo que respondeu.
+    /// braço grátis o censo conta a conta e a sonda diz se o par da rota responde — com ou
+    /// sem modelo escolhido antes. As duas medidas falham para dentro (`censo_erro`,
+    /// `prova_erro`): o filho que acabou de subir continua entregue na resposta, porque a
+    /// cadeia não é a medida, é a cadeia.
     ///
     /// Instalar não é desta cadeia: é de [`Maquina::garantir`], que roda na abertura do
     /// aplicativo — o dono pediu, em 2026-12-14, o `opencode` sempre presente e instalado
@@ -2558,6 +2582,8 @@ impl Maquina {
                 servindo: None,
                 censo: None,
                 prova: None,
+                censo_erro: None,
+                prova_erro: None,
                 falta_instalar: true,
             });
         }
@@ -2567,10 +2593,28 @@ impl Maquina {
         let _ = self.abrir(ponte, contexto, saida).await?;
         let mut censo = None;
         let mut prova = None;
+        let mut censo_erro = None;
+        let mut prova_erro = None;
         let escolha = self.preferencias();
-        if escolha.braco == Braco::Gratis && escolha.modelo.trim().is_empty() {
-            censo = Some(self.catalogar().await?);
-            prova = Some(self.provar(janela).await?);
+        // O braço grátis inteiro, não só o vazio que havia antes. Com um modelo já
+        // escolhido o censo mede sem eleger (`eleger_no_vazio`) e a sonda percorre o
+        // gravado primeiro (`candidatos_de_sonda`), então «conferir a cadeia» continua
+        // dizendo o que a conta tem e se o par da rota responde — que é o que o botão
+        // promete. Correr o censo na placa também não: ele pede lista para fora.
+        if escolha.braco == Braco::Gratis {
+            match self.catalogar().await {
+                Ok(novo) => censo = Some(novo),
+                Err(e) => censo_erro = Some(e.to_string()),
+            }
+            // Sem censo não há lista: a sonda lê o catálogo por conta própria, e rodá-la
+            // depois de um catálogo que falhou seria pagar a mesma rede duas vezes para
+            // ouvir a mesma recusa.
+            if censo.is_some() {
+                match self.provar(janela).await {
+                    Ok(nova) => prova = Some(nova),
+                    Err(e) => prova_erro = Some(e.to_string()),
+                }
+            }
         }
         // Relido depois da sonda porque é ela que grava o modelo: o rótulo entregue tem de
         // ser o par que respondeu, e não o que a máquina estava quando o `abrir` rodou.
@@ -2579,6 +2623,8 @@ impl Maquina {
             servindo: self.servindo(),
             censo,
             prova,
+            censo_erro,
+            prova_erro,
             falta_instalar: false,
         })
     }
@@ -2610,6 +2656,12 @@ impl Garantia {
 /// O que a cadeia devolve para a linha da rota na tela: os estados que ela mostra, ditos
 /// de uma vez. `falta_instalar` é a palavra de máquina para o único passo que ainda é da
 /// pessoa.
+///
+/// As duas causas não medidos saem junto com a medida ausente. Um censo que falha não é
+/// um censo que não existia: engolir o erro deixaria a tela sem o chip e sem dizer por
+/// quê, e o filho continuaria de pé enquanto o botão devolve `Err` — o que é pior, porque
+/// `aplicar` da tela não roda num `Err` e o painel perde até o endereço que ele acabou de
+/// levantar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cadeia {
@@ -2617,6 +2669,8 @@ pub struct Cadeia {
     pub servindo: Option<Servindo>,
     pub censo: Option<Censo>,
     pub prova: Option<Prova>,
+    pub censo_erro: Option<String>,
+    pub prova_erro: Option<String>,
     pub falta_instalar: bool,
 }
 
@@ -4293,6 +4347,41 @@ mod tests {
     #[test]
     fn uma_saida_vazia_diz_que_nao_ha_o_que_escolher() {
         assert_eq!(censo_da_saida(""), Censo { vistos: 0, gratis: 0, uteis: 0, escolha: None });
+    }
+
+    #[test]
+    fn o_censo_elege_sobre_o_vazio_e_nao_sobre_a_escolha() {
+        // No vazio a máquina tem de aproveitar o ranking: é o único caso em que eleger não
+        // atropela ninguém.
+        assert_eq!(
+            eleger_no_vazio("", Some("openrouter/a")).as_deref(),
+            Some("openrouter/a"),
+            "sem modelo gravado, o topo do ranking é a eleição"
+        );
+        assert_eq!(
+            eleger_no_vazio("   ", Some("openrouter/a")).as_deref(),
+            Some("openrouter/a"),
+            "espaço não é escolha: um gravado assim conta como vazio"
+        );
+        // Com algo gravado, o resultado do censo não vira preferência. Este é o ramo que
+        // protege o par que a pessoa escolheu — trocar por um que a máquina ranqueou é o
+        // atropelo que `ROTA.md` §14.7 descreve.
+        assert_eq!(
+            eleger_no_vazio("openrouter/eu-escolhi", Some("openrouter/a")),
+            None,
+            "modelo gravado não é reescrito pelo ranking do censo"
+        );
+        // Um gravado só de espaço não é devolvido como id a gravar: reescrever o mesmo
+        // branco seria `fixar` de graça, e o vazio já foi tratado pelo ramo de cima.
+        assert_eq!(eleger_no_vazio("openrouter/eu", None), None);
+    }
+
+    #[test]
+    fn um_censo_sem_escolha_nao_elege_nada() {
+        // Saída vazia → `escolha: None`. Eleger aqui gravaria uma string vazia na
+        // preferência, que é o mesmo que apagar a escolha da pessoa com um passo a mais.
+        assert_eq!(eleger_no_vazio("", None), None);
+        assert_eq!(eleger_no_vazio("  \n\t ", None), None);
     }
 
     // -----------------------------------------------------------------------
