@@ -15,7 +15,9 @@ use crate::bancos;
 use crate::connectors::Registry;
 use crate::idiomas::tr;
 use crate::local::{self, pastas::Pastas};
-use crate::permissions::{Decision, PendingApproval, PermissionGate, ToolEffect};
+use crate::permissions::{
+    Decision, PendingApproval, PermissionGate, ReservaEmVoo, ToolEffect, chave_do_pedido,
+};
 use crate::registro::{self, Entrada, Registro, Veredicto};
 use crate::state::{trava_estado, trava_leitura};
 use anyhow::{Result, anyhow, bail};
@@ -107,6 +109,19 @@ impl std::fmt::Display for Recusa {
 }
 
 impl std::error::Error for Recusa {}
+
+/// Quando uma chamada precisa de reserva em voo. Só a porta **sem turno** reserva: é
+/// a única onde o transporte reentrega — `commands.rs` chama `call_tool_inner` com
+/// `None` e um token novo, e foi ali que a reentrega foi medida. O motor reserva o
+/// token do turno antes de rodar (`register_turn`, um único criador), então as
+/// chamadas dele têm turno e não passam pela guarda: duas escritas idênticas de dois
+/// agentes ao mesmo tempo continuam podendo rodar, cada uma com o seu cartão.
+///
+/// Leitura fica de fora: não há efeito a duplicar, e recusar duas leituras iguais em
+/// paralelo custaria mais do que deixar rodar duas vezes.
+fn reserva_em_voo(efeito: ToolEffect, turn_id: Option<u64>) -> bool {
+    turn_id.is_none() && efeito != ToolEffect::ReadOnly
+}
 
 impl Execucao {
     pub fn nova(
@@ -429,6 +444,41 @@ impl Execucao {
             decisao.registrar(&self.registro, Some(&motivo));
             return Err(anyhow!(motivo));
         }
+
+        // A guarda do cartão cobre o caminho que **pede** cartão. O caminho que não
+        // pede — `auto-accept`, ou efeito que o modo deixa passar — chega aqui sem
+        // cartão nenhum, e uma reentrega do transporte executaria o mesmo efeito duas
+        // vezes com duas linhas `permitida` na folha e nada avisando. A reentrega foi
+        // medida em `scratch/cdp-posta-contagem.mjs`: um `postMessage` da página e duas
+        // fichas penduradas, quando o que o transporte entrega é o cartão; sem cartão,
+        // ninguém via. Quem vale, e por quê, está em [`reserva_em_voo`].
+        let _reserva = if reserva_em_voo(efeito, turn_id) {
+            let empreonta = chave_do_pedido(
+                connector_id,
+                ferramenta,
+                &serde_json::Value::Object(args.clone()),
+                turn_id,
+            );
+            if !trava_estado(&self.gate).reservar_em_voo(&empreonta) {
+                let Decisao {
+                    mut entrada,
+                    inicio,
+                    ..
+                } = decisao;
+                return Err(
+                    self.recusa(
+                        &mut entrada,
+                        inicio,
+                        Veredicto::Duplicada,
+                        tr("erros.chamadaEmVoo", &[]),
+                    )
+                    .into(),
+                );
+            }
+            Some(ReservaEmVoo::nova(&self.gate, empreonta))
+        } else {
+            None
+        };
 
         if registro::e_ferramenta(ferramenta) {
             let registro = Arc::clone(&self.registro);
@@ -1205,6 +1255,282 @@ mod tests {
             0,
             "a entrega recusada deixou espera pendurada"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // A guarda do ramo que não pede cartão
+    // -----------------------------------------------------------------------
+    //
+    // O teste acima cobre a entrega repetida que **pede** cartão: `pendurar` recusa a
+    // cópia antes de ela virar ficha. O ramo que não pede — `auto-accept`, ou um efeito
+    // que o modo deixa passar — não passa por lá, e era ali que a reentrega do transporte
+    // rodava o mesmo efeito duas vezes com duas linhas `permitida` na folha e nada
+    // avisando. Os quatro abaixo fecham esse buraco e provam o recorte que o evita: a
+    // guarda vale em voo, só na porta sem turno, e só para efeito que não é leitura.
+
+    #[test]
+    fn a_guarda_em_voo_cobre_a_porta_sem_turno_e_deixa_fora_a_leitura() {
+        assert!(reserva_em_voo(ToolEffect::Mutating, None));
+        assert!(reserva_em_voo(ToolEffect::Destructive, None));
+        assert!(reserva_em_voo(ToolEffect::Rede, None));
+        assert!(
+            !reserva_em_voo(ToolEffect::ReadOnly, None),
+            "leitura não tem efeito a duplicar, e recusar duas leituras iguais em paralelo custaria mais do que deixar rodar duas vezes"
+        );
+        assert!(
+            !reserva_em_voo(ToolEffect::Mutating, Some(31)),
+            "o lote do motor tem turno: reservar aqui mataria duas escritas idênticas de dois agentes ao mesmo tempo"
+        );
+        assert!(!reserva_em_voo(ToolEffect::ReadOnly, Some(31)));
+    }
+
+    #[tokio::test]
+    async fn depois_que_a_chamada_acaba_a_mesma_escrita_rola_de_novo() {
+        use tokio_util::sync::CancellationToken;
+
+        let (execucao, raiz, _eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let cancel = CancellationToken::new();
+        let alvo = raiz.join("repetida.txt");
+        let args = json!({ "caminho": alvo.to_string_lossy(), "conteudo": "uma vez só" });
+
+        // Sem turno e sem cartão: o modo deixa passar, então as duas chamadas seguem pelo
+        // mesmo portão. A segunda só roda se a reserva soltou a chave quando a primeira
+        // acabou — com a reserva permanente esta seria recusa para sempre, e o modelo não
+        // conseguiria repetir uma escrita legítima depois de a primeira ter terminado.
+        for vez in 1..=2 {
+            let saida = execucao
+                .ferramenta_cancelavel(
+                    local::CONECTOR,
+                    "escrever_arquivo",
+                    ToolEffect::Mutating,
+                    args.clone(),
+                    None,
+                    &cancel,
+                )
+                .await;
+            saida.unwrap_or_else(|e| panic!("a vez {vez} foi recusada: {e}"));
+            assert_eq!(
+                trava_estado(&execucao.gate()).chamadas_em_voo(),
+                0,
+                "a vez {vez} deixou a chave presa"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&alvo).expect("o arquivo foi escrito"),
+            "uma vez só"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn a_chamada_sem_turno_repetida_enquanto_rola_e_recusada() {
+        use tokio::time::timeout;
+        use tokio_util::sync::CancellationToken;
+
+        let (execucao, raiz, _eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let cancel = CancellationToken::new();
+        let nasceu = raiz.join("em-voo-nasceu.txt");
+        let args = json!({
+            "comando": "echo nasci > em-voo-nasceu.txt & cmd /C \"for /L %i in (1,1,600) do @(echo t >> em-voo-tique.txt & ping -n 1 127.0.0.1 >nul)\"",
+            "tempoLimite": 30,
+        });
+
+        // A porta sem turno é a da janela: `commands.rs` chama `call_tool_inner` com
+        // `None` e um token novo, e foi ali que a reentrega foi medida. O comando é lento
+        // de propósito porque a guarda só se prova com as duas chamadas ao mesmo tempo — o
+        // laço com `ping` é o que o teste do job object já usa, e o teto de 600 é o que
+        // impede uma corrida mutante de deixar o laço escrevendo para sempre na pasta
+        // temporária.
+        let primeira = {
+            let execucao = Arc::clone(&execucao);
+            let c = cancel.clone();
+            let args = args.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "executar_comando",
+                        ToolEffect::Destructive,
+                        args,
+                        None,
+                        &c,
+                    )
+                    .await
+            })
+        };
+        for _ in 0..80 {
+            if nasceu.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(nasceu.exists(), "o comando da primeira chamada não nasceu em 4 s");
+        assert_eq!(
+            trava_estado(&execucao.gate()).chamadas_em_voo(),
+            1,
+            "a chamada lenta não reservou a chave: a guarda não está no caminho de execução"
+        );
+
+        // A cópia é a reentrega: mesma ferramenta, mesmos argumentos, mesma porta sem
+        // turno e token próprio, como a janela faz. Sem a guarda ela entraria no mesmo laço
+        // e ficaria pendurada; com a guarda responde na hora e grava a recusa.
+        let copia = timeout(
+            Duration::from_secs(3),
+            {
+                let execucao = Arc::clone(&execucao);
+                let args_copia = args.clone();
+                async move {
+                    execucao
+                        .ferramenta_cancelavel(
+                            local::CONECTOR,
+                            "executar_comando",
+                            ToolEffect::Destructive,
+                            args_copia,
+                            None,
+                            &CancellationToken::new(),
+                        )
+                        .await
+                }
+            },
+        )
+        .await
+        .expect("a cópia responde em vez de entrar no mesmo laço");
+        let dito = copia
+            .expect_err("a reentrega não pode virar segunda execução")
+            .to_string();
+        assert_eq!(
+            dito,
+            tr("erros.chamadaEmVoo", &[]),
+            "a recusa tem de dizer o motivo certo: {dito}"
+        );
+
+        // A folha conta a recusa com o veredicto certo. Sem esta linha a pessoa que abre o
+        // histórico veria uma chamada a menos — exatamente a que o núcleo deixou de rodar
+        // porque a primeira ainda estava no meio.
+        let linhas = execucao
+            .registro()
+            .recentes(&crate::registro::Filtro::default())
+            .expect("a folha lê");
+        assert_eq!(linhas.len(), 1, "a recusa é a única linha: {:?}", linhas);
+        assert_eq!(linhas[0].ferramenta, "executar_comando", "{:?}", linhas[0]);
+        assert_eq!(linhas[0].veredicto, "duplicada", "{:?}", linhas[0]);
+        assert_eq!(
+            trava_estado(&execucao.gate()).chamadas_em_voo(),
+            1,
+            "a recusa soltou a chave da primeira, que continua rodando"
+        );
+
+        cancel.cancel();
+        primeira
+            .await
+            .expect("a tarefa conclui")
+            .expect_err("parada devolve erro, não saída");
+        assert_eq!(
+            trava_estado(&execucao.gate()).chamadas_em_voo(),
+            0,
+            "a chamada acabada deixou a chave presa"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn o_lote_com_turno_nao_passa_pela_guarda_em_voo() {
+        use tokio_util::sync::CancellationToken;
+
+        let (execucao, raiz, _eventos, _guarda) =
+            execucao_com_eventos(crate::permissions::AgentMode::FullAccess, cadastro(None));
+        let cancel = CancellationToken::new();
+        let cancel_copia = CancellationToken::new();
+        let nasceu = raiz.join("lote-nasceu.txt");
+        let args = json!({
+            "comando": "echo nasci > lote-nasceu.txt & cmd /C \"for /L %i in (1,1,600) do @(echo t >> lote-tique.txt & ping -n 1 127.0.0.1 >nul)\"",
+            "tempoLimite": 30,
+        });
+
+        // `roda_em_lote` dispara as chamadas de um turno uma dentro da outra, todas com o
+        // mesmo token do turno — e por isso todas com turno. Duas escritas idênticas de
+        // dois agentes ao mesmo tempo têm de poder rodar: é exatamente o custo que a
+        // extensão sem este recorte teria, e é o que `SEC.md` reservou para decisão do
+        // dono. Este teste é o que prova que o recorte existe na porta de verdade, e não só
+        // no predicado.
+        let primeira = {
+            let execucao = Arc::clone(&execucao);
+            let c = cancel.clone();
+            let args = args.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "executar_comando",
+                        ToolEffect::Destructive,
+                        args,
+                        Some(77),
+                        &c,
+                    )
+                    .await
+            })
+        };
+        for _ in 0..80 {
+            if nasceu.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(nasceu.exists(), "o comando do turno não nasceu em 4 s");
+        assert_eq!(
+            trava_estado(&execucao.gate()).chamadas_em_voo(),
+            0,
+            "uma chamada com turno reservou a chave: a guarda está cobrindo o motor"
+        );
+
+        // A cópia igual, também com turno, entra no mesmo laço. A prova é negativa e
+        // temporizada: sem recorte ela voltaria com `erros.chamadaEmVoo` e a folha ganharia
+        // uma linha `duplicada` antes de os 500 ms acabarem.
+        let copia = {
+            let execucao = Arc::clone(&execucao);
+            let c = cancel_copia.clone();
+            let args_copia = args.clone();
+            tokio::spawn(async move {
+                execucao
+                    .ferramenta_cancelavel(
+                        local::CONECTOR,
+                        "executar_comando",
+                        ToolEffect::Destructive,
+                        args_copia,
+                        Some(77),
+                        &c,
+                    )
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let linhas = execucao
+            .registro()
+            .recentes(&crate::registro::Filtro::default())
+            .expect("a folha lê");
+        assert!(
+            !linhas
+                .iter()
+                .any(|i| i.ferramenta == "executar_comando" && i.veredicto == "duplicada"),
+            "a cópia com turno foi recusada pela guarda: o lote paralelo morreu. Folha: {:?}",
+            linhas
+        );
+
+        // As duas voltam pelo Parar, com o token de cada uma: o laço de 600 tiques não pode
+        // ficar escrevendo na pasta temporária depois do teste.
+        cancel.cancel();
+        cancel_copia.cancel();
+        primeira
+            .await
+            .expect("a tarefa do turno conclui")
+            .expect_err("parada devolve erro, não saída");
+        copia
+            .await
+            .expect("a tarefa da cópia conclui")
+            .expect_err("parada devolve erro, não saída");
+        assert_eq!(trava_estado(&execucao.gate()).chamadas_em_voo(), 0);
     }
 
     #[test]

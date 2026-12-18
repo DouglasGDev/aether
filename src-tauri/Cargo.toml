@@ -3,7 +3,12 @@ name = "aether"
 version = "0.1.0"
 description = "Aether Core - local-first multi-agent system"
 edition = "2024"
-rust-version = "1.88"
+# Medido, não escolhido: lendo os manifestos no cache do registro, o teto da grafo é
+# 1.94 — `tauri-plugin-dialog` 2.9.0 e `tauri-plugin-fs` 2.8.0 declaram este número.
+# O aviso que o cargo imprime na atualização ("requires Rust 1.92") cobre só
+# `tauri`, `wry` e `tray-icon`, e fica abaixo dele. Quem construir esta árvore com um
+# compilador mais velho que o teto não acha os métodos que os dependents usam.
+rust-version = "1.94"
 # `src/bin/engine_probe.rs` é uma ferramenta de medição à parte; sem isto
 # `cargo run` (e portanto `tauri dev`) não sabe qual dos dois executar.
 default-run = "aether"

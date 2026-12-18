@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -298,6 +299,14 @@ pub struct PermissionGate {
     timeout: Duration,
     session_grants: HashSet<String>,
     pending: HashMap<String, PendingApproval>,
+    /// As chamadas que estão rodando agora, pela sua chave de pedido. É a guarda
+    /// do caminho que **não** pede cartão: `pending` só cobre o que espera uma
+    /// resposta na tela, e uma chamada que o modo deixa passar (`auto-accept`, ou
+    /// efeito de leitura) não passa por lá — então uma reentrega do transporte a
+    /// executaria duas vezes sem que nada avisasse. Diferente de `pending`, o que
+    /// está aqui não é permanente: a chave volta embora quando a chamada acaba,
+    /// ver [`ReservaEmVoo`].
+    em_voo: HashSet<String>,
 }
 
 impl PermissionGate {
@@ -307,6 +316,7 @@ impl PermissionGate {
             timeout: DEFAULT_APPROVAL_TIMEOUT,
             session_grants: HashSet::new(),
             pending: HashMap::new(),
+            em_voo: HashSet::new(),
         }
     }
 
@@ -373,6 +383,29 @@ impl PermissionGate {
         self.pending.remove(id)
     }
 
+    /// Reserva a chave só se ela não estiver em voo, e devolve `true` quando
+    /// reservou; `false` quer dizer que outra chamada igual já está rodando e que
+    /// nada foi tocado. Conferir e reservar dentro da mesma trava é a mesma regra
+    /// do [`pendurar`]: duas entregas simultâneas da mesma mensagem não podem
+    /// passar ambas pelo «não tem».
+    pub fn reservar_em_voo(&mut self, chave: &str) -> bool {
+        if self.em_voo.contains(chave) {
+            return false;
+        }
+        self.em_voo.insert(chave.to_string());
+        true
+    }
+
+    pub fn soltar_em_voo(&mut self, chave: &str) {
+        self.em_voo.remove(chave);
+    }
+
+    /// Quantas chamadas estão reservadas. Só para as guardas: o portão não usa
+    /// este número para decidir nada.
+    pub fn chamadas_em_voo(&self) -> usize {
+        self.em_voo.len()
+    }
+
     /// Apaga somente os cards do turno. Diferente de `flush_connector`, não
     /// revoga a confiança da sessão nem toca em chamadas manuais/outros turnos.
     pub fn cancel_turn(&mut self, turn_id: u64) -> Vec<String> {
@@ -429,9 +462,42 @@ impl PermissionGate {
     }
 }
 
+/// A chave reservada enquanto a chamada dela está rodando. Quem solta a chave é o
+/// [`Drop`], e é isso que faz a reserva ser **em voo** e não permanente: um pedido
+/// igual que chega depois de o primeiro ter acabado é pedido novo, e tem de poder
+/// rodar. É o que separa esta guarda do cartão — o cartão só solta a chave quando a
+/// pessoa responde, e por isso pode bloquear uma repetição legítima depois de
+/// resolvido; a reserva solta quando a chamada acaba.
+///
+/// Ela vive dentro da tarefa que executa a chamada, então volta junto quando a
+/// tarefa é descartada: inclusive quando o futuro é solto no meio da espera, e
+/// inclusive por panic. Sem isto uma chamada que nunca terminasse deixaria a chave
+/// presa, e toda repetição futura dela seria recusa para sempre.
+pub struct ReservaEmVoo<'a> {
+    gate: &'a Mutex<PermissionGate>,
+    chave: String,
+}
+
+impl<'a> ReservaEmVoo<'a> {
+    pub fn nova(gate: &'a Mutex<PermissionGate>, chave: String) -> Self {
+        Self { gate, chave }
+    }
+}
+
+impl Drop for ReservaEmVoo<'_> {
+    fn drop(&mut self) {
+        // A mesma política do resto do estado do aplicativo: lock envenenado não é
+        // motivo para perder a chave. Um panic em outra chamada não pode prender
+        // todas as repetições futuras dela.
+        crate::state::trava_estado(self.gate).soltar_em_voo(&self.chave);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::trava_estado;
+    use std::sync::Arc;
 
     fn approval(connector_id: &str) -> PendingApproval {
         approval_turn(connector_id, None)
@@ -923,6 +989,117 @@ mod tests {
                 Some(4),
             ),
             "turno não pode ser surdo"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // A reserva em voo
+    // -----------------------------------------------------------------------
+    //
+    // O cartão (`pendurar`) só cobre o que espera resposta na tela. Uma chamada que o
+    // modo deixa passar não passa por lá, e uma reentrega do transporte a executaria
+    // duas vezes sem que nada avisasse — é o buraco que `SEC.md` anotou como medido e
+    // não corrigido. O que fecha é esta reserva, e ela só vale enquanto a chamada
+    // roda: soltar a chave é o que separa «já está rodando» de «já rodou».
+
+    fn chave_de_prova() -> String {
+        chave_do_pedido(
+            "computador",
+            "escrever_arquivo",
+            &serde_json::json!({ "caminho": "a.txt", "conteudo": "uma vez só" }),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_reserva_em_voo_recusa_a_igual_e_devolve_a_chave_quando_solta() {
+        let mut gate = PermissionGate::new(AgentMode::FullAccess);
+        let chave = chave_de_prova();
+
+        assert!(gate.reservar_em_voo(&chave), "a primeira reserva é livre");
+        assert_eq!(gate.chamadas_em_voo(), 1);
+        assert!(
+            !gate.reservar_em_voo(&chave),
+            "a segunda entrega da mesma mensagem não pode reservar de novo"
+        );
+        assert_eq!(
+            gate.chamadas_em_voo(),
+            1,
+            "a recusa não pode ter acrescentado nada à lista"
+        );
+        // Mesmo conector e mesma ferramenta, outros argumentos: é outro pedido, e
+        // recusá-lo seria a guarda virar um só para a ferramenta inteira.
+        assert!(gate.reservar_em_voo(&chave_do_pedido(
+            "computador",
+            "escrever_arquivo",
+            &serde_json::json!({ "caminho": "b.txt", "conteudo": "uma vez só" }),
+            None,
+        )));
+        assert_eq!(gate.chamadas_em_voo(), 2);
+
+        gate.soltar_em_voo(&chave);
+        assert_eq!(gate.chamadas_em_voo(), 1);
+        assert!(
+            gate.reservar_em_voo(&chave),
+            "depois de acabar, a mesma chamada é chamada nova"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reserva_devolve_a_chave_quando_a_tarefa_e_descartada_no_meio() {
+        let gate = Arc::new(Mutex::new(PermissionGate::new(AgentMode::FullAccess)));
+        let chave = chave_de_prova();
+
+        // A reserva vive dentro da tarefa, como na execução de verdade. Descartar a
+        // tarefa no meio da espera tem de soltar a chave: sem isto uma chamada que
+        // nunca terminasse prenderia a chave para sempre, e toda repetição futura dela
+        // seria recusa — a guarda virando buraco em vez de guarda.
+        let tarefa = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            let chave = chave.clone();
+            async move {
+                assert!(trava_estado(&gate).reservar_em_voo(&chave));
+                let _reserva = ReservaEmVoo::nova(&gate, chave);
+                std::future::pending::<()>().await;
+            }
+        });
+        while trava_estado(&gate).chamadas_em_voo() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        tarefa.abort();
+        let _ = tarefa.await;
+        assert_eq!(
+            trava_estado(&gate).chamadas_em_voo(),
+            0,
+            "a tarefa descartada deixou a chave presa"
+        );
+    }
+
+    #[test]
+    fn lock_envenenado_nao_prende_a_chave_reservada() {
+        let gate = Arc::new(Mutex::new(PermissionGate::new(AgentMode::FullAccess)));
+        let chave = chave_de_prova();
+        assert!(trava_estado(&gate).reservar_em_voo(&chave));
+
+        // Envenenar de propósito: um panic com a trava na mão é o estado que o `Drop`
+        // encontra se outra chamada morrer no meio. O `Drop` usa a mesma política do
+        // resto do estado (`trava_estado` recupera o dado), e a chave tem de voltar
+        // embora — senão o panic de uma chamada prendesse todas as repetições futuras
+        // dela, e um `Drop` que panique durante a desmontagem fecharia o processo.
+        let envenenou = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _trava = trava_estado(&gate);
+            panic!("panic com a trava na mão");
+        }));
+        assert!(envenenou.is_err(), "sem panic não há lock envenenado");
+
+        {
+            let _reserva = ReservaEmVoo::nova(&gate, chave);
+        }
+        assert_eq!(
+            trava_estado(&gate).chamadas_em_voo(),
+            0,
+            "o Drop travou ou deixou a chave presa com a trava envenenada"
         );
     }
 }

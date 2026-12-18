@@ -1856,3 +1856,202 @@ montadas em runtime não produzem esses nomes — remover é mudança de catálo
 foram corridas contra os bytes medidos, então fica registrado em vez de apagado às
 escondidas.
 
+## Passagem do maintainer sobre a vigésima quarta leva: o par de versões se encontra (medido 2026-12-17)
+
+**O pedido, na palavra do dono**: *"pode fazer"* — respondendo às duas decisões que ficaram
+na mesa. A primeira era estender a digital de chamada duplicada ao ramo `Allow` (fica para a
+parte 2 desta leva); a segunda era subir o lado Rust para o par do npm e fechar o aviso que o
+CLI imprime em toda rodada. Está registrado em `MCP.md`, item 3 do follow-up, agora fechado.
+
+**O que era.** O log do dev avisava, em duas linhas, `tauri (v2.12.5) : @tauri-apps/api
+(v2.13.0)` e `tauri-plugin-dialog (v2.7.3) : @tauri-apps/plugin-dialog (v2.9.0)`. É
+determinístico: `package-lock.json` trava o par do npm e `Cargo.lock` trava o par do Rust,
+então quem clona e instala do lock recebe o mesmo par, não um par diferente. O aviso não
+impede a janela — a nona leitura já tinha rodado com ele lá — mas é uma afirmação falsa na
+tela de quem constrói, todo dia.
+
+**O caminho que a fila propunha não fecha.** `cargo update -p tauri --precise 2.13.1` sozinho
+**aborta** com conflito de `links`: só um pacote da grafo pode segurar `links = "gtk-3"`, e o
+`rfd` 0.16.1 (que entra pelo `tauri-plugin-dialog` 2.7.3) pede `gtk-sys` ^0.18 enquanto o
+`tauri` 2.13.1 puxa o gtk 0.19, que pede ^0.19. Não é escolha do projeto, é regra do cargo.
+O que fecha é o **outro** comando: `cargo update -p tauri-plugin-dialog --precise 2.9.0`
+resolve a grafo e sobe o `tauri` para 2.13.1 sozinho. Os dois alvos, um comando — e a fila
+tinha os dois na ordem errada. A tentativa abortada não tocou o lock, conferido por
+`sha256sum -c` contra a cópia tirada antes dela.
+
+**O que a grafo trocou.** **701 → 698 pacotes**: 9 saíram (`bs58`, os cinco `jiff*`, os dois
+`proc-macro-error*`, `softbuffer`), 6 entraram (`async-channel`, `concurrent-queue`,
+`event-listener`, `event-listener-strategy`, `objc2-uniform-type-identifiers`, `parking`),
+62 mudaram de versão. Os que importam: `tauri` 2.12.5 → 2.13.1, `tauri-plugin-dialog` 2.7.3 →
+2.9.0, `rfd` 0.16.1 → 0.18.0, `wry` 0.57.2 → 0.58.2, `tao` 0.37.2 → 0.38.0, `tray-icon`
+0.25.1 → 0.27.0, `muda` 0.20.0 → 0.22.3, `webkit2gtk` 2.0.2 → 3.1.0. A conta de pacotes foi
+feita lendo os dois locks e comparando nome a nome, não olhando o resumo do cargo.
+
+**O custo que ninguém pediu, e é o motivo desta passagem existir.** O teto do MSRV subiu de
+1.88 para **1.94**. Lendo os manifestos no cache do registro — 717 dos 782 pacotes da grafo
+lockada têm manifesto lá, os 65 sem são os que não compilam nesta plataforma — **17 crates**
+declaram `rust-version` acima de 1.88, e o teto é 1.94, em `tauri-plugin-dialog` 2.9.0 e
+`tauri-plugin-fs` 2.8.0. O aviso que o cargo imprime na atualização («requires Rust 1.92», em
+`tauri`, `wry` e `tray-icon`) fica **abaixo** do teto: quem regulasse pelo aviso escolheria
+1.92 e ainda assim não construiria a árvore. A primeira medição minha saiu errada e quase
+entrou no registro como «0 crates acima de 1.88» — o separador do `split` nunca casou com o
+lock e o laço rodou zero vezes; o número certo veio depois de trocar por `/\[\[package\]\]/`.
+O `Cargo.toml:11` foi para 1.94 com o motivo escrito no comentário (`:6-10`), e a passagem
+inteira está em `FFI.md`, item 6: uma afirmação em pé mentindo é pior que o defeito que ela
+disfarça. A régua `incompatible_msrv` passa a ler 1.94, e o que ela prova continua sendo que
+o código da casa não usa std mais nova que o teto declarado — não que 1.88 constrói, porque
+1.88 já não constrói.
+
+**Gates.** `cargo check --all-targets` → saída 0 e **zero avisos** (2m20s a frio na grafo
+nova, 1,38 s depois da edição do `rust-version`). `cargo test --lib` → **1521 passaram, 0
+falharam, 35 ignorados** em 10,85 s, zero avisos: o **mesmo número** da leva anterior, ou
+seja nada entrou ou saiu à conta de teste — o que é o esperado, porque esta leva não tocou
+código. `npm run build` → saída 0, `✓ built in 814 ms`, chunk de entrada **121487 B** contra
+o teto de 160000 B, byte a byte o mesmo tamanho da leva anterior: o front não foi mexido.
+
+**Rodada viva, duas.** A primeira (`scratch/dev-app-pos-upgrade.log`) foi de `VITE v8.3.8
+ready in 247 ms` (`:7`) direto para `Running DevCommand` (`:11`), sem o bloco de duas linhas
+que `scratch/app-cdp.log:11-13` e `scratch/dev-app.log:12-13` imprimiam; **zero** ocorrências
+de `mismatched` no arquivo. A segunda (`scratch/dev-app-cdp-pos-upgrade.log`, mesma ausência
+em `:7` e `:11`) abriu com `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`
+para que a janela fosse lida em vez de apenas contada no `tasklist`. A sonda
+`scratch/cdp-janela-pos-upgrade.mjs` mediu **448 nós em `#root`** com `readyState: complete`
+(a primeira carga depois do `tauri dev` parece morta por ~18-20 s enquanto o vite transforma
+por pedido, então a sonda pole estrutura em vez de ler texto — a lição é do `IDE.md`),
+`__TAURI_INTERNALS__` presente e `invoke` função, e o censo voltou pelo IPC de verdade:
+**46 ferramentas**, todas com esquema, em `read-only` 19, `mutating` 20, `destructive` 4 e
+`rede` 3. Nada de conversa foi lido: o que a sonda imprime é estrutura e contagem.
+
+**ALEGADO, não medido.** (1) A toolchain 1.94 **não está nesta máquina** (`rustup` tem stable
+1.96 e 1.89), então o teto continua provado pelo manifesto e pelo cache do registro — não por
+uma compilação com aquele compilador. Provar fisicamente exige instalar a toolchain, e isso é
+decisão do dono. (2) Nada foi construído fora do Windows: as trocas de `gtk-sys`, `webkit2gtk`
+e `muda` só existem na grafo de quem compila em Linux, e esta máquina não é esse quem. O que
+está medido aqui é a grafo lockada, não a grafo de outra plataforma. (3) A janela foi lida
+por estrutura e por um `invoke` de leitura; nenhum fluxo de escrita (terminal, banco,
+atuação de PC) foi reexercitado depois do upgrade — os gates de Rust cobrem a suíte, mas não
+cobrem cada cartão da tela.
+
+---
+
+## Passagem do maintainer sobre a vigésima quarta leva, parte 2: a guarda que não pede cartão (medido 2026-12-17)
+
+### O pedido
+
+Dois pontos ficaram na mesa depois da versão pareada, e o dono respondeu aos dois com
+*"pode fazer"*: (1) estender a digital de chamada duplicada ao ramo `Allow`, e (2) subir o
+lado Rust para bater com o npm. O (2) foi a parte 1 desta leva. Este texto é o (1).
+
+### O que era
+
+`SEC.md` guardava o buraco com nome: a guarda de `pendurar` cobre o caminho que **pede**
+cartão, e uma chamada que o modo deixa passar sem pergunta cai em `Decision::Allow`
+(`mcp/execucao.rs:260`) sem abrir ficha nenhuma. Duas entregas da mesma mensagem ali
+executavam o mesmo efeito duas vezes e a folha mostrava duas linhas `permitida` — sem cartão,
+sem recusa, sem nada avisando. O item reservava a decisão ao dono porque a extensão óbvia
+recusava chamadas idênticas legítimas de agentes em paralelo.
+
+### O recorte saiu de ler, não de medir
+
+A decisão do dono era entre estender a digital e aceitar o custo. O que fechou foi um
+recorte, e ele veio de dois pontos únicos no código:
+
+- **A porta sem turno é a única onde o transporte reentrega.** `commands.rs:208 call_tool`
+  cai em `mcp/manager.rs:542`, que passa `turn_id = None` e um `CancellationToken::new()`.
+  Foi ali que a reentrega foi medida (`scratch/cdp-posta-contagem.mjs`).
+- **Todo chamado do motor tem turno.** `RegistroTurnoMcp::novo` (`commands.rs:49-56`) faz
+  `register_turn` antes de rodar — um único criador — e o `run_tool` do laço
+  (`commands.rs:2557-2568`) leva o token do turno para `call_tool_cancellable`, que lê o
+  `turn_id` dele em `mcp/manager.rs:552`. O lote paralelo (`ai/session.rs:1166 roda_em_lote`)
+  compartilha esse token.
+
+Daí a regra: reserva em voo só quando `turn_id` é `None` **e** o efeito não é `ReadOnly`
+(`mcp/execucao.rs:122 reserva_em_voo`). As duas escritas idênticas de dois agentes em
+paralelo têm turno, não passam pela guarda e continuam podendo rodar. Leitura fica de fora
+porque não há efeito a duplicar.
+
+O mecanismo não é permanente como a ficha: `reservar_em_voo`
+(`permissions/mod.rs:391`) toma a chave e o `ReservaEmVoo` (`permissions/mod.rs:476`) a
+devolve no `Drop` — inclusive em panic e em tarefa abortada, porque `trava_estado` não
+perde a chave em lock envenenado.
+
+### O custo que sobrou
+
+Uma repetição legítima da mesma chamada sem turno, enquanto a primeira ainda roda, agora é
+recusada. É o preço que o item reservava, cobrado numa janela de segundos em vez de para
+sempre. E precisou de uma chave nova: `erros.chamadaEmVoo` nos dois catálogos, porque
+`erros.chamadaDuplicada` diz «já existe um cartão de aprovação esperando» — mentira onde não
+há cartão.
+
+### Provas
+
+Sete testes novos (três em `permissions/mod.rs`, quatro em `mcp/execucao.rs`). A suíte foi de
+1521 para **1528**, 0 falhas, 35 ignoradas.
+
+Cinco braços de mutação, cada um revertido e conferido byte a byte por `sha256sum -c`
+(`execucao.rs` `bf9b5b0a…`, `permissions/mod.rs` `449ed5fc…`):
+
+| braço | mutação | vermelhos | o que provou |
+| --- | --- | --- | --- |
+| A | `reservar_em_voo` sempre verdadeira | 2 | a recusa depende da reserva, não do cartão |
+| B | `Drop` sem efeito | 4 | a chave volta só com o guard; panic e abort não a prendem |
+| C | exclusão de leitura removida | 1 | a matriz do predicado veda a porta |
+| D | exclusão de turno removida | 2 | o lote paralelo sobrevive **por causa** do recorte |
+| E | bloco inteiro removido da porta | 1 | o teste está ligado à correção, não a algo incidental |
+
+O braço E é o que faltava: cai exatamente na asserção `chamadas_em_voo() == 1`, com a
+mensagem nomeando a causa ("a guarda não está no caminho de execução"). O braço D é o que
+transforma o recorte em afirmação testável — tirar a exclusão de turno quebra
+`o_lote_com_turno_nao_passa_pela_guarda_em_voo`, e é esse teste que diz ao maintainer
+futuro por que a linha existe.
+
+Um teste foi desenhado para não criar estado impossível: a matriz do predicado é testada
+diretamente em `reserva_em_voo(efeito, turn_id)`, porque passar `ReadOnly` para
+`executar_comando` no caminho de integração seria um estado que a produção nunca monta.
+E o `ReservaEmVoo` não pode nascer dentro do `if` — morreria no fim do bloco em vez do fim
+da função; daí o `let _reserva = if … { Some(…) } else { None };`.
+
+### Gates
+
+`cargo check --all-targets` saída 0 sem aviso (9,81 s). `cargo test --lib` **1528/0/35**
+(10,75 s). `npm run build` ✓ 827 ms com o chunk de entrada em **121487 B** (teto 160000 B).
+
+### Rodada viva
+
+`scratch/cdp-em-voo.mjs` contra o app real na porta 9222, com o binário recompilado depois
+da restauração dos arquivos (`Finished dev profile … in 1m 51s` no log do dev):
+
+- janela renderizada — **448 nós em `#root`**, `readyState: complete`;
+- `permission_mode` lido como `default`, trocado para `full-access` **só em memória**
+  (`set_permission_mode` não grava nada) e devolvido ao valor lido no fim;
+- **6 pastas já concedidas**, nenhuma tocada — a sonda só concede se a lista vier vazia;
+- o censo declarou `executar_comando` como `mutating`, então o ramo era `Allow` de verdade;
+- duas entregas juntas da mesma chamada (`ping -n 6 127.0.0.1`, ~5 s, nada em disco), 5138 ms:
+  a **primeira executou**, a **segunda foi recusada com a frase do idioma** — comparada contra
+  o texto lido de `locales/*.json` pela própria sonda, não digitado à mão — e "exatamente uma
+  executou" foi `true`;
+- a folha passou de **0 linhas** na janela de 5 minutos para `permitida +1` e `duplicada +1`;
+- uma **terceira** chamada, com a corrida encerrada, executou: a chave voltou;
+- app encerrado, `aether.exe` e `cargo.exe` fora, porta 9222 sem `LISTENING` (só `TIME_WAIT`
+  das próprias conexões da sonda).
+
+Nenhum texto de conversa foi lido: a sonda imprime contagem por veredicto, booleanos e a
+duração. O que ela compara é uma frase de erro que eu mesmo escrevi nos catálogos.
+
+O log do dev desta rodada (`scratch/dev-app-frente-b.log`) tem **0** ocorrências de
+`mismatched` e nenhuma linha de `warning`/`error` — a paridade de versões da parte 1
+continua de pé com as mudanças da frente B no lugar, e não só antes delas.
+
+### ALEGADO, não medido
+
+(1) A rodada viva reproduz a corrida com **duas entregas disparadas pela página**; ela não
+reproduz a reentrega **espontânea** do WebView2, que foi medida outra vez e no caminho do
+cartão. Se o transporte volver a reentregar no ramo `Allow`, a reserva pega — mesma chave,
+mesmo ponto de tomada — mas isso não foi observado acontecer sozinho nesta passagem.
+(2) O recorte de `turn_id` foi lido no código, não observado em execução paralela real:
+nenhum agente foi disparado em lote durante esta rodada, então "o lote sobrevive" está
+provado pelo teste `o_lote_com_turno_nao_passa_pela_guarda_em_voo` e pela leitura de
+`commands.rs:2557-2568`, não por dois agentes de verdade escrevendo juntos.
+(3) O piso do MSRV continua em **1.94** contra os 1.88 declarados antes desta leva, e a
+toolchain 1.94 não está nesta máquina — a aceitação do dono continua pendente da parte 1.
+

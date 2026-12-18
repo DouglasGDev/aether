@@ -621,6 +621,57 @@ ganhar dono (`PainelDeTerminal.tsx:131`); o quadro agora chama `ajustar()`
    é upgrade de framework: pede `cargo check`, a suíte inteira e uma rodada viva antes de
    qualquer palavra «resolvido». Rodado com o app aberto e funcionando — o aviso não
    impede a janela, o `all_tools` nem a execução de comando.
+   **Fechado em 2026-12-17**, mas não pelo caminho que esta lista propunha.
+   `cargo update -p tauri --precise 2.13.1` sozinho **aborta** com conflito de `links`:
+   só um pacote da grafo pode segurar `links = "gtk-3"`, e o `rfd` 0.16.1 (que entra pelo
+   `tauri-plugin-dialog` 2.7.3) pede `gtk-sys` ^0.18 enquanto o `tauri` 2.13.1 puxa o gtk
+   0.19, que pede ^0.19. O que fecha é o **outro** comando:
+   `cargo update -p tauri-plugin-dialog --precise 2.9.0` resolve a grafo e sobe o `tauri`
+   para 2.13.1 sozinho — os dois alvos num comando só, sem `--precise` nenhum no `tauri`.
+   A tentativa abortada não tocou o lock, conferido por `sha256sum -c` contra a cópia
+   tirada antes dela.
+
+   O que a grafo trocou, medido comparando o `Cargo.lock` com a cópia anterior:
+   **701 → 698 pacotes**, 9 saíram (`bs58`, os cinco `jiff*`, os dois
+   `proc-macro-error*`, `softbuffer`), 6 entraram (`async-channel`, `concurrent-queue`,
+   `event-listener`, `event-listener-strategy`, `objc2-uniform-type-identifiers`,
+   `parking`), 62 mudaram de versão. Os que importam: `tauri` 2.12.5 → 2.13.1,
+   `tauri-plugin-dialog` 2.7.3 → 2.9.0, `rfd` 0.16.1 → 0.18.0, `wry` 0.57.2 → 0.58.2,
+   `tao` 0.37.2 → 0.38.0, `tray-icon` 0.25.1 → 0.27.0, `muda` 0.20.0 → 0.22.3,
+   `webkit2gtk` 2.0.2 → 3.1.0.
+
+   **O custo que ninguém pediu: o teto do MSRV subiu de 1.88 para 1.94.** A medição, os
+   17 crates acima de 1.88 e o fato de o aviso do cargo («requires Rust 1.92») ficar
+   **abaixo** do teto estão todos em `FFI.md`, item 6. O `Cargo.toml:11` acompanhou o teto
+   medido, com o motivo no comentário (`:6-10`). A toolchain 1.94 não está nesta máquina
+   (`rustup` tem 1.96 e 1.89), então o teto continua provado pelo manifesto e pelo cache do
+   registro — não por uma compilação com aquele compilador. Quem quiser o piso 1.88 de
+   volta tem de abrir mão do par de versões que fecha o aviso.
+
+   **Gates.** `cargo check --all-targets` → saída 0 e **0 avisos** (2m20s a frio na grafo
+   nova, 1,38 s depois da edição do `rust-version`). `cargo test --lib` → **1521 passaram,
+   0 falharam, 35 ignored** em 10,85 s, 0 avisos: o mesmo número de antes do upgrade, ou
+   seja nada entrou ou saiu à conta de teste. `npm run build` → saída 0, `✓ built in
+   814 ms`, chunk de entrada **121487 B ≤ teto 160000 B**.
+
+   **Rodada viva.** Duas, ambas com **zero** ocorrências de `mismatched`. A primeira
+   (`scratch/dev-app-pos-upgrade.log`) foi de `VITE v8.3.8 ready in 247 ms` (`:7`) direto
+   para `Running DevCommand` (`:11`), sem o bloco de duas linhas que
+   `scratch/app-cdp.log:11-13` e `scratch/dev-app.log:12-13` imprimiam;
+   `Finished dev profile … in 2m 10s` (`:14`) e `Running target\debug\aether.exe`, com o
+   processo confirmado no ar pelo `tasklist`.
+
+   A segunda (`scratch/dev-app-cdp-pos-upgrade.log`, mesma ausência de aviso em `:7` e
+   `:11`) abriu com `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`
+   para que a janela fosse **lida** em vez de apenas contada. A sonda
+   `scratch/cdp-janela-pos-upgrade.mjs` mediu: **448 nós em `#root`** com `readyState:
+   complete` — a primeira carga depois do `tauri dev` parece morta por ~18-20 s enquanto o
+   vite transforma os módulos por pedido, então a sonda pole a estrutura em vez de ler
+   texto; `__TAURI_INTERNALS__` presente e `invoke` função, ou seja a ponte que o `wry`
+   0.58 e o `tao` 0.38 traz; e o censo voltou pelo IPC de verdade: **46 ferramentas**,
+   todas com esquema, distribuídas em `read-only` 19, `mutating` 20, `destructive` 4 e
+   `rede` 3 — os quatro efeitos na forma que eles viajam pelo fio, não na forma do enum.
+   Nenhuma linha de conversa foi lida: o que a sonda imprime é estrutura e contagem.
 
 ## Nona leitura (2026-12-16): varredura de console e a checagem «qualquer PC»
 

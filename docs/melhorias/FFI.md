@@ -300,6 +300,23 @@ pointer but is not marked `unsafe`
    `rust-version = "1.88"` — ou seja, quem construísse com o próprio MSRV
    publicado não acha o método. As duas camadas de `Result` são desembrulhadas à
    mão em `bancada.rs:422`, e o comentário na linha :414 diz por quê.
+
+   **Movido para 1.94 em 2026-12-17, e o motivo é dependência, não código da casa.**
+   Fechar o aviso de versões desencontradas do CLI (item 3 do follow-up de `MCP.md`)
+   subiu o `tauri` de 2.12.5 para 2.13.1, e o `tauri-plugin-dialog` de 2.7.3 para
+   2.9.0. Lendo os manifestos no cache do registro — 717 dos 782 pacotes da grafo
+   lockada têm manifesto lá; os 65 sem são os que não compilam nesta plataforma —
+   **17 crates** declaram `rust-version` acima de 1.88, e o teto é **1.94**, em
+   `tauri-plugin-dialog` 2.9.0 e `tauri-plugin-fs` 2.8.0. O aviso que o cargo
+   imprime na atualização («requires Rust 1.92», em `tauri`, `wry` e `tray-icon`)
+   fica **abaixo** do teto: quem regulasse pelo aviso escolheria 1.92 e ainda assim
+   não construiria a árvore. O `Cargo.toml:6` acompanhou o teto medido, com o motivo
+   escrito no comentário, em vez de deixar a afirmação em pé mentindo. Daqui para
+   frente a régua `incompatible_msrv` lê 1.94: o que ela prova é que o código da
+   casa não usa std mais nova que o teto declarado — e não que 1.88 constrói, porque
+   1.88 já não constrói esta árvore. A toolchain 1.94 também não está nesta máquina
+   (`rustup` tem stable 1.96 e 1.89), então o teto continua provado pelo manifesto e
+   pelo cache do registro, não por uma compilação com aquele compilador.
 7. **Dois `approx_constant`** que só apareceram quando o alvo de teste passou a
    compilar: `ai/memoria.rs:4472` trazia `0.7071067` duas vezes num vetor de
    teste na diagonal; agora é `std::f32::consts::FRAC_1_SQRT_2`. As asserções do

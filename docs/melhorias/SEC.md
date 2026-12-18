@@ -345,6 +345,78 @@ comando. Transcrições completas em `MCP.md` (décima quarta leitura).
 - O reenvio em si não é nosso para consertar: é do transporte WebView2/Tauri. Registrar aqui
   para que ninguém volte a chamar isso de artefato de instrumento.
 
+**Fechado em 2026-12-17** — o ramo `Allow` ganhou guarda própria, e o recorte que este item
+reservava para o dono saiu de ler o código, não de medir.
+
+O que fecha não é estender a digital: é uma **reserva em voo**
+(`permissions/mod.rs:391 reservar_em_voo`, com o `ReservaEmVoo` de `permissions/mod.rs:476`
+que devolve a chave no `Drop`), tomada em `mcp/execucao.rs:455` logo depois da decisão do
+gate e antes de qualquer efeito. Diferente da ficha pendurada, ela não é permanente — a
+chave volta embora quando a chamada acaba, então a mesma escrita repetida depois rola de
+novo. `Decision::Allow` (`mcp/execucao.rs:260`) é exatamente o ramo que não abre cartão, e
+por isso a reserva é a única defesa que resta nele.
+
+**O recorte.** A reserva só vale quando `turn_id` é `None` e o efeito não é `ReadOnly`
+(`mcp/execucao.rs:122 reserva_em_voo`). As duas metades saíram de pontos únicos:
+
+- A porta sem turno é a única onde o transporte reentrega: `commands.rs:208 call_tool`
+  cai em `mcp/manager.rs:542`, que passa `None` e um `CancellationToken::new()`.
+- Todo chamado do motor tem turno: `RegistroTurnoMcp::novo` (`commands.rs:49-56`) faz
+  `register_turn` antes de rodar, e o `run_tool` do laço (`commands.rs:2557-2568`) leva o
+  token do turno para `call_tool_cancellable`, que lê o `turn_id` dele
+  (`mcp/manager.rs:552`). O lote paralelo (`ai/session.rs:1166 roda_em_lote`) compartilha
+  esse token — então duas escritas idênticas de dois agentes ao mesmo tempo continuam
+  podendo rodar, cada uma com o seu cartão. Era o custo que este item punha na mesa.
+- Leitura fica de fora: não há efeito a duplicar, e recusar duas leituras iguais em
+  paralelo custaria mais do que deixar rodar duas vezes.
+
+**O custo que sobrou.** Uma repetição legítima da mesma chamada sem turno, enquanto a
+primeira ainda roda, agora é recusada. É o mesmo preço que este item reservava, cobrado
+numa janela de segundos em vez de para sempre.
+
+**A chave nova.** `erros.chamadaEmVoo` nos dois catálogos, porque
+`erros.chamadaDuplicada` diz «já existe um cartão de aprovação esperando» — mentira aqui,
+onde não há cartão nenhum.
+
+**Provas.** Sete testes novos (três em `permissions/mod.rs`, quatro em `mcp/execucao.rs`);
+a suíte foi de 1521 para **1528**, 0 falhas, 35 ignoradas. Cinco braços de mutação, cada
+um revertido e conferido byte a byte por `sha256sum -c`:
+
+| braço | mutação | vermelhos |
+| --- | --- | --- |
+| A | `reservar_em_voo` sempre verdadeira | 2 |
+| B | `Drop` sem efeito | 4 |
+| C | exclusão de leitura removida | 1 |
+| D | exclusão de turno removida | 2 |
+| E | bloco inteiro removido da porta | 1 |
+
+O braço E é o que prova que o teste está ligado à correção e não a algo incidental: cai
+exatamente na asserção `chamadas_em_voo() == 1`, com a mensagem nomeando a causa. O braço D
+é o que prova que o recorte vale — tirar a exclusão de turno quebra
+`o_lote_com_turno_nao_passa_pela_guarda_em_voo`, o teste que existe para dizer que o lote
+paralelo sobrevive.
+
+Gates: `cargo check --all-targets` saída 0 sem aviso (9,81 s); `cargo test --lib`
+1528/0/35 (10,75 s); `npm run build` ✓ 827 ms com o chunk de entrada em 121487 B (teto
+160000 B).
+
+**Rodada viva.** `scratch/cdp-em-voo.mjs` contra o app real na porta 9222, depois de
+`cargo run` limpo: janela renderizada (448 nós em `#root`, `readyState: complete`), modo
+lido como `default` e trocado para `full-access` **só em memória**, devolvido no fim; 6
+pastas já concedidas, nenhuma tocada; `executar_comando` declarado `mutating` pelo próprio
+censo. Duas entregas juntas da mesma chamada (`ping -n 6 127.0.0.1`, ~5 s, nada em disco):
+a primeira executou, a segunda foi recusada **com a frase do idioma** — comparada contra o
+texto lido de `locales/*.json` pela própria sonda, não digitado à mão — e a folha passou
+de 0 linhas na janela de 5 minutos para `permitida +1` e `duplicada +1`. Uma terceira
+chamada, com a corrida encerrada, executou: a chave voltou. O app foi encerrado e a porta
+9222 não voltou a escutar (só `TIME_WAIT` das próprias conexões da sonda).
+
+**Alegado, não medido.** A rodada viva reproduz a corrida com duas entregas disparadas pela
+página; ela **não** reproduz a reentrega espontânea do WebView2, que foi medida outra vez
+(`scratch/cdp-posta-contagem.mjs`) e no caminho do cartão. Se o transporte volver a
+reentregar no ramo `Allow`, a reserva pega — mesma chave, mesmo ponto de tomada — mas isso
+não foi observado acontecer sozinho nesta passagem.
+
 ---
 
 ## Chaves de i18n para o maintainer

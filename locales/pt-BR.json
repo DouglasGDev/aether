@@ -1519,6 +1519,7 @@
     "argumentoFaltando": "falta o argumento {nome}",
     "negadaPeloModo": "a ferramenta {nome} foi negada pelo modo de confiança atual",
     "chamadaDuplicada": "já existe um cartão de aprovação esperando por esta mesma chamada ({id}); aprove ou negue aquele antes de repetir",
+    "chamadaEmVoo": "esta mesma chamada já está em execução; espere ela terminar antes de repetir",
     "falhaListarFerramentas": "não consegui listar as ferramentas do servidor",
     "falhaChamarFerramenta": "falha ao chamar a ferramenta: {detalhe}",
     "falhaIniciarServidor": "não consegui iniciar o processo do servidor",

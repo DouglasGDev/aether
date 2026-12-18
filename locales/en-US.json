@@ -1519,6 +1519,7 @@
     "argumentoFaltando": "missing the {nome} argument",
     "negadaPeloModo": "the tool {nome} was denied by the current trust mode",
     "chamadaDuplicada": "an approval card for this exact call is already waiting ({id}); approve or deny that one before retrying",
+    "chamadaEmVoo": "this exact call is already running; wait for it to finish before retrying",
     "falhaListarFerramentas": "couldn't list the server's tools",
     "falhaChamarFerramenta": "failed to call the tool: {detalhe}",
     "falhaIniciarServidor": "couldn't start the server process",
