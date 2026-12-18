@@ -558,6 +558,70 @@ sha256 conferido antes e depois de cada mutação — `commands.rs` `a1fed280…
 limite continua honesto: um comando chamado com o nome montado em runtime não
 seria visto. Hoje nenhum é.
 
+**O espelho: o que a frente pede e o núcleo não registra.** A guarda acima caminha
+sobre a lista do `lib.rs`, então um `invoke("…")` sem registro é invisível para ela —
+não está na lista que ela percorre. Do lado da frente o defeito não é uma linha morta
+respondendo a ninguém: é `command not found` na tela, no momento do clique, com a
+janela já aberta.
+
+Nasceu de um relato colado pelo dono, de que `opencode_abrir` e `opencode_estado`
+estavam «fora da allow-list de IPC». Conferido, o diagnóstico não se sustenta: os dois
+existem (`commands.rs:752` e `:618`) e estão registrados (`lib.rs:373-385`), e em
+Tauri 2 comando da própria app não passa por `capabilities/default.json` — o arquivo
+(`:6-13`) só lista permissão de plugin e `core:default`, e é disso que ele fala. O
+relato estava errado, mas apontou um buraco de guarda que é real, e ele foi fechado:
+`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4871-4892`, fn em
+`:4894`).
+
+A regra do que conta como pedido é estrita de propósito: `invoke` seguido de `(` ou
+`<`, com o nome entre aspas na mesma linha, e o caractere anterior não sendo
+identificador. Sem isso o `import { invoke }` da `api.ts:1` entraria como se o comando
+se chamasse `@tauri-apps/api/core`, e as três menções em comentário
+(`BarraDeTrabalho.tsx:10`, `PainelDeTerminal.tsx:181`, `VozDialog.tsx:126`) virariam
+pedidos falsos. A regra foi medida num descarte de `scratch/` **antes** de o teste
+existir: 176 pedidos, um por nome, 176 registrados, zero nos dois sentidos, e
+exatamente 4 `invoke` rejeitados — o import e os três comentários. Nenhum invoke
+montado em runtime, nenhum quebrado em duas linhas.
+
+Mutação provada na mão nesta árvore: um wrapper `fantasmaDaMutacao` na `api.ts:308`
+pedindo `comando_que_o_lib_nao_registra`.
+
+```
+$ cd src-tauri && cargo test --lib commands::tests::todo_ -- --nocapture
+a frente pede comandos que o lib.rs não registra:
+comando_que_o_lib_nao_registra, pedido em src\lib\api.ts:308
+test commands::tests::todo_invoke_da_frente_tem_comando_registrado ... FAILED
+176 comandos registrados em lib.rs, 177 deles com wrapper na api.ts, todos com um caminho na frente em 77 arquivos lidos fora da api.ts
+test commands::tests::todo_comando_registrado_tem_um_chamador_na_frente ... ok
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1562 filtered out
+```
+
+A mutação isola a lacuna: a guarda nova fica vermelha nomeando o comando e a linha do
+wrapper, e a existente **passa** — ela leu o wrapper fantasma a mais (177 em vez de
+176) e não teve motivo para reclamar, porque percorre só o que está registrado. As
+duas guardas juntas cobrem os dois sentidos do contrato, e nenhuma cobre o outro sozinha.
+
+A `api.ts` voltou byte por byte (`sha256sum -c` → `src/lib/api.ts: OK`, hash
+`4dcd880a…` antes e depois), e o `lib.rs` também (`2011caed…`). O `commands.rs` mudou
+de propósito, para `5e0f78be…`.
+
+Gates depois da reversão: `cargo test --lib` → **1529 passed, 0 failed, 35 ignored**
+(10,78 s), um a mais que os 1528 da vigésima quarta leva; `cargo check --all-targets`
+→ zero avisos, zero erros; `npm run build` → ✓ 414 ms, chunk de entrada 121487 B ≤
+teto 160000 B.
+
+**O que não virou guarda, e por quê.** Os 19 eventos que a frente escuta
+(`listen("…")`) foram conferidos à mão: todos são emitidos. Sete pareciam órfãos para
+uma varredura literal (`agente-evento`, `global-shortcut`, `ide-problemas`,
+`ide-terminal`, `ide-vigia`, `opencode-garantia`, `tarefa-evento`) porque o nome não
+está no chamado — viaja em `pub const` (`agentes.rs:65`, `ide/problemas.rs:16`,
+`ide/terminal.rs:21`, `ide/vigia.rs:47`, `ai/opencode.rs:2587`) ou num emit quebrado
+em duas linhas (`commands.rs:1719`), e `global-shortcut` sai do plugin
+(`lib.rs:307`). Uma guarda de evento precisaria resolver constante e quebra de linha
+para não acusar esses sete; sem isso ela nasceria com sete falsos positivos, e uma
+guarda que grita no dia um é uma guarda que desligam. Fica a medida feita à mão, e o
+follow-up continua aberto.
+
 **A verificação na app de pé** (WebView2 com CDP em 9333, `npm run tauri dev`;
 o painel é lido pelo DOM, não por captura de tela).
 

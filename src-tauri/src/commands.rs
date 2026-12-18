@@ -4868,6 +4868,130 @@ mod tests {
         );
     }
 
+    /// O espelho da guarda acima, e a metade que ela não enxerga: o nome que a
+    /// frente pede e o núcleo não registra. A varredura de cima caminha sobre a
+    /// lista do `lib.rs`, então um `invoke("…")` sem registro é invisível para ela
+    /// — não está na lista que ela percorre. Do lado da frente o defeito não é uma
+    /// linha morta respondendo a ninguém: é um `command not found` na tela, no
+    /// momento do clique, com a janela já aberta.
+    ///
+    /// A regra do que conta como pedido é estrita de propósito: `invoke` seguido de
+    /// `(` ou `<`, com o nome entre aspas na mesma linha. Sem isso o `import {
+    /// invoke }` de `src/lib/api.ts:1` entraria como se o comando se chamasse
+    /// `@tauri-apps/api/core`, e as três menções em comentário
+    /// (`BarraDeTrabalho.tsx:10`, `PainelDeTerminal.tsx:181`, `VozDialog.tsx:126`)
+    /// virariam pedidos falsos. Nome montado em runtime não seria visto; hoje
+    /// nenhum é — os 176 pedidos da frente são todos literais, um por nome, e os 4
+    /// `invoke` que não são chamadas são o import e os três comentários.
+    ///
+    /// O piso é medido, não impresso: um leitor que não acha nada passaria verde
+    /// sobre o defeito que existe para impedir.
+    ///
+    /// Mutação provada na mão: um wrapper `fantasma` na `api.ts` pedindo um comando
+    /// que o `lib.rs` não registra deixou o teste vermelho nomeando o comando e a
+    /// linha do wrapper; o arquivo voltou byte por byte por `sha256sum -c`.
+    #[test]
+    fn todo_invoke_da_frente_tem_comando_registrado() {
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let registrador = std::fs::read_to_string(raiz.join("src/lib.rs")).expect("li src/lib.rs");
+        let registrados: std::collections::BTreeSet<String> = registrador
+            .lines()
+            .filter_map(|linha| {
+                let nome = linha.trim().strip_prefix("commands::")?.trim_end_matches(',');
+                let parece_nome = !nome.is_empty()
+                    && nome
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit());
+                parece_nome.then(|| nome.to_string())
+            })
+            .collect();
+        assert!(
+            registrados.len() > 150,
+            "a varredura leu só {} registros de comando em lib.rs: o leitor quebrou",
+            registrados.len()
+        );
+
+        let prefixo = raiz.join("..");
+        let mut pedidos: Vec<(String, String)> = Vec::new();
+        let mut nao_chamadas = 0usize;
+        let mut pendentes = vec![prefixo.join("src")];
+        let mut lidos = 0usize;
+        while let Some(atual) = pendentes.pop() {
+            let Ok(entradas) = std::fs::read_dir(&atual) else {
+                continue;
+            };
+            for entrada in entradas.flatten() {
+                let caminho = entrada.path();
+                if caminho.is_dir() {
+                    pendentes.push(caminho);
+                } else if caminho.extension().is_some_and(|e| e == "ts" || e == "tsx") {
+                    let texto = std::fs::read_to_string(&caminho)
+                        .unwrap_or_else(|e| panic!("não li {}: {e}", caminho.display()));
+                    lidos += 1;
+                    let rel = caminho
+                        .strip_prefix(&prefixo)
+                        .unwrap_or(caminho.as_path())
+                        .to_string_lossy()
+                        .to_string();
+                    for (i, linha) in texto.lines().enumerate() {
+                        let mut de = 0;
+                        while let Some(desde) = linha[de..].find("invoke") {
+                            let pos = de + desde;
+                            de = pos + 1;
+                            let antes = linha[..pos].chars().next_back();
+                            if antes.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                            {
+                                continue;
+                            }
+                            let resto = linha[pos + "invoke".len()..].trim_start();
+                            if !resto.starts_with('(') && !resto.starts_with('<') {
+                                nao_chamadas += 1;
+                                continue;
+                            }
+                            let Some(abre) = resto.find('"') else {
+                                continue;
+                            };
+                            let Some(fecha) = resto[abre + 1..].find('"') else {
+                                continue;
+                            };
+                            pedidos.push((
+                                resto[abre + 1..abre + 1 + fecha].to_string(),
+                                format!("{rel}:{}", i + 1),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            lidos > 50,
+            "a varredura leu só {lidos} arquivos da frente: o leitor quebrou"
+        );
+        assert!(
+            pedidos.len() > 150,
+            "a frente pediu invoke só {} vezes: o leitor quebrou",
+            pedidos.len()
+        );
+
+        let sem_registro: Vec<String> = pedidos
+            .iter()
+            .filter(|(nome, _)| !registrados.contains(nome))
+            .map(|(nome, onde)| format!("{nome}, pedido em {onde}"))
+            .collect();
+        assert!(
+            sem_registro.is_empty(),
+            "a frente pede comandos que o lib.rs não registra:\n{}",
+            sem_registro.join("\n")
+        );
+        eprintln!(
+            "{} pedidos de invoke em {} arquivos da frente, todos presentes nos {} comandos registrados de lib.rs ({} ocorrências de `invoke` que não são chamadas)",
+            pedidos.len(),
+            lidos,
+            registrados.len(),
+            nao_chamadas
+        );
+    }
+
     /// O que a reserva falsa faz em cada volta: erra com causa, responde em branco, ou
     /// responde texto. A volta é contada porque é o número que prova o retry — sem ele, um
     /// teste que passa na primeira volta é indistinguível de um que nunca tentou duas.

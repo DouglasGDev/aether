@@ -2055,3 +2055,163 @@ provado pelo teste `o_lote_com_turno_nao_passa_pela_guarda_em_voo` e pela leitur
 (3) O piso do MSRV continua em **1.94** contra os 1.88 declarados antes desta leva, e a
 toolchain 1.94 não está nesta máquina — a aceitação do dono continua pendente da parte 1.
 
+---
+
+## Passagem do maintainer sobre a vigésima quinta leva: a guarda das chaves que o front pede (medido 2026-12-18)
+
+### O pedido
+
+*"CONTINUAR MELHORIAS POR FAVOR, PRECISO DE TUDO QUE FEI PEDIDO, ATENDER."* A fila dos
+follow-ups foi lida inteira antes de escolher: `SEC.md:442`, `CATALOGO.md:1031`, `GATE.md:80`,
+`CONC.md:105`, `CONC2.md:326`, `FFI.md:409` e `FRONT.md:121`. Quase tudo ali está fechado,
+é recomendação, ou é decisão de produto com dono nomeado. O que sobrou com dono e sem
+código é o follow-up de `I18N.md:122`: chave de front montada em runtime não tem guarda
+autometrada, e a escolha entre (a) vitest e (b) passo no build estava reservada ao
+maintainer. O pedido foi atendido pela (b), que não adiciona runner nenhum ao projeto.
+
+O LangBot foi conferido no mesmo levantamento e já está de pé: `src-tauri/src/canais/`
+(`mod.rs`, `porta.rs`, `registro.rs`) cita o `ARCHITECTURE.md` dele e implementa as três
+ideias que o pedido nominava — canal é porta, sessão é conversa, adaptador por origem.
+
+### O buraco, medido antes de ser tapado
+
+`traduzir` (`src/lib/idiomas.ts:150`) devolve a própria chave quando ela não está no
+catálogo. O comentário no código diz «um defeito visível, nunca um texto inventado» — e é
+isso que o tornava perigoso: visível é diferente de **vigiado**. O núcleo tem censo do
+lado Rust (`src-tauri/src/idiomas.rs`: paridade entre idiomas, irmãs `.um` órfãs, contagem
+mínima de 65 por idioma); do lado do front, onde saem as chamadas, não havia nada.
+
+Antes de construir a guarda, a árvore foi varrida para ela não ser rede para um incêndio:
+
+- **660 chaves estáticas** pedidas pelo front, todas presentes nos dois catálogos;
+- **1987 chaves de cada lado**, paridade inteira;
+- **14 famílias** montadas em runtime, todas não-vazias e sem divergir de idioma.
+
+A família mais suspeita foi conferida alcance por alcance, porque é a que mais parece
+defeito e não é. `ide.codigo` tem sete chaves e o chamado é
+`t(\`ide.codigo.${m.codigo.trim().charAt(0)}\`)` em `src/components/PainelGit.tsx:114`.
+`src-tauri/src/ide/git.rs:132` monta o código como `format!("{indice}{trabalho}")` — sempre
+dois caracteres — e `:118` pula registros com menos de 4 bytes, então `charAt(0)` nunca é
+vazio. O `!` não chega porque `git.rs:234` não passa `--ignored`. E o código vazio, que
+daria `ide.codigo.` (chave inexistente), é mapeado para `"?"` em
+`src/components/ArvoreDeArquivos.tsx:59`. As sete cobrem tudo que o backend emite.
+
+Ou seja: **não havia defeito hoje**. A frente é preventiva, e está dita como tal.
+
+### O instrumento
+
+`scripts/chaves.mjs`, primeiro passo do `npm run build` — antes do `tsc`, porque conferir
+chaves custa milissegundos e quebrar depois de transcompilar seria pagar o build para
+descibir o óbvio. Ele confere que toda chave escrita à mão existe em **todo** idioma de
+`locales/` (a lista de línguas sai dos próprios arquivos, igual ao glob de
+`src/lib/idiomas.ts:12`), e que toda família runtime tem chave em cada idioma com os
+mesmos conjuntos de um lado e de outro. Medido na árvore: 662 chaves à mão em 78
+arquivos, 14 famílias, 2 idiomas.
+
+O que **não** confere, escrito no próprio script para não virar confiança emprestada: o
+espaço de valores. Quem sabe os `fase` possíveis de `t(\`modelos.${job.fase}\`)` é o tipo,
+não o catálogo; cobrir isso exigiria declarar e manter uma tabela por família. O mesmo vale
+para `bancada.caso.${id}`, que recebe id de dado.
+
+### Provas
+
+Três braços de mutação, cada um revertido e conferido byte a byte por `sha256sum -c`
+(`pt-BR.json` `9a43e3ca…`, `en-US.json` `974fa9e7…`):
+
+| braço | mutação | veredicto |
+| --- | --- | --- |
+| 1 | apagar `ide.abrirArquivo` de `pt-BR` | exit 1, nomeia a chave, o idioma e os quatro chamados |
+| 2 | apagar `ide.codigo.C` só de `en-US` | exit 1 pela cadeia `npm run build` inteira, antes do `tsc`, com o sentido da divergência |
+| 3 | apagar a família `ide.codigo` dos **dois** catálogos | duas falhas (uma por idioma) e **sem** divergência fantasma |
+
+O braço 3 é o que isola as duas metades da checagem de família: com os dois lados vazios os
+conjuntos são iguais, então só o ramo «não tem nenhuma chave» dispara.
+
+Gates depois de tudo revertido: `npm run build` ✓ 395 ms, chunk de entrada 121487 B ≤
+teto 160000 B; `cargo test --lib` **1528/0/35** (10,86 s) — os testes do catálogo leem os
+mesmos JSON e voltaram byte-idênticos.
+
+### ALEGADO, não medido
+
+(1) A guarda não foi exercitada contra um idioma **terceiro**: só `pt-BR` e `en-US` existem
+em `locales/`, então o ramo «todo idioma de `locales/`» só foi provado com dois. (2) O
+espaço de valores das 14 famílias não foi conferido família por família — só `ide.codigo`
+foi, por ser a que tinha aparência de defeito. (3) A varredura que antecedeu a guarda é
+`scratch/` e não está versionada; o número que vale é o do próprio instrumento (662), que
+conta `traduzir()` também — a varredura achava 660 porque só olhava `t(`.
+
+---
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 2: o espelho do contrato de IPC (medido 2026-12-18)
+
+### O pedido
+
+O mesmo *"CONTINUAR MELHORIAS POR FAVOR, PRECISO DE TUDO QUE FOI PEDIDO, ATENDER."*
+Dentro dele entrou um relato colado pelo dono antes: `opencode_abrir` e
+`opencode_estado` estariam «fora da allow-list de IPC», sem fallback automático. A
+metade do relato foi conferida aqui; a metade do fallback é dono da escada
+(`ROTA.md:883`) e continua aberta.
+
+### O relato, conferido, não se sustenta
+
+Os dois comandos existem (`commands.rs:752` e `:618`) e estão registrados no
+`generate_handler!` (`lib.rs:373-385`). E a premissa do relato está errada: em Tauri 2
+comando da própria app não é governado por `capabilities/default.json` — o arquivo
+(`:6-13`) lista permissão de plugin e `core:default`, e é disso que ele fala. Não há
+configuração que torne um comando registrado inacessível.
+
+Onde o relato acertou foi o buraco de guarda: a censo que existe
+(`todo_comando_registrado_tem_um_chamador_na_frente`, `commands.rs:4738`) caminha sobre
+a lista do `lib.rs`, então um `invoke` sem registro é **invisível** para ela. O defeito
+desse lado não é linha morta — é `command not found` na tela, no clique.
+
+### Medido antes de escrever o teste
+
+Com a regra estrita (`invoke` seguido de `(` ou `<`, nome entre aspas na mesma linha,
+caractere anterior não-identificador) num descarte de `scratch/`: **176 pedidos, um por
+nome; 176 registrados; zero nos dois sentidos.** Os 4 `invoke` que a regra rejeita são
+exatamente o `import { invoke }` da `api.ts:1` e três menções em comentário
+(`BarraDeTrabalho.tsx:10`, `PainelDeTerminal.tsx:181`, `VozDialog.tsx:126`) — sem a
+regra estrita, o import entraria como se o comando se chamasse `@tauri-apps/api/core`.
+Nenhum invoke montado em runtime e nenhum quebrado em duas linhas (`invoke(` no fim de
+linha: zero ocorrências).
+
+Ou seja: **não havia defeito hoje.** A frente é preventiva, igual à parte 1.
+
+### A guarda
+
+`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4871-4892`, fn em
+`:4894`), ao lado da que já existia, com piso medido nos três andares (registros,
+arquivos, pedidos) para que um leitor quebrado não passe verde sobre o defeito que
+existe para impedir.
+
+### Prova
+
+Um braço só, e ele isola a lacuna: um wrapper `fantasmaDaMutacao` na `api.ts:308`
+pedindo `comando_que_o_lib_nao_registra`. A nova guarda ficou vermelha nomeando comando
+e linha; a **existente passou**, tendo lido o wrapper fantasma a mais (177 em vez de
+176) sem motivo para reclamar, porque percorre só o que está registrado. As duas
+juntas cobrem os dois sentidos; nenhuma cobre o outro sozinha. A `api.ts` voltou byte
+por byte (`sha256sum -c` → `OK`, `4dcd880a…` antes e depois), e o `lib.rs` também
+(`2011caed…`).
+
+### Gates
+
+`cargo test --lib` → **1529 passed, 0 failed, 35 ignored** (10,78 s), um a mais que os
+1528 da vigésima quarta; `cargo check --all-targets` → zero avisos, zero erros;
+`npm run build` → ✓ 414 ms, chunk de entrada 121487 B ≤ teto 160000 B.
+
+### ALEGADO, não medido
+
+(1) **Não houve rodada viva nesta parte.** A guarda é de tempo de teste e nada de
+runtime mudou; o exercício dela é o `cargo test`, e dizer que a janela foi aberta seria
+emprestar peso a uma prova que não foi feita. (2) Os **eventos** não viraram guarda:
+os 19 `listen("…")` da frente foram conferidos à mão e todos são emitidos, mas sete
+parecem órfãos para uma varredura literal porque o nome viaja em `pub const`
+(`agentes.rs:65`, `ide/problemas.rs:16`, `ide/terminal.rs:21`, `ide/vigia.rs:47`,
+`ai/opencode.rs:2587`) ou em emit de duas linhas (`commands.rs:1719`). Uma guarda que
+nascesse com sete falsos positivos é uma guarda que desligam; o follow-up fica aberto.
+(3) O ponto cego declarado — invoke com nome montado em runtime — **não foi exercitado**,
+porque hoje não existe nenhum; a ausência é medida, a reação da guarda a ele não.
+(4) A metade do relato sobre o **fallback automático** não foi conferida nesta frente.
+
