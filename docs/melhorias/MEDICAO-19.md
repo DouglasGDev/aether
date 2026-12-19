@@ -258,7 +258,7 @@ Comparação explícita, rodada a rodada (**MEDIDO** vs **ALEGADO**):
 
 **O que passou de "medido" para "não mais verdadeiro":** a palavra **"recalculado"**. Os 29.777 **foram** medidos nesta máquina como **contagem de tokens** e continuam valendo como o que **entra** no laço. O que a medição de 2026-11-27 derruba é a afirmação de que isso é **recalculado inteiro a cada rodada**: no caminho ggml, numa rodada de append, **99,87 % do prompt não passou pela placa**. `ffi.rs:228` e `bancada.rs:8` já se autolimitam ("antes do cache de prefixo") e por isso **não estão errados** — estão **desatualizados como retrato do custo atual**, e é assim que devem ser lidos daqui em diante.
 
-**O que a medição não autoriza dizer (e o TEC §2.3 já avisava):** transformar isto em "o turno caiu de 29.777 para X tokens" **é extrapolação, não medição**. O laço real tem 4 rodadas, ferramentas reais, e um prompt construído pelo app com template de chat — a sonda usou **texto cru, sem template de chat** (`engine.generate` recebe `ids` do prompt puro, `engine_probe.rs:1660`) e um histórico de um mesmo bloco repetido 81×, que é o jeito do instrumento encher a janela, não a forma do laço. **ALEGADO continua sendo o valor absoluto do laço real.** O que virou MEDIDO é o **mecanismo e a sua magnitude por rodada de append**.
+**O que a medição não autoriza dizer (e o TEC §2.3 já avisava):** transformar isto em "o turno caiu de 29.777 para X tokens" **é extrapolação, não medição**. O laço real tem 4 rodadas, ferramentas reais, e um prompt construído pelo app com template de chat — a sonda usou **texto cru, sem template de chat** (`engine.generate` recebe `ids` do prompt puro, `engine_probe.rs:1667`) e um histórico de um mesmo bloco repetido 81×, que é o jeito do instrumento encher a janela, não a forma do laço. **ALEGADO continua sendo o valor absoluto do laço real.** O que virou MEDIDO é o **mecanismo e a sua magnitude por rodada de append**.
 
 **E a medição acrescentou um custo que o número pré-cache não tinha:** a rodada de append poupou 8,4 s de prefill e **gastou ~1,3 s a mais de decodificação** (2.421 ms / 108 tokens em A contra 250 ms / 11 em A rodada 1) — e, pior, **decidiu o EOS diferente do braço sem cache**. O ganho é real nos tokens; a sua tradução em tempo de parede **depende de resolver a divergência**, porque hoje o produto entrega uma resposta que não é a mesma que o caminho lento entregaria.
 
@@ -267,23 +267,23 @@ Comparação explícita, rodada a rodada (**MEDIDO** vs **ALEGADO**):
 ## 9. Acharnos que viram fato nesta máquina (com arquivo:linha, **sem correção**)
 
 ### 9.1 `apagar_de` devolve `false` no modelo de conversa principal — confirmado, e o motivo documentado estava certo
-`src-tauri/src/ai/ggml/ffi.rs:918-923` (`llama_memory_seq_rm(memoria, 0, p0, -1)`) devolve `false` para o `Ornith-1.5-9B-Q4_K_M.gguf` numa divergência 28 células antes do fim. O comentário de `ffi.rs:904-910` atribui isso à metade recorrente de um modelo híbrido (`qwen35.ssm.*`), cujo estado "só desfaz dentro dos instantâneos do último lote". **O log de carga confirma que este peso é exatamente esse caso**: `qwen35.full_attention_interval = 4`, tensores `blk.N.ssm_*` em todas as camadas (§2.2). **MEDIDO: `recorte_recusado=true`, `reused_tokens=0`, `prefixo guardado até 0` de 16.026 células ocupadas.**
+`src-tauri/src/ai/ggml/ffi.rs:1005-1011` (`apagar_de`, que fecha em `(self.memoria_seq_rm)(memoria, 0, p0, -1)` com o símbolo ligado em 611) devolve `false` para o `Ornith-1.5-9B-Q4_K_M.gguf` numa divergência 28 células antes do fim. O comentário de 986-1000 atribui isso à metade recorrente de um modelo híbrido (`qwen35.ssm.*`), cujo estado "só desfaz dentro dos instantâneos do último lote". **O log de carga confirma que este peso é exatamente esse caso**: `qwen35.full_attention_interval = 4`, tensores `blk.N.ssm_*` em todas as camadas (§2.2). **MEDIDO: `recorte_recusado=true`, `reused_tokens=0`, `prefixo guardado até 0` de 16.026 células ocupadas.**
 
 Consequência para o produto: **todo re-tentativa, edição de mensagem ou retrabalho de ferramenta no laço re-prefila 100 % do histórico.** Se o laço do app tiver re-tentativas, os 29.777 continuam sendo pagos nelas por inteiro, cache ligado ou não.
 
 **Correção a uma leitura do TEC:** o bloco 9.2 manda ir ao bloco 9.4 (Flash-attention / tipo de KV) "se aparecer `recorte_recusado`, porque o reuso estaria **barrado por falta de KV**". **Isso não é o que os números dizem.** A recusa aconteceu com a placa folgada (`15445 MiB free`, todas as 33 camadas na GPU) e com o cache ocupado em 16.026 das 16.384 células — ou seja, **não foi escassez de VRAM nem de KV**; foi a **semântica do `seq_rm` num memória híbrida**. Antes de gastar VRAM com `type_k`/`type_v`, o caminho é outro (investigar o estado recorrente). Registrado aqui; **não** reescrevi o §9.4.
 
 ### 9.2 O cache vivo muda a resposta sob argmax (o FALHOU)
-`src-tauri/src/bin/engine_probe.rs:1736-1741` detecta e o `:1606-1608` explica por que isso invalida a poupança. Reproduzido **2× em 2 execuções** (§4). O mecanismo provável está em `src-tauri/src/ai/ggml/mod.rs:209` (`prefixo_comum`, que corta em `k = prefixo comum … min(prompt.len()-1)`) — reaproveitar 15.898 células significa **não recomputá-las**, e um lote de 20 tokens sobre KV alheio não é bit a bit igual a um lote de 15.918 tokens; em `temperature=0`/argmax isso é suficiente para virar a decisão do token de parada. **Não confirmei a causa: é hipótese.** **MEDIDO: o efeito.**
+`src-tauri/src/bin/engine_probe.rs:1956-1960` detecta: a rodada do cache divergiu da régua fria cortada no mesmo ponto. O comentário de `src-tauri/src/bin/engine_probe.rs:1940-1943` é o que declara esse par como o vereditão. Reproduzido **2× em 2 execuções** (§4). O mecanismo provável está em `src-tauri/src/ai/ggml/mod.rs:209` (`prefixo_comum`, que corta em `k = prefixo comum … min(prompt.len()-1)`) — reaproveitar 15.898 células significa **não recomputá-las**, e um lote de 20 tokens sobre KV alheio não é bit a bit igual a um lote de 15.918 tokens; em `temperature=0`/argmax isso é suficiente para virar a decisão do token de parada. **Não confirmei a causa: é hipótese.** **MEDIDO: o efeito.**
 
 ### 9.3 Limitação do instrumento: ele acusa a divergência mas não mostra onde
 A gate compara `a.text != b.text` inteiros, mas imprime só os primeiros 60 caracteres (`curta`, `engine_probe.rs:1919`) e os 80 primeiros (linha 1835). O `FALHOU` literal vem truncado **nos dois lados idênticos até o corte** — é impossível, saindo do log, localizar a posição em que os textos se separam. Uma terceira execução para investigar isso estouraria o teto da tarefa. **Não corrigido.**
 
 ### 9.4 `esquecer:` não esquece
-Ver §7.2. `engine_probe.rs:1518-1598` contra `:1722-1728`. **Não corrigido.**
+Ver §7.2. As três recusas de `esquecer:` estão em `src-tauri/src/bin/engine_probe.rs:1682-1725`. **Não corrigido.**
 
 ### 9.5 A janela é preenchida em blocos inteiros, e um fixture grande aborta a sonda
-`engine_probe.rs:1640-1646` mais `cabe` (`:1840-1848`), com a margem real de ~370 tokens por bloco calculada em §2.3. **Não corrigido**; o fixture foi dimensionado para caber.
+`src-tauri/src/bin/engine_probe.rs:1639-1646` é o laço que repete o fixture até não sobrar espaço, mais a recusa `cabe` (`src-tauri/src/bin/engine_probe.rs:1840-1847`), com a margem real de ~370 tokens por bloco calculada em §2.3. **Não corrigido**; o fixture foi dimensionado para caber.
 
 ---
 
@@ -310,7 +310,7 @@ Ver §7.2. `engine_probe.rs:1518-1598` contra `:1722-1728`. **Não corrigido.**
 | Fixture | `C:\Aether AI\scratch\turno.txt`, 589 B, ~196 tokens por bloco, texto inventado, gitignored | MEDIDO |
 | Execuções | 3 no total (prefixo, esquecer, prefixo), serial, sem sobreposição | MEDIDO |
 | 29.777 / 3.023 | `src-tauri/src/ai/ggml/ffi.rs:228`, `src-tauri/src/bancada.rs:8`, `docs/melhorias/TEC.md:9-11` | ALEGADO (pré-cache, conta de tokens do app) |
-| Alvo ≥ 0,8 do histórico | `docs/melhorias/TEC.md:492`, `src-tauri/src/bancada.rs:709-716` | ALEGADO (critério do repo) |
+| Alvo ≥ 0,8 do histórico | `docs/melhorias/TEC.md:501`, `src-tauri/src/bancada.rs:709-716` | ALEGADO (critério do repo) |
 
 ---
 
@@ -398,19 +398,19 @@ C vs R: None
 
 - **`P` × `C` DIVERGE no passo 52.** Duas rotas **sem cache nenhum** (`limpar()` antes das duas, `reaproveitados=0` nas duas), com os **mesmos 15.918 ids nas mesmas posições**, differing **só** em que a `C` corta o prefill em duas chamadas de `llama_decode` onde a `A` cortaria o cache. O argmax cai em `40542` numa e `2499` na outra. No passo 52 a margem da rota fria era **0,1315** logit e o desvio entre os vetores era **L∞ = 2,54** — o ruído é ~19× maior que a margem. Não é uma dúvida: é um flip aritmético.
 - **`C` × `R` = `None` em 109 passos.** A rota do produto (cache vivo, append de verdade) bate argmax com a rota fria equivalente passo a passo até o fim. **O reaproveitamento não introduziu diferença maior que a do próprio refatiamento** — as magnitudes são da mesma ordem nos dois casos (L∞ mediana 0,42 em `C×R` contra 0,30 em `P×C`); o que mudou foi qual passo fino apareceu primeiro.
-- **A divergência NÃO começa no EOS.** Começa no passo 52. O "A parou em 108, B foi a 128" do §7.1 é o **segundo** sintoma, 56 passos depois do primeiro token trocado. A gate do `prefixo:` compara texto inteiro e imprime 60 caracteres (`engine_probe.rs:1731`), por isso o §9.3 dizia que era impossível localizar: o §9.3 está resolvido por este instrumento.
+- **A divergência NÃO começa no EOS.** Começa no passo 52. O "A parou em 108, B foi a 128" do §7.1 é o **segundo** sintoma, 56 passos depois do primeiro token trocado. A gate do `prefixo:` compara texto inteiro e imprime 60 caracteres (`src-tauri/src/bin/engine_probe.rs:1919`), por isso o §9.3 dizia que era impossível localizar: o §9.3 está resolvido por este instrumento.
 
 ### 12.5 #1 e #2 — posição e células velhas: REFUTADAS (aritmética + medida)
 
 - **#1 posição.** `reaproveitados=15898` é de fato maior que os 15.887 do prompt anterior, porque a
   rodada 1 gerou **11** tokens e `passo_interno` estende `cached` com cada lote que passa
-  (`src-tauri/src/ai/ggml/mod.rs:358`) — os 11 tokens que o modelo acabou de decodificar **são**
-  prefixo da rodada 2 (`engine_probe.rs:1691-1694` os escreve no `pergunta2`), nas posições
+  (`src-tauri/src/ai/ggml/mod.rs:375`) — os 11 tokens que o modelo acabou de decodificar **são**
+  prefixo da rodada 2 (`src-tauri/src/bin/engine_probe.rs:1854-1857` os escreve no `pergunta2`), nas posições
   15.887–15.897, exatamente as que um prefill frio lhes daria. `15887 + 11 = 15898`: bate dígito a
   dígito. **MEDIDO.**
 - **#2 células velhas.** `15898 + 20 = 15918` e `15918 + 108 = 16026` — o `16026 células ocupadas` do
   §7 é essa conta, e prova que **não sobrou nada da sequência antiga**. Pior para a hipótese: como
-  `k == cached.len()`, o `if k < self.cached.len()` de `mod.rs:403` **não entra no ramo**, então
+  `k == cached.len()`, o `if k < self.cached.len()` de `src-tauri/src/ai/ggml/mod.rs:420` **não entra no ramo**, então
   `apagar_de` / `llama_memory_seq_rm` **não é chamado na rodada que falha**. Não há ponto de retorno,
   logo não há célula além do ponto de retorno. **REFUTADA por construção, e a rota `C` (recorte zero,
   `reaproveitados=0`) reproduz o flip sozinha.**
@@ -553,7 +553,7 @@ execuções com contadores idênticos: 15.898 / 108 / Eos contra 15.918 / 128 / 
 |---|---|---|---|
 | 5 | não é argmax de verdade (defeito de instrumento) | **REFUTADA** — é argmax, os dois braços | `engine_probe.rs:1647` + `engine.rs:770`; penalidade montada do prompt, `engine.rs:846` |
 | 1 | posição dos 20 tokens recalculados | **REFUTADA** — `15887+11=15898`, posições contíguas e corretas | §12.5, corrida 1 |
-| 2 | células velhas depois do ponto de retorno | **REFUTADA** — na rodada 2 não há recorte (`k == cached.len()`); e a rodada que recorta é a que **concorda** | `mod.rs:403`; §7; corrida 5 |
+| 2 | células velhas depois do ponto de retorno | **REFUTADA** — na rodada 2 não há recorte (`k == cached.len()`); e a rodada que recorta é a que **concorda** | `src-tauri/src/ai/ggml/mod.rs:420`; §7; corrida 5 |
 | 3 | estado recorrente do híbrido | **REFUTADA como causa** — o Granite denso falha a mesma gate e o mesmo `P×C` | corrida 2a/2b. *Sobrevive como explicação da recusa do `seq_rm` (§9.1), não da divergência* |
 | 4 | flash-attention / tipo de KV | **REFUTADA como causa** — com FA off o desvio mediano é maior (0,42); `tipo_k`/`tipo_v` nunca são atribuídos | corrida 3; `ffi.rs:672-690` |
 | — | **não-associatividade do lote (`llama_decode`/ubatch) × margem fina do argmax** | **CONFIRMADA** | corrida 1 (`P×C` passo 52), 2a (`P×C` passo 78), 4 (rota `P` contra ela mesma) |

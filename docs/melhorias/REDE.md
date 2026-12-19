@@ -52,7 +52,7 @@ Duas regras importam e as duas têm teste:
 - No `Default` o `Rede` é conferido **antes** do `session_granted` (`:77-83`),
   junto com o `Destructive`: um grant não pode tornar o modo padrão menos seguro
   do que o `AutoAccept`, que já pergunta.
-  `a_confianca_da_sessao_nao_compra_a_porta_de_saida` (`:356-376`) confere isso pelo
+  `a_confianca_da_sessao_nao_compra_a_porta_de_saida` (`:628-648`) confere isso pelo
   `PermissionGate` real e ainda
   exige que o `Mutating` do mesmo conector continue `Allow` — sem essa segunda
   metade o teste não provaria que foi a rede que mudou a resposta.
@@ -126,7 +126,7 @@ escolhe para onde ir, escolhe só o que procurar.
 | o nome conferido é o nome conectado | `Motivo::SemEndereco` | `um_nome_que_s6_resolve_em_endereco_proibido_e_recusado` | tirar o filtro de `escolher_enderecos` |
 
 Escolha defendível, e ela está no doc-comment de `validar` (`web.rs:465-469`): o
-cliente roda com `redirect::Policy::none()` (`web.rs:1217`) e **este laço** segue
+cliente roda com `redirect::Policy::none()` (`web.rs:1229`) e **este laço** segue
 cada pulo, conferindo antes de conectar; e a resolução é feita à mão
 (`enderecos_usaveis`, `web.rs:519`) e amarrada ao cliente com
 `resolve_to_addrs` (`web.rs:1232`). Conferir só o nome deixaria um `/etc/hosts`
@@ -164,9 +164,9 @@ todos os outros arquivos do aplicativo.
   continua sendo a escolha explícita para desligá-la. Arquivo ilegível → `false`
   **com aviso no stderr**, sem converter corrupção em permissão. Provas:
   `sem_arquivo_a_rede_fica_ativa_por_padrao` (`web.rs:1969`),
-  `um_rede_json_quebrado_devolve_desligado_e_o_motivo` (`:1969`),
-  `a_escolha_do_arquivo_e_a_escolha_da_ferramenta` (`:1999`),
-  `ligar_e_desligar_fica_no_disco` (`:1982`, que também confere que o `.tmp` não
+  `um_rede_json_quebrado_devolve_desligado_e_o_motivo` (`:1981`),
+  `a_escolha_do_arquivo_e_a_escolha_da_ferramenta` (`:2011`),
+  `ligar_e_desligar_fica_no_disco` (`:1994`, que também confere que o `.tmp` não
   sobra).
 - `carregar` roda uma vez na abertura (`lib.rs:44-45`), antes de
   `manager.connect(local::CONECTOR)`, porque é a escolha que decide se a
@@ -174,14 +174,14 @@ todos os outros arquivos do aplicativo.
   (`state.rs:63-68`) para a tela que um dia liga o botão escrever no mesmo
   arquivo que o catálogo leu.
 - Três travas independentes: o arquivo, o catálogo (`catalogo()` →
-  `catalogo_com_rede`, `local/mod.rs:117`) e a execução (`buscar_com` cai em
+  `catalogo_com_rede`, `local/mod.rs:123`) e a execução (`buscar_com` cai em
   `buscar_na`, que recusa antes de ler argumento — chamada em `web.rs:941`, a recusa nas `:958-960`).
   `a_rede_explicitamente_desligada_recusa_a_ferramenta` (`web.rs:2055`) e
   `chamar_a_rede_pelo_nome_com_a_porta_desligada_devolve_a_recusa`
   (`local/mod.rs:529`) conferem as duas últimas;
-  `a_rede_ligada_e_a_unica_ferramenta_que_entre_e_saia_do_catalogo`
-  (`local/mod.rs:481`) confere 24 → 26 e que a diferença são as duas ferramentas
-  web.
+  `a_rede_ligada_e_a_unica_escolha_que_tira_ferramenta_do_catalogo`
+  (`local/mod.rs:667`) confere 32 → 34 e que a diferença são as duas
+  ferramentas web.
 
 ## 7. O cartão diz de onde os bytes vieram
 
@@ -194,9 +194,9 @@ montada de `hosts_permitidos()`.
 
 ## 8. As trinta e uma chaves publicadas da porta de saída
 
-`CONTRIBUTING.md:42-45` exige paridade, e `idiomas.rs:385` (`chaves_pedidas`) varre o fonte atrás de
+`CONTRIBUTING.md:46-49` exige paridade, e `idiomas.rs:645` (`chaves_pedidas`) varre o fonte atrás de
 `tr("literal")`, e o teste `toda_chave_pedida_pelo_codigo_existe_em_todo_idioma`
-(`idiomas.rs:250`) cobra texto em todo idioma. Toda frase visível desta frente sai
+(`idiomas.rs:510`) cobra texto em todo idioma. Toda frase visível desta frente sai
 por `frase()` / `erro()` (`web.rs:247-255`), que montam a chave em tempo de
 execução — a mesma saída que `campo()` e `ferramenta()` já usam para famílias
 compostas — e as trinta e uma chaves abaixo foram publicadas nas duas pastas na mesma
@@ -204,7 +204,7 @@ roda em que o texto foi escrito. A tabela é o espelho do catálogo, não um dos
 do que falta: `local/web.rs` tem a lista em `CHAVES` (`web.rs:2073`) e o teste
 `toda_chave_de_rede_tem_texto_em_todo_idioma` (`web.rs:2116`) roda e confere,
 chave por chave, que `idiomas::tem_texto` responde verdadeiro nos dois idiomas.
-Uma chave montada por `format!` cai fora da varredura de `idiomas.rs:385`, então
+Uma chave montada por `format!` cai fora da varredura de `idiomas.rs:645`, então
 `CHAVES` é o único censo que existe para esta família — e o teste é o que impede
 o censo de ficar velho. A guarda anterior, que proibia chave literal no fonte,
 foi retirada de propósito: publicada a tabela, uma chave literal é um pedido que
@@ -252,10 +252,10 @@ pareou linha por linha com `CHAVES` (`web.rs:2073-2105`) e achou `rede.cache` no
 censo do fonte sem linha no dossiê. Uma a mais, do lado da tela, e ela também está publicada:
 `efeito.saiDaMaquina` · "Sai da máquina" · "Leaves the machine". A tela conhecia
 três efeitos; hoje `src/lib/types.ts:49` declara `ToolEffect = "read-only" |
-"mutating" | "destructive" | "rede"`, `src/lib/display.ts:28-39` aponta
+"mutating" | "destructive" | "rede"`, `src/lib/display.ts:32-37` aponta
 `EFFECT_KEY.rede` para essa chave e `EFFECT_ICON.rede` para o globo, e
 `src/components/GrafoNeural.tsx:371` dá ao fio a cor `--egress` (`src/styles.css:14`,
-com `.lig-fio--rede` em `:3566` e `.lig-porta--rede` em `:3888`) em vez de deixá-lo
+com `.lig-fio--rede` em `:4051` e `.lig-porta--rede.on` em `:4373`) em vez de deixá-lo
 cair no cinza de pasta. Sem o membro novo o cartão chegava com
 rótulo vazio; o `npm run build` desta roda é verde com ele.
 
@@ -317,7 +317,7 @@ todas as mutações ativas de uma vez, e cada mutação tem o seu nome:
 
 O último par não foi uma mutação artificial: ele aconteceu de verdade durante a
 frente, quando dois comentários deste arquivo continham a forma `tr("literal")`
-e o varredor de `idiomas.rs:385` (`chaves_pedidas`) os leu como pedido de chave. A prova de que a
+e o varredor de `idiomas.rs:645` (`chaves_pedidas`) os leu como pedido de chave. A prova de que a
 paridade alcança esta frente está no vermelho que ela já causou. Com a tabela
 publicada, a guarda que existia para segurar a chave até o catálogo chegar foi
 retirada — e o que a substitui é mais forte, não menos: o varredor do catálogo
@@ -442,23 +442,23 @@ Roda nova sobre a mesma porta, escrita pelo maintenedor depois de `8f5d4ab`. O
 que mudou, com o arquivo lido:
 
 - **As fontes correm juntas.** `coletar_em_paralelo` (`local/web.rs:884`) com
-  `TETO_SIMULTANEOS = 4` (`:113`) e `PRAZO_FONTE = 12 s` por fonte (`:105`): a
+  `TETO_SIMULTANEOS = 4` (`:112`) e `PRAZO_FONTE = 12 s` por fonte (`:104`): a
   latência de uma busca deixa de ser a soma das latências, e uma fonte muda não
   segura as outras. Os três casos têm nome: `as_fontes_rodam_juntas_e_cada_uma_tem_o_prazo_dele`,
   `uma_fonte_sem_prazo_nao_segura_as_outras`, `uma_fonte_sem_endereco_nao_apaga_a_outra`.
-- **A ordem de chegada deixou de ser a ordem apresentada.** `pontuacao` (`:1072`)
-  mede cobertura da consulta, `escolher_resultados` (`:1121`) monta a lista e
-  `chave_de_url` (`:1024`) corta a URL repetida — o teto deixa de ser lote de uma
+- **A ordem de chegada deixou de ser a ordem apresentada.** `pontuacao` (`:1084`)
+  mede cobertura da consulta, `escolher_resultados` (`:1133`) monta a lista e
+  `chave_de_url` (`:1036`) corta a URL repetida — o teto deixa de ser lote de uma
   fonte só. Prova: `a_ordem_de_chegada_nao_e_a_ordem_apresentada`,
   `a_wikipedia_entra_na_lista_quando_o_duckduckgo_enche_o_teto`,
   `a_url_repetida_sai_uma_vez_e_ganha_o_resumo_que_faltava`.
 - **A consulta repetida não sai da máquina.** Cache com `TETO_DO_CACHE = 32`
-  (`:119`) e `VALIDADE_CACHE = 15 min` (`:124`), na mesma política assinada dos
+  (`:118`) e `VALIDADE_CACHE = 15 min` (`:123`), na mesma política assinada dos
   outros caches do app, e a chave é consulta + teto (`a_chave_do_cache_e_consulta_mais_teto`).
   Trocar a escolha esvazia (`mudar_a_escolha_esquece_o_que_o_cache_guardava`) e
   tudo-falhando não grava (`todas_as_fontes_falhando_recusa_e_nao_guarda_nada`).
-- **O charset foi lido, não suposto.** `JANELA_CHARSET = 2048` (`:128`),
-  `corpo_para_texto` (`:1311`) e `rotulo_charset` (`:1332`): a página sem etiqueta em
+- **O charset foi lido, não suposto.** `JANELA_CHARSET = 2048` (`:127`),
+  `corpo_para_texto` (`:1323`) e `rotulo_charset` (`:1344`): a página sem etiqueta em
   latin-1 chega com os acentos inteiros, e o UTF-8 válido continua UTF-8.
 - **Existe interruptor.** `rede_estado` (`commands.rs:3702`) e `rede_ajustar` (`commands.rs:3714`)
   gravam no mesmo `state.rede_path` que `web::carregar` lê na abertura —
@@ -467,7 +467,7 @@ que mudou, com o arquivo lido:
   do catálogo que o modelo lê. A folha é `src/components/RedeDialog.tsx`, aberta
   do menu (`AppMenu.tsx`: `rede`), lazy em `App.tsx`, e mostra só estados: o
   botão, os hosts da allowlist e quantas consultas o cache desta sessão guarda
-  (`consultas_guardadas`, `web.rs:751`). Nove chaves em `rede.*` nos dois idiomas,
+  (`consultas_guardadas`, `web.rs:757`). Nove chaves em `rede.*` nos dois idiomas,
   e `erros.redeDesligada` deixou de mandar a pessoa editar um arquivo.
 
 As portas desta roda, rodadas depois de tudo acima:
@@ -493,21 +493,21 @@ Os itens 1-12 foram escritos contra a árvore da própria roda, e o §13 contra 
 árvore de hoje — o fonte aberto na linha citada, não a memória do autor. O que
 estava velho:
 
-| ponteiro à época | hoje | o que havia na linha velha |
+| linhas à época | hoje, na árvore de 2026-12-01 | o que havia na linha velha |
 | --- | --- | --- |
-| `web.rs:460-497` (`validar`) | `web.rs:470-511` | o `Ok(())` e a chave do `Caminho` tinham ficado de fora do recorte |
-| `web.rs:448-459` (doc-comment de `validar`) | `web.rs:462-469` | 448-450 caía no corpo de `endereco_proibido` |
-| `web.rs:1484-1539` (`saida()`) | `web.rs:1564-1616` | 1618-1620 é o doc-comment de `linha_proveniencia` |
-| `commands.rs:2192`, `:2204` | `commands.rs:2249`, `:2261` | 2192 caía dentro do comando da bancada daquela árvore |
-| `mcp/servidor.rs:373-379` | `mcp/servidor.rs:380-388` | o `match` de `ferramenta.efeito` |
-| `permissions/mod.rs:273-303` | `permissions/mod.rs:318-353` | `nenhum_modo_aprova_a_rede` |
-| `permissions/mod.rs:305-323` | `permissions/mod.rs:356-376` | `a_confianca_da_sessao_nao_compra_a_porta_de_saida` |
-| `permissions/mod.rs:325-333` | `permissions/mod.rs:379-386` | `o_efeito_da_rede_serdeja_como_a_palavra_rede` |
-| `permissions/mod.rs:41-94`, `:48-54`, `:61-67`, `:68-71`, `:77-83` | cada um desceu uma linha | conferidos um a um contra a arvore desta roda: o `evaluate` comeca em `:41`, nao `:40` |
-| `src/styles.css:3500`, `:3822` | `:3566`, `:3888` | `.lig-fio--rede`, `.lig-porta--rede.on .lig-ponto` |
-| `Cargo.toml:47`, `:24` | `Cargo.toml:55`, `:32` | as linhas de `reqwest` e `tokio` |
-| `lib.rs:38-46` | `lib.rs:38` + `:44-45` + `:59-60` | `pastas.json`, `rede_path`, `geracao.json`/`adaptadores.json` |
-| `state.rs:62-67` | `state.rs:63-68` | o comentário e o campo `rede_path` |
+| 460-497 (`validar`) | `web.rs:470-511` | o `Ok(())` e a chave do `Caminho` tinham ficado de fora do recorte |
+| 448-459 (doc-comment de `validar`) | `web.rs:462-469` | 448-450 caía no corpo de `endereco_proibido` |
+| 1484-1539 (`saida()`) | `web.rs:1564-1616` | 1618-1620 é o doc-comment de `linha_proveniencia` |
+| 2192, 2204 | `commands.rs:2249`, `:2261` | 2192 caía dentro do comando da bancada daquela árvore |
+| 373-379 | `mcp/servidor.rs:380-388` | o `match` de `ferramenta.efeito` |
+| 273-303 | `permissions/mod.rs:318-353` | `nenhum_modo_aprova_a_rede` |
+| 305-323 | `permissions/mod.rs:356-376` | `a_confianca_da_sessao_nao_compra_a_porta_de_saida` |
+| 325-333 | `permissions/mod.rs:379-386` | `o_efeito_da_rede_serdeja_como_a_palavra_rede` |
+| 41-94, 48-54, 61-67, 68-71, 77-83 | cada um desceu uma linha | conferidos um a um contra a arvore desta roda: o `evaluate` comeca em `:41`, nao `:40` |
+| 3500, 3822 | `src/styles.css` 3566, 3888 | `.lig-fio--rede`, `.lig-porta--rede.on .lig-ponto` |
+| 47, 24 | `Cargo.toml:55`, `:32` | as linhas de `reqwest` e `tokio` |
+| 38-46 | `lib.rs:38` + `:44-45` + `:59-60` | `pastas.json`, `rede_path`, `geracao.json`/`adaptadores.json` |
+| 62-67 | `state.rs:63-68` | o comentário e o campo `rede_path` |
 | `web.rs` com 1561 linhas | 2688 linhas | `wc -l src-tauri/src/local/web.rs` |
 
 Quatro nomes de teste estavam quebrados no meio com um `_` no fim da linha — o
@@ -562,9 +562,9 @@ test result: FAILED. 56 passed; 1 failed; ... finished in 0.92s
 ```
 
 Cinco resultados fora da máquina depois de o turno ter morrido. O que **não** foi
-medido aqui é o teto: que os soquetes ficam abertos até `PRAZO_GERAL` de 15 s
-(`web.rs:97`) é lido do `timeout(PRAZO_GERAL, ...)` de `coletar_em_paralelo`
-(`web.rs:883`), não cronometrado contra um `Parar` apertado na tela.
+medido aqui é o teto: que os soquetes ficam abertos até `PRAZO_GERAL` de 15 s (`web.rs:96`) é
+lido do `timeout(PRAZO_GERAL, ...)` de `coletar_em_paralelo` (`web.rs:889`), não cronometrado
+contra um `Parar` apertado na tela.
 
 Um efeito colateral honesto deste mutante: é a primeira vez que a porta de saída
 responde nesta suíte com bytes reais — o §10 listava «a busca ao vivo» entre o que
@@ -622,7 +622,7 @@ sozinho.
 | A | `ate_parada` lê depois do primeiro tick | `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`: o `expect_err` de `web.rs:2902` devolvia "chegou"; `a_parada_baixa_deixa_a_viagem_chegar`: o `leu_a_parada` de `web.rs:2923` gritou «a parada nem foi olhada» |
 | B | `buscar_na` chama `coletar(&alvos, maximo, None)` | `a_parada_do_turno_chega_ato_o_coletor` (`web.rs:2941`); hoje a chamada leva a `parada` (`web.rs:997`), com a rede respondendo em 1,16 s |
 | C | `ColetorReal` sem `correndo_com_parada` | `a_parada_acendida_depois_da_entrada_corta_antes_do_soquete` — o transcript do defeito acima |
-| D | `local/mod.rs:454` passa `None` | `o_parar_do_turno_chega_a_busca_web`: `left: "A busca na web está desligada: ligue em Configurações › Rede"`, `right: "pedido cancelado"` (`local/mod.rs:778-789`) |
+| D | `local/mod.rs:454` (`web::buscar`) passa `None` | `o_parar_do_turno_chega_a_busca_web`: `left: "A busca na web está desligada: ligue em Configurações › Rede"`, `right: "pedido cancelado"` (`local/mod.rs:778-789`) |
 | E | `ate_parada` lê uma vez e dorme para sempre | `a_parada_acendida_no_meio_da_viagem_corta_a_viagem`, depois de `finished in 60.01s` — o sono de 60 s inteiro, que é a medida de «não cortou» |
 
 O mutante A é o que este arquivo errou ao escrever a correção, e ele sobreviveu ao

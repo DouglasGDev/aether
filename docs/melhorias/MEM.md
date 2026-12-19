@@ -27,10 +27,10 @@ O defeito: uma conversa cortada pelo teto LIMITE_TRECHOS no meio do laço era
 salva no índice com a prova COMPLETA. conversa_vista então a marcava como lida
 para sempre, e os trechos que faltaram nunca voltavam a ser indexados.
 
-- memoria.rs:1275 substituir_conversa ganhou o quarto parâmetro truncada: bool (:1280); a
-  FichaConversa guarda truncada (memoria.rs:549, com #[serde(default)] em :548) para o
+- src-tauri/src/ai/memoria.rs:1275 substituir_conversa ganhou o quarto parâmetro truncada: bool (:1280); a
+  FichaConversa guarda truncada (src-tauri/src/ai/memoria.rs:549, com #[serde(default)] em :548) para o
   índice antigo no disco continuar lendo, e a escrita da ficha está em :1300.
-- O scan de custódia (memoria.rs:3195, com `total_lidas` em :3228) passa truncada = prontas.len()
+- O scan de custódia (src-tauri/src/ai/memoria.rs:3195, com `total_lidas` em :3228) passa truncada = prontas.len()
   < total_lidas (:3242): só o que coube inteiro é marcado visto.
 - O caminho de leitura agora exige !truncada junto da prova, então a conversa
   truncada volta a ser trabalho no próximo turno.
@@ -44,14 +44,14 @@ conversas completas) para destravar a compilação do gate central.
 O defeito: no carregar, a checagem blob.len() == trechos.len() * dimensao * 4 era
 multiplicação sem checagem. Em release um dimensao danificado no cabeçalho fazia
 o produto embrulhar até casar com um blob curto, o índice carregava torto, e a
-fatia vetores[inicio..inicio+dimensao] (memoria.rs:1173, 1356) entrava em pânico
+fatia vetores[inicio..inicio+dimensao] (src-tauri/src/ai/memoria.rs:1173, 1356) entrava em pânico
 OOB mais tarde, por exemplo via revogar.
 
-- memoria.rs:2013 a conta virou uma cadeia checked_mul; overflow ou tamanho que
+- src-tauri/src/ai/memoria.rs:2013 a conta virou uma cadeia checked_mul; overflow ou tamanho que
   não bate devolve None — o mesmo caminho honesto de um índice que não bate
   consigo mesmo (indexar de novo).
 - Vermelho-primeiro: uma_dimensao_que_estoura_a_conta_nao_carrega
-  (memoria.rs:4054) — grava um índice de três peças, mente uma dimensão gigante
+  (src-tauri/src/ai/memoria.rs:4054) — grava um índice de três peças, mente uma dimensão gigante
   (1 << 62) com blob vazio (a colisão que embrulhava para zero) e exige None.
 
 ## FEITO — M1 [HIGH] estado() não congela a UI durante a varredura
@@ -63,19 +63,20 @@ varredura inteira — a mesma classe da UI congelada do task #40, agora pelo lad
 memória. A primeira metade da correção foi o espelho; a outra metade — o guard por
 varredura inteira — ficou aberta até 2026-12-01 e está na seção abaixo.
 
-- memoria.rs:2534 InfoMotor é um espelho pequeno e estável dos fatos do motor
+- src-tauri/src/ai/memoria.rs:2534 InfoMotor é um espelho pequeno e estável dos fatos do motor
   carregado (dispositivo, na_placa, agrupamento, dimensao, lote), guardado em
-  info_motor: RwLock (memoria.rs:2623, init em 2673).
-- memoria.rs:2841 o espelho é escrito dentro de carregado() (memoria.rs:2824) — o
+  `info_motor: RwLock` está em `src-tauri/src/ai/memoria.rs:2629`, init na `:2679`.
+- src-tauri/src/ai/memoria.rs:2847 o espelho é escrito dentro de `carregado()` (`src-tauri/src/ai/memoria.rs:2830`) — o
   único lugar onde um codificador entra no motor — sob o mesmo guard. Ordem de lock
   carregado antes de info_motor; como estado() só lê info_motor, não há ciclo.
-- memoria.rs:2699 (dentro de `ajustar`, :2692) e :2772 (dentro de `soltar`, :2762) —
+- src-tauri/src/ai/memoria.rs:2705 (dentro de `ajustar`, `:2698`) e `:2778` (dentro de `soltar`, `:2768`) —
   os dois pontos de descarga (troca de codificador e
   soltar) limpam o espelho junto, para ele nunca mentir.
-- memoria.rs:3573 estado() lê o espelho (trava_leitura em :3580) e nunca encosta em carregado.
+- src-tauri/src/ai/memoria.rs:3607 `estado()` lê o espelho (`trava_leitura` na `:3614`) e nunca encosta em
+  `carregado`.
 
 Vermelho-primeiro medido: o_estado_nao_espera_o_motor_da_varredura
-(memoria.rs:4085) segura o lock do motor como um vetor em curso faz e exige que
+(src-tauri/src/ai/memoria.rs:4135) segura o lock do motor como um vetor em curso faz e exige que
 estado() devolva em até 500 ms. Confirmado vermelho com o lock do motor de volta em
 estado() (panico programado por recv_timeout) e verde com o espelho. O gate
 central rodou 499/0 depois de retirar a injeção de prova.
@@ -89,40 +90,42 @@ motor para *responder* era recusado, não esperado. `buscar_com_notas` devolvia
 durante um índice não lembrava de nada: o "quando atinge, interfere em outros chats"
 era este gate, e ele era pior num hardware sem placa, onde embutir é mais lento.
 
-- memoria.rs:2521 `Motor` é o que se descobre do codificador antes de contar vetor
+- src-tauri/src/ai/memoria.rs:2521 `Motor` é o que se descobre do codificador antes de contar vetor
   (ids, dimensao, agrupamento). O `ids` é o pino: `carregado()` pode trocar de
   codificador entre duas aquisições, e um índice com vetores de dois modelos não é
   um índice — é ruído comparado.
-- memoria.rs:2857 `motor()` lê e devolve o lock; memoria.rs:2875 `com_motor()`
+- src-tauri/src/ai/memoria.rs:2863 `motor()` lê e devolve o lock; src-tauri/src/ai/memoria.rs:2881 `com_motor()`
   empresta o codificador por uma unidade de vetor e recusa (`erros.memoriaTrocouModelo`,
-  `locales/pt-BR.json:1188`) quando o pino não bate; memoria.rs:2891 `pecas_do()`
-  fatia sob o mesmo empréstimo e memoria.rs:2897 `embeber()` conta um vetor.
+  `locales/pt-BR.json:1713`, mesma linha no `en-US`) quando o pino não bate;
+  src-tauri/src/ai/memoria.rs:2897 `pecas_do()`
+  fatia sob o mesmo empréstimo e src-tauri/src/ai/memoria.rs:2903 `embeber()` conta um vetor.
 - Os quatro laços que seguravam o guard passaram a tomar o motor peça por peça:
-  `varrer_e_embutir` (memoria.rs:3697, :3782, :3796) com o histórico e a base no fim
-  (:3835, :3841), `fundir_conversas` (memoria.rs:3152 → `escrever_conversas`
-  :3195, :3218, :3234) e `sincronizar_base` (memoria.rs:3456 → `escrever_notas`
-  :3501, :3523, :3531). Os dois helpers perderam o parâmetro `carregado: &mut
+  `varrer_e_embutir` (`src-tauri/src/ai/memoria.rs:3713`) toma o motor por peça na `:3826` e na `:3840`, e no
+  fim leva o histórico e a base (`:3885`, `:3891`); `fundir_conversas` (`src-tauri/src/ai/memoria.rs:3157` →
+  `escrever_conversas` `:3229`, com a peça lida na `:3252` e o vetor contado na `:3268`);
+  `sincronizar_base` (`src-tauri/src/ai/memoria.rs:3453` → `escrever_notas` `:3535`, com a `:3557` e a `:3565`).
+  Os dois helpers perderam o parâmetro `carregado: &mut
   Carregado`, e com ele a razão de existirem separados: quem segurava o lock e
   chamava `carregado()` de novo morria ali, porque o mutex não é reentrante.
-- memoria.rs:3274 a busca não pergunta mais por `esta_indexando()`. O que ela
+- src-tauri/src/ai/memoria.rs:3292 `buscar_com_notas` não pergunta mais por `esta_indexando()` (`:2715`). O que ela
   responde é o snapshot publicado, que a varredura renova a cada `SALVAR_A_CADA`
-  arquivos (:3813) — o que ela ainda não leu está fora, e é para isso que o varrer serve.
-- As recusas que não eram lock ficaram: `apagar` (memoria.rs:2738) e `soltar`
-  (:2767) não apagavam/descarregavam no meio de uma leitura de pesos, `revogar`
-  (:3025) devolve 0 porque a própria varredura reterá o que saiu da lista, e
-  `fundir_conversas` (:3124) e `sincronizar_base` (:3431) cedem o índice à
+  arquivos (`:3857`) — o que ela ainda não leu está fora, e é para isso que o varrer serve.
+- As recusas que não eram lock ficaram: `apagar` (src-tauri/src/ai/memoria.rs:2743) e `soltar`
+  (`:2768`) não apagavam/descarregavam no meio de uma leitura de pesos, `revogar`
+  (`:3032`) devolve 0 porque a própria varredura reterá o que saiu da lista, e
+  `fundir_conversas` (`:3161`) e `sincronizar_base` (`:3465`) cedem o índice à
   varredura, que o regrava no fim.
-- memoria.rs:3792 o *Parar* agora é obedecido no meio de um arquivo: o laço de peças
-  verifica `cancelado` antes de cada vetor e sai por `'varredura` (:3758) sem chamar
-  `adicionar`, então o arquivo volta inteiro na próxima varredura — a assinatura dele
-  não foi gravada.
-- memoria.rs:2633 a ordem declarada continua `escritores → carregado → indice`, com
+- src-tauri/src/ai/memoria.rs:3836 o *Parar* agora é obedecido no meio de um arquivo: o laço de peças
+  verifica `cancelado` antes de cada vetor e sai por `break 'varredura` (`:3838`) sem
+  chamar `adicionar` (`:3843`), então o arquivo volta inteiro na próxima varredura — a
+  assinatura dele não foi gravada.
+- src-tauri/src/ai/memoria.rs:3165 a ordem declarada continua `escritores → carregado → indice`, com
   uma diferença: o carregado agora é tomado por peça, não por trabalho inteiro.
 
-Vermelho-primeiro: `a_busca_responde_enquanto_a_varredura_corre` (memoria.rs:4125)
+Vermelho-primeiro: `a_busca_responde_enquanto_a_varredura_corre` (src-tauri/src/ai/memoria.rs:4175)
 declara a varredura em curso e exige que `buscar` atravesse o estado de `ocupado` e
 responda pelo que falta de verdade — nenhum codificador instalado. Vermelho medido
-com o gate de volta em memoria.rs:3274: o erro devolvido era "a memória está
+com o gate de volta em src-tauri/src/ai/memoria.rs:3292: o erro devolvido era "a memória está
 indexando as pastas agora". Verde sem ele.
 
 O que continua sem medição é o prazo do empréstimo — "a busca espera no máximo o
@@ -142,10 +145,10 @@ Um `indice.json` truncado virava lista vazia e cada `<id>.json` — que existe
 sozinho, com mensagens, título e resumo — ficava órfão: a pessoa abre o app e
 some o histórico inteiro, sem erro nenhum.
 
-- conversas.rs:215 `reconstruir_indice` percorre a pasta, lê cada conversa e
+- conversas.rs:233 `reconstruir_indice` percorre a pasta, lê cada conversa e
   refaz a ficha (título, datas, ordem por `atualizada`).
-- conversas.rs:251 o parse do sumário virou `match`: `Ok` usa o índice (:252), `Err`
-  reconstrói do disco (:253). O sumário é cache, não fonte da verdade — quem manda é o
+- conversas.rs:269 o parse do sumário virou `match`: `Ok` usa o índice (:270), `Err`
+  reconstrói do disco (:271). O sumário é cache, não fonte da verdade — quem manda é o
   arquivo da conversa.
 
 Vermelho-primeiro: `um_sumario_corrompido_nao_apaga_as_conversas`
@@ -186,18 +189,18 @@ escritores concorrentes liam a mesma cópia e o último publicar ressuscitava no
 disco e na memória o trecho que o primeiro acabou de apagar — inclusive o de uma
 pasta revogada.
 
-- memoria.rs:2636 `escritores: Mutex<()>` no `Custodio`.
-- memoria.rs:2997 `escrever_indice` é o único caminho de escrita fora da
-  varredura: trava (:3001) → lê → muda → grava → publica.
-- memoria.rs:3029 `revogar` passou a usar o helper; memoria.rs:3123
-  `fundir_conversas` segura a mesma trava do ler-cópia ao publicar (:3133).
+- src-tauri/src/ai/memoria.rs:2642 guarda `escritores: Mutex<()>` no `Custodio`.
+- src-tauri/src/ai/memoria.rs:3003 `escrever_indice` é o único caminho de escrita fora da
+  varredura: trava (`:3007`) → lê → muda → grava → publica.
+- src-tauri/src/ai/memoria.rs:3030 `revogar` passou a usar o helper; src-tauri/src/ai/memoria.rs:3157
+  `fundir_conversas` segura a mesma trava do ler-cópia ao publicar (`:3167`).
 - Ordem declarada: `escritores → carregado → indice`. A varredura não pega
   `escritores` — ela já é exclusiva por `ocupado`, e os escritores se recusam
-  enquanto ela corre (`revogar` :3025 e `fundir_conversas` :3124 devolvem 0 antes
+  enquanto ela corre (`revogar` :3032 e `fundir_conversas` :3161 devolvem 0 antes
   de tomar a trava), então os dois conjuntos nunca se encontram na mesma trava. É
   por isso que a correção certa é a trava nova, não alargar a existente.
 
-Vermelho-primeiro: `dois_escritores_do_indice_nao_se_atropelam` (memoria.rs:4245)
+Vermelho-primeiro: `dois_escritores_do_indice_nao_se_atropelam` (src-tauri/src/ai/memoria.rs:4295)
 semeia três arquivos, e por 150 rodadas solta dois `escrever_indice` concorrentes
 apagando arquivos diferentes, exigindo que sobre só o terceiro. Verde: 0
 perdidas. Vermelho medido com a trava retirada (sozinha, sem ela): 150 de 150
@@ -220,8 +223,8 @@ durante a pendura.
 - download.rs:253 `vigiar_cancelamento` e download.rs:539: a espera por chunk
   virou `tokio::select!` contra o cancelamento, que devolve `Cancelled` no meio
   da espera por bytes (:541, com o `stream.next()` ao lado em :540).
-- download.rs:1035 `Pedida::Silenciar { bytes }` no servidor de teste: anuncia o
-  corpo inteiro, entrega `bytes` e então silencia com a conexão aberta, sem
+- download.rs:1118 a variante `Silenciar { bytes }` do servidor de teste: anuncia
+  o corpo inteiro, entrega `bytes` e então silencia com a conexão aberta, sem
   fechar. É o corpo que para depois que o `connect_timeout` já passou.
 
 Vermelho-primeiro medido (os dois verdes acima, cada um com o guard retirado):
@@ -229,7 +232,7 @@ Vermelho-primeiro medido (os dois verdes acima, cada um com o guard retirado):
   `select!`, o download ficou pendurado e o veredito de 5 s do próprio teste
   disparou — "o *Parar* não respondeu durante o silêncio".
 - `um_corpo_que_silencia_vira_falha_retentavel_pelo_read_timeout`
-  (download.rs:1404): sem o `.read_timeout` da produção, o download ficou
+  (download.rs:1487): sem o `.read_timeout` da produção, o download ficou
   pendurado e o veredito de 10 s disparou. Com ele, cada silêncio vira uma
   pedida e a retentativa para no número de tentativas, sem publicar nada.
 

@@ -21,9 +21,9 @@ O deadlock **original** de status já estava mitigado: `ai_status` lê `janela` 
 lock do motor. O risco **remanescente** e concreto era outro:
 
 - `conversa_nova` / `conversa_abrir` / `conversa_apagar` eram comandos
-  **síncronos** (correm na thread da janela) e faziam um check `is_busy`
-  (`commands.rs:806,830,851` antes da mudança) seguido de `esquecer()`
-  (`commands.rs:821,836,858`), que tomava `loaded.lock()` bloqueante
+  **síncronos** (correm na thread da janela) e faziam um check `is_busy` (linhas 806, 830 e
+  851 de `commands.rs`, antes da mudança), seguido de `esquecer()` (821, 836, 858), que tomava
+  `loaded.lock()` bloqueante
   (`state.rs:359-363` antes: `self.loaded.lock().expect(…)`).
 - TOCTOU: o comando via `is_busy == false`, um `chat_send` começava nesse gap
   (`begin()` → `acquire()` segura o motor), e o `esquecer()` seguinte esperava o
@@ -159,7 +159,7 @@ existe; I6 quebra a agulha `acquire(`.
 - `commands.rs`: os três comandos de conversa, `chat_send` (`begin`→`spawn_blocking`
   →`run_chat_turn`→`end`), `run_chat_turn` (acquire/run_turn/gate sob o guard),
   `ai_status` (lê cache), `bancada_rodar` (mesmo portão `begin`).
-- `conversas.rs:203,228,249,325`: `estado`/`criar`/`abrir`/`apagar` devolvem
+- `conversas.rs:276,301,346,491`: `estado` devolve `Estado` e `criar`/`abrir`/`apagar` devolvem
   `anyhow::Result` (o `?` dentro da closure compõe com `troca_exclusiva`).
 - `idiomas.rs:122-133`: `tr` cai na própria chave quando ausente — a chave nova
   não quebra a paridade nem o gate; `reset` em `engine.rs:809` limpa o motor `ggml`.

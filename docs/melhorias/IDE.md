@@ -91,7 +91,7 @@ Nenhum comando da IDE fala com `std::fs` por conta própria: todo caminho passa 
 [`Pastas::resolver`](file:///C:/Aether%20AI/src-tauri/src/local/pastas.rs#L149)
 (`pastas.rs:149`), o mesmo portão das ferramentas do assistente, e a pasta só entra na
 lista quando alguém a concede por [`Pastas::conceder`](file:///C:/Aether%20AI/src-tauri/src/local/pastas.rs#L98)
-(`pastas.rs:98`) — que é o que `ide_abrir` faz (`commands.rs:3931`). Abrir um projeto na
+(`pastas.rs:98`). É o que `ide_abrir` faz (`commands.rs:3931`) — abrir um projeto na
 IDE é o ato de conceder aquela pasta; nada mais na máquina fica alcançável pela tela.
 
 Toda escrita vai por [`arquivos::escrever_atomico`](file:///C:/Aether%20AI/src-tauri/src/local/arquivos.rs#L540)
@@ -115,16 +115,17 @@ cache da busca devolveria linha de arquivo que não existe mais.
 barulho do mesmo jeito. O sinal `mostrar_ignoradas` devolve o barulho com a marca visível,
 que é o que M-I3 mede (§10).
 
-`ler` (`arvore.rs:179`) recusa o que não cabe: `TETO_DE_ABERTURA` = 4 MiB
-(`arvore.rs:49`). Um `package-lock.json` de 127 kB abre; um dump de 2 GB não abre, e a tela
+`ler` (`arvore.rs:179`) recusa o que não cabe. O teto é `TETO_DE_ABERTURA` = 4 MiB, a constante
+em `arvore.rs:49`. Um `package-lock.json` de 127 kB abre; um dump de 2 GB não abre, e a tela
 recebe o motivo em vez de um editor girando. E devolve `somenteLeitura`: o projeto de onde o
-aplicativo roda abre para leitura (`arvore.rs:829`), porque o editor que esta frente abriu
+aplicativo roda abre para leitura (`arvore.rs:211`), porque o editor que esta frente abriu
 não é licença para o assistente reescrever a própria fonte.
 
 `carimbo` (`arvore.rs:563`) devolve o `mtime`-em-milissegundos do arquivo, e é por ele que
-a IDE sabe que alguém de fora mexeu: as abas sujas e as em conflito saem contadas na barra
-(`Ide.tsx:501`, `:848`), e o dono vê o disco contradizendo a tela em vez de perder a edição
-por cima.
+a IDE sabe que alguém de fora mexeu: as abas sujas saem contadas na barra
+(`Ide.tsx:819-820`, `:1302`), as em conflito acendem a fita que oferece reler ou manter o
+meu (`:1031-1042`), e o dono vê o disco contradizendo a tela em vez de perder a edição por
+cima.
 
 ## 4. A busca é do projeto, não do modelo
 
@@ -200,7 +201,7 @@ prova que os três testes da regra estão acordados.
 
 `estado` marca cada linha com a origem — `I` no índice, `W` no trabalho, `?` no nunca visto —
 e a linha da lista não abre texto pintado à mão: `abrirDiff` (`Ide.tsx:576`) pede os dois
-lados e monta uma aba `diff:<caminho>:<base>` (`Ide.tsx:353`). A regra é uma só, e ela é a
+lados e monta uma aba `diff:<caminho>:<base>` (`Ide.tsx:581`). A regra é uma só, e ela é a
 razão de existir da coluna da esquerda:
 
 | linha | o diff que o git contou | coluna esquerda | coluna direita |
@@ -218,7 +219,7 @@ sobre um `1` commitado, `Indice` responde `2\n` e `Cabeca` continua respondendo 
 (§10) troca os dois e é exatamente aí que a suíte vai ao vermelho.
 
 A porta é uma por base: `git_original` (`commands.rs:4238`, registrado em `lib.rs:355`),
-`api.gitOriginal(caminho, base)` (`api.ts:223`) e
+`api.gitOriginal(caminho, base)` (`src/lib/api.ts:247`) e
 `BaseDoOriginal = "cabeca" | "indice"` (`types.ts:1723`). Do lado da tela, `lerDiff`
 (`Ide.tsx:308-343`) pede base, diff e arquivo em paralelo: o carimbo e o `somenteLeitura`
 vêm do `arquivo_abrir` da §2 e da §3, o `binario` vem do `show`, e o texto que não tem linhas
@@ -256,14 +257,14 @@ leria como projeto quebrado, por isso `npx.cmd` (`cfg!(windows)`).
 `rodar` (`problemas.rs:450`) solta o processo e entrega a colheita a `colher` (`:390`), que lê
 stdout e stderr **ao mesmo tempo** — o stderr numa thread própria, porque os dois tubos do Windows
 têm dezenas de quilobytes e um `cargo check` grande passa disso só de JSON (§19.2) — e emite o
-evento `ide-problemas` (`problemas.rs:16`) com `Corrida` (`:108`) dentro: `andamento` com o
+evento `ide-problemas` (`problemas.rs:16`), com o corpo `Corrida` (`problemas.rs:108`) dentro: `andamento` com o
 que já foi traduzido, `pronto` com o código de saída e com o veredito de `sem_laudo` (`:123`).
 A lista cresce enquanto o compilador
 trabalha — é por isso que um `cargo check` de um minuto não é uma tela parada.
 `ler_cargo` (`:139`) entende o JSON do `--message-format=json`, com o `span` primário
 mandando sobre os filhos; `ler_tsc` (`:197`) entende `file(line,col): error TSxxxx: texto`;
 `ler_linha` (`:227`) escolhe o analisador pelo portador, e nada que não se encaixe vira
-linha na lista (o teste `texto_solto_na_saída_nao_vira_problema`, `:571`, fecha isso). Uma
+linha na lista (o teste `texto_solto_na_saída_nao_vira_problema`, `:647`, fecha isso). Uma
 linha clicável que levasse a posição errada custaria uma edição no lugar errado.
 
 ## 8. A tela, ao lado da conversa
@@ -337,7 +338,7 @@ módulo isolado (`cargo test --lib ide::git`): 20 testes, 1 vermelho.
 | **M-I1** | o `continue` dos cabeçalhos em `contar_linhas` (`git.rs:398-400`) | `contar_nao_confunde_cabeçalho_com_conteúdo`, `git_real_roda_e_a_tela_lê_o_que_ele_fez`, `um_arquivo_novo_entra_todo_somado` — 3 vermelhos, 65 verdes |
 | **M-I2** | o corte em `LARGURA_DA_PREVIA` (`busca.rs:139-142`) | `a_previa_de_uma_linha_enorme_e_cortada_e_marcada` — 1 vermelho, 67 verdes |
 | **M-I3** | `eh_ignorada` virando sempre falsa (`arvore.rs:80`) | `um_nivel_da_arvore_vem_pastas_primeiro_e_sem_o_barulho`, `mostrar_ignoradas_devolve_o_barulho_com_o_sinal_ligado`, `o_seletor_de_arquivos_prioriza_o_nome_e_o_comeco`, `node_modules_so_entra_quem_pediu` — 4 vermelhos, 64 verdes |
-| **M-I4** | `Cargo.toml` conferido depois de `tsconfig.json` (`problemas.rs:58-63`) | `a_raiz_decide_quem_é_chamado` — «o portador compilado manda sobre o interpretado», `left: Some(Tsc)`, `right: Some(Cargo)` em `problemas.rs:541` (re-derivado em 2026-12-15 no fim da passada da pintura; `:475` e `:465` eram as linhas de antes, quando o arquivo tinha 900 linhas). **Não pegou de primeira**: ver o texto abaixo |
+| **M-I4** | `Cargo.toml` conferido depois de `tsconfig.json` (`problemas.rs:58-63`) | `a_raiz_decide_quem_é_chamado` — «o portador compilado manda sobre o interpretado»: o `assert_eq!` com `Portador::Cargo` em `problemas.rs:541` dizia `left: Some(Tsc)`, `right: Some(Cargo)` (re-derivado em 2026-12-15 no fim da passada da pintura; `:475` e `:465` eram as linhas de antes, quando o arquivo tinha 900 linhas). **Não pegou de primeira**: ver o texto abaixo |
 | **M-I5** | o degrau `pwsh` de `casca` (`terminal.rs:79`) | `casca_escolhe_o_powershell_moderno` — 1 vermelho, 67 verdes |
 | **M-I6** | o `truncate(TETO_RECENTES)` (`projeto.rs:108`) | `recentes_nao_passam_do_teto` — 1 vermelho, 67 verdes |
 | **M-I7** | os dois prefixos de `Base` trocados em `original` (`git.rs:365-366`): cabeça virou `":caminho"` e índice virou `"HEAD:caminho"` | `git_real_roda_e_a_tela_lê_o_que_ele_fez` — `assertion \`left == right\` failed: encenado é o índice, que já levou o 2`, `left: "1\n"`, `right: "2\n"` em `git.rs:751` — 1 vermelho, 19 verdes. Revertido pelo backup, o `sha256sum` voltou `42905a46…a14a98` e o módulo fechou `20 passed; 0 failed` |
@@ -472,7 +473,7 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
   outro processo», os error 32), e um wrapper com exit 0 não prova nada. Na passada anterior,
   duas corridas feitas *junto* com `npm run build` — erro meu, os dois no mesmo bloco paralelo —
   devolveram um vermelho nomeado `mcp::execucao::tests::o_parar_derruba_o_processo_do_comando`
-  ([`execucao.rs:1007` na forma daquele dia](file:///C:/Aether%20AI/src-tauri/src/mcp/execucao.rs#L1007) — hoje o mesmo teste mora em `:1005`
+  ([`execucao.rs:1007` na forma daquele dia](file:///C:/Aether%20AI/src-tauri/src/mcp/execucao.rs#L1007) — hoje o mesmo teste mora em `:1628`
   e não tem mais essa régua, ver a décima segunda leitura de `MCP.md`): ele dava ao Parar 120 ms
   de antecedência contra um `ping -n 2` escrito com `>nul` — e `ping` de loopback com `>nul` leva ~0,13 s,
   medido no tubo; a marca nascia antes da parada, então o verde dependia de o `spawn_blocking` atrasar, e
@@ -603,9 +604,9 @@ formato que o `cargo fmt` da casa escreve — significava que cada linha digitad
 trabalho de novo para o formatter. `recuoDoArquivo` (`EditorDeCodigo.tsx:202`) faz o que o VS Code
 faz com `editor.detectIndentation` ligado, que é o padrão dele: as mil primeiras linhas do documento
 são olhadas, uma linha da frente com aba é aba, e sem aba o divisor comum das larguras é a unidade,
-entre dois e oito; sem linha indentada nenhuma, o idioma responde (`POR_IDIOMA` em `:179` — quatro
+entre dois e oito; sem linha indentada nenhuma, o idioma responde (`POR_IDIOMA` em `:187` — quatro
 para Rust/Python/Java/C#/C/PHP, aba para Go, dois para o resto). Entra no estado da aba no momento em
-que ela monta (`:359`, `:371`) e não depois: trocar o recuo no meio de uma edição jogaria fora o
+que ela monta (`:478`, `:491`) e não depois: trocar o recuo no meio de uma edição jogaria fora o
 desfazer de quem digita.
 
 **As teclas.** O mapa de casa já trazia metade do VS Code — Alt+seta move linha, Alt+Shift+seta
@@ -636,7 +637,7 @@ novo, então o segundo cursor inseria cinco caracteres dentro do recuo da linha 
 espaço em dois (`"             "` em cima de `"   amostra * 2"`). O deslocamento agora entra só no
 ponteiro, que é a coordenada do documento de depois.
 
-**A precedência na janela.** `App.tsx:521` ganha o `if (e.defaultPrevented) return;` que
+**A precedência na janela.** `App.tsx:543` ganha o `if (e.defaultPrevented) return;` que
 `src/lib/teclado.ts:13` já usa: o handler global de mosaicar a janela escuta no `document`, depois do
 editor, e o `preventDefault` do CodeMirror não detém a propagação — Ctrl+Alt+↑ no editor acrescentava
 o cursor **e** encostava a janela num canto, as duas coisas ao mesmo tempo. A régua da casa é o
@@ -775,15 +776,17 @@ regras saem do núcleo e não da tela:
 pode, porque o cursor muda a cada pedido e mudar os primeiros tokens derruba o cache de prefixo da
 conversa inteira — a lentidão que `session.rs` já documenta para a memória. Por isso ele vai pelo
 mesmo trilho dela, colado no último pedido: `colado_no_pedido`
-([`commands.rs:332-337`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L332)), IDE primeiro e memória
-depois, entregue em `memoria:` (`:2534`). O histórico gravado não muda. Só o pedido digitado traz o
-contexto (`chat_send`, `:1650`): a agenda, a fila e o agente de fundo passam `None` em
-`lancar_turno` (`:1825`), porque não são a pessoa olhando para um arquivo.
+([`commands.rs:335-342`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L335)), IDE primeiro e memória
+depois, entregue em `memoria:` (`:2536-2539`). O histórico gravado não muda. Só o pedido
+digitado traz o contexto (`chat_send`, `:1631-1635`): a agenda, a fila e o agente de fundo
+passam `None` em `lancar_turno` (`:1819-1821`), porque não são a pessoa olhando para um
+arquivo.
 
 **A tela.** O editor relata a seleção principal (`EditorDeCodigo.tsx:452`) e ganhou **Ctrl+Alt+I**,
 o «abrir o chat» do VS Code, que leva o foco à barra de pedido (`:410`; `IntentBar.tsx:170`). A IDE
-monta o contexto (`Ide.tsx:252-266`) e o entrega a um `ref` do `App` (`App.tsx:200`) — um `setState`
-lá a cada tecla repintaria a conversa inteira —, que vai no envio (`App.tsx:1895`); ao desmontar, a
+monta o contexto (`Ide.tsx:252-266`) e o entrega ao `contextoIde` (`App.tsx:203`), um ref e não
+um estado: um estado a cada tecla repintaria a conversa inteira. O contexto vai no envio
+(`App.tsx:1911`); ao desmontar, a
 IDE zera o ref (`Ide.tsx:267`), então fora do palco dela nada vai junto. A seleção carrega a aba de
 onde veio: o editor da aba nova não emite nada ao nascer, e a seleção da anterior iria ao modelo
 como se fosse desta. Na barra de estado, um interruptor com `aria-pressed` diz o que o assistente vê
@@ -861,10 +864,10 @@ próprio, 4.096 tokens (`:24`) — o `max_tokens` das Escalas é de conversa (90
 linhas reescritas no meio — e parada no marcador de turno; `extrair` (`:70`) pega o primeiro bloco
 cercado (uma cerca aberta e nunca fechada vale até o fim; uma crase dentro do código não fecha) e
 faz a quebra de linha final seguir a do trecho original, senão toda proposta comeria ou acrescentaria
-uma linha na emenda. O comando `ide_editar` (`commands.rs:2754`) reserva o motor como um turno e vai
+uma linha na emenda. O comando `ide_editar` (`commands.rs:2759`) reserva o motor como um turno e vai
 **direto no motor local**, mesmo com a rota do `opencode` escolhida: um trecho curto sem ferramentas
 pelo agente de fora custaria dezenas de segundos (§11 do `ROTA.md`). O modelo é o que já está na
-placa, senão o fixado nas Escalas, senão o menor completo (`modelo_para_ferramenta`, `:2682`) —
+placa, senão o fixado nas Escalas, senão o menor completo (`modelo_para_ferramenta`, `:2792`) —
 trocar pesos para reescrever cinco linhas seria o pedido mais caro do dia.
 
 ### 17.1 Provas

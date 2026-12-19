@@ -6,10 +6,10 @@ Nenhum `locales/*.json`, nenhum `README.md`, nenhum `.rs`, nenhum outro
 componente foi editado. Nenhum app aberto, nenhuma GUI, nenhum engine-probe.
 
 O contrato de trabalho tem sete itens. Seis são a lista de follow-ups de
-`docs/melhorias/FRONT.md:114-132` (prosa, marca, tooltip, `ResizeObserver`,
+`docs/melhorias/FRONT.md:129-165` (prosa, marca, tooltip, `ResizeObserver`,
 poda de `requests`, exports mortos); o sétimo, o code-splitting, vem de
-`PLANO.md:217` ("Chunk JS >500 kB") — a lista de `FRONT.md` não o contém, e o
-sétimo item daquela lista (F16, `FRONT.md:133-136`, maquinaria de Job/slider
+`PLANO.md:300` ("Chunk JS >500 kB") — a lista de `FRONT.md` não o contém, e o
+sétimo item daquela lista (F16, `FRONT.md:166-170`, maquinaria de Job/slider
 duplicada) não é desta frente. Todos os sete estão fechados abaixo; dois
 ficaram com a metade que pertence a outro dono de arquivo pendente (FU1: a
 chave de locale que ficou órfã; FU6: os comandos Rust que continuam expostos
@@ -26,7 +26,7 @@ sem chamada na frente).
 - **`npm run build` rodado três vezes**, na ordem abaixo, cada saída colada ao
   pé da letra em FU7: ANTES (baseline da árvore de `HEAD`), MEIO (só o import
   dinâmico, sem agrupamento) e DEPOIS (config final). O `tsc` faz parte do
-  build (CONTRIBUTING:14 "tipo quebrado é teste quebrado") e passou nas três.
+  build (`CONTRIBUTING.md:18` "tipo quebrado é teste quebrado") e passou nas três.
 - Red-first do único item com gate numérico (FU7): o vermelho medido é o aviso
   `Some chunks are larger than 500 kB` com `index-*.js = 621,93 kB`; ele
   **persistiu** no passo do meio (`543,44 kB`, ainda com aviso) e só sumiu no
@@ -41,37 +41,37 @@ sem chamada na frente).
 
 ---
 
-## FU1 — prosa embaixo do campo (era F7, `FRONT.md:116-117`)
+## FU1 — prosa embaixo do campo (era F7, FRONT.md linhas 116-117)
 
 **Antes (medido):** `git grep -n "catalogoNota" HEAD -- src` →
 `HEAD:src/components/ServerDialog.tsx:199: <p className="sheet-hint">{t("servidores.catalogoNota")}</p>`.
 
-**Depois:** a linha saiu. `src/components/ServerDialog.tsx:198-199` agora é
+**Depois:** a linha saiu. `src/components/ServerDialog.tsx:456-457` agora é
 
 ```tsx
-198        <p className="sheet-sep">{t("servidores.catalogo")}</p>
-199        <ul className="server-rows">
+456        <p className="sheet-sep">{t("servidores.catalogo")}</p>
+457        <ul className="server-rows">
 ```
 
-**Por quê:** `catalogoNota` é frase explicativa
-(`locales/pt-BR.json:190` "Instalados pelo Aether nesta máquina, sem serviço de
-terceiro."), e o achado registrado diz exatamente isso — `FRONT.md:116-118`:
-"é texto explicativo, não controle/estado. Avaliar remoção ou conversão em
-estado", com a ressalva de que os `sheet-note` de estado vazio são estado
-legítimo. O contrato deste lote é a lista de follow-ups, e nela a tela fica com
-controles e estado; o caminho e o passo-a-passo vivem no README. A alegação já
-está no README, que é o lugar dela: `README.md:3-5` — "não há chamada a serviço
-de terceiros em nenhum caminho de execução". Remover a linha não perdeu
-informação; removeu a duplicação dela no lugar errado. O `sheet-sep` de cima
+**Por quê:** `catalogoNota` dizia "Instalados pelo Aether nesta máquina, sem
+serviço de terceiro." — frase explicativa, não controle nem estado, que é o que o
+achado pedia para avaliar. O contrato deste lote é a lista de follow-ups, e nela
+a tela fica com controles e estado; o caminho e o passo-a-passo vivem no README,
+que hoje descreve a rede pelo que ela é: modelo, tokenizador, memória e voz na
+máquina, e busca ou leitura de página pública indo ao servidor externo
+correspondente com aprovação em cada uso (`README.md:3-8`). Remover a linha não
+perdeu informação; removeu a duplicação dela no lugar errado — e a frase, como
+estava escrita, já não era verdade desde que a busca entrou. O `sheet-sep` de cima
 ficou: é título de seção, é estrutura.
 
 **Consequência registrada (fora do meu arquivo):** `servidores.catalogoNota`
-passou a chave órfã nos dois locales, e `.sheet-hint` (`src/styles.css:1436`)
-ficou sem uso — `grep -rn "sheet-hint" src` depois da edição só devolve o
-arquivo de CSS. Não edito locale nem CSS: o maintainer decide se apaga a chave
-ou se ela vira nota de README; o CSS é a única regra de `.sheet-hint` da casa.
+passou a chave órfã nos dois locales, e a regra `.sheet-hint` ficou sem uso — o
+grep depois da edição só devolvia o arquivo de CSS. Não editei locale nem CSS: o
+dono decide. **Fechado depois, por outra frente:** `FRONT.md:131-137` registra o
+corte — a chave `catalogoNota` saiu dos dois JSON e a regra saiu do `src/styles.css`.
+Hoje `grep -rn sheet-hint src` devolve zero linhas.
 
-## FU2 — marca hardcoded no cabeçalho (era `FRONT.md:119-121`)
+## FU2 — marca hardcoded no cabeçalho (era FRONT.md linhas 119-121)
 
 **Depois:** `src/App.tsx:798-800`
 
@@ -94,46 +94,48 @@ a chave necessária"), e a casa já pratica reuso entre seções: o grafo chama
 O `<title>Aether</title>` de `index.html:6` continua literal: janela do WebView,
 não string de interface traduzida, e o arquivo não é meu.
 
-## FU3 — `0 ms` inventado no tooltip do fio (era `FRONT.md:122-124`)
+## FU3 — `0 ms` inventado no tooltip do fio (era FRONT.md linhas 122-124)
 
 **Antes (medido):** `git grep -n "ms ?? 0" HEAD -- src` →
 `HEAD:src/components/GrafoNeural.tsx:937: : \`${linha.rotulo} · ${pulso.ms ?? 0} ms\``.
 
-**Depois:** `src/components/GrafoNeural.tsx:924-932` e `:956-960`
+**Depois:** `src/components/GrafoNeural.tsx:926-934` e o `<title>` em 959-961
 
 ```tsx
-924                /// O tempo do fio é o que o núcleo mediu e devolveu no
-925                /// `toolResult`/`memoria`. Enquanto a sinapse dispara não há
-926                /// número ainda — e o traço é o que a casa já usa para "não
-927                /// medido" (RuntimeDialog, ToolCard). Um `0 ms` inventado
-928                /// diria "instantâneo" justamente para a chamada em curso.
-929                const medida =
-930                  pulso === undefined || typeof pulso.ms !== "number"
-931                    ? null
-932                    : `${pulso.ms} ms`;
+926                /// O tempo do fio é o que o núcleo mediu e devolveu no
+927                /// `toolResult`/`memoria`. Enquanto a sinapse dispara não há
+928                /// número ainda — e o traço é o que a casa já usa para "não
+929                /// medido" (RuntimeDialog, ToolCard). Um `0 ms` inventado
+930                /// diria "instantâneo" justamente para a chamada em curso.
+931                const medida =
+932                  pulso === undefined || typeof pulso.ms !== "number"
+933                    ? null
+934                    : `${pulso.ms} ms`;
 ...
-957                        {pulso === undefined
-958                          ? linha.rotulo
-959                          : `${linha.rotulo} · ${medida ?? "—"}`}
+959                        {pulso === undefined
+960                          ? linha.rotulo
+961                          : `${linha.rotulo} · ${medida ?? "—"}`}
 ```
 
 **Por quê:** `Disparo.ms` é opcional (`GrafoNeural.tsx:20`, `ms?: number`) e
-`App.tsx:334` põe `ms: undefined` justamente no ramo `toolCall` — o `?? 0`
+`src/App.tsx:729` põe `ms: undefined` justamente no ramo `toolCall` — o `?? 0`
 disparava enquanto a ferramenta estava em curso: a tela afirmava "0 ms" para uma
-chamada que ainda não tem tempo. CONTRIBUTING:16-22 proíbe número inventado em
-tela, e a regra do contrato é explícita (`FRONT.md:122-124`: "mostrar só o
-rótulo quando não há medição real, em vez de um zero fabricado"). O traço é o
-estado vazio; a unidade `ms` só aparece colada num número que o núcleo devolveu.
+chamada que ainda não tem tempo. `CONTRIBUTING.md:22-26` proíbe número inventado
+em tela, e o achado do contrato está registrado hoje em `FRONT.md:144-146`: só se
+monta o "N ms" quando há número. O traço é o estado vazio; a unidade `ms` aparece
+colada num número que o núcleo devolveu.
 
 **Estado vazio explícito, não texto novo:** o traço `"—"` é a convenção já
 medida da casa para "valor não medido". O grep depois da minha edição —
-`grep -rn '"—"' src` — devolve 6 ocorrências, uma delas a minha:
-`BarraDeTrabalho.tsx:56`, `GrafoNeural.tsx:959`, `RuntimeDialog.tsx:322`
-(`${t("runtime.medido")}: ${arquivo.medido || "—"}`), `ToolCard.tsx:428` (hoje `:624`), mais
-dois comentários que documentam a mesma escolha (`BarraDeTrabalho.tsx:40`,
-`RuntimeDialog.tsx:292`). Numa leitura anterior, mais cedo no mesmo lote, a
-mesma consulta devolvia também `MemoriaDialog.tsx:632`, `ModelManager.tsx:471`,
-`VozDialog.tsx:457`: os números de linha desses arquivos são de outras frentes,
+`grep -rn '"—"' src` — devolvia 6 ocorrências, uma delas a minha. Re-medido em
+2026-12-19 a mesma consulta dá sete, todas em `src/components`: a barra em
+`BarraDeTrabalho.tsx:61`, o estado vazio do painel de
+`DevToolsDialog.tsx:216`, o tooltip do fio em `GrafoNeural.tsx:961`, o
+`title` do runtime em `RuntimeDialog.tsx:304`, e o cartão
+de ferramentas ativas em `ToolCard.tsx:624`; dois dos sete são os comentários que
+documentam a escolha, `BarraDeTrabalho.tsx:42` e `RuntimeDialog.tsx:274`. Numa leitura anterior, mais cedo no mesmo lote, a
+mesma consulta devolvia também `MemoriaDialog.tsx` linha 632, `ModelManager.tsx`
+linha 471 e `VozDialog.tsx` linha 457: os números de linha desses arquivos são de outras frentes,
 que estão editando a árvore agora, e mudam debaixo do doc — o que importa aqui é
 o fato estável, o traço já é a resposta da casa para "não medido". Nenhuma chave
 nova, nenhum idioma a quebrar.
@@ -142,11 +144,13 @@ nova, nenhum idioma a quebrar.
 `number | undefined` sem cast. **Não houve execução**: sem runner no projeto e
 sem abrir o app, não há como renderizar um `<title>` de SVG aqui. Registro isso
 como o que é — verificação por leitura de código. Uma divergência do achado,
-dita na cara: `FRONT.md:124` sugere "mostrar só o rótulo". Ficou rótulo +
-traço, porque o traço é a convenção medida da casa para "não medido" e porque
-esconder o segmento deixaria o fio em curso igual ao fio que nunca disparou.
+dita na cara: o achado pedia mostrar só o rótulo quando não há medição. Ficou
+rótulo + traço, porque o traço é a convenção medida da casa para "não medido" e porque
+esconder o segmento deixaria o fio em curso igual ao fio que nunca disparou. O
+fechamento está registrado hoje em `FRONT.md:144-146` — a folha do achado foi
+reescrita quando o item fechou, e a frase original não está mais lá.
 
-## FU4 — reenquadramento da lente sem `ResizeObserver` (era `FRONT.md:125-127`)
+## FU4 — reenquadramento da lente sem `ResizeObserver` (era FRONT.md linhas 125-127)
 
 **Antes (medido):** `git grep -c "ResizeObserver" HEAD -- src` → saída vazia
 (zero ocorrências em todo o `src`).
@@ -197,7 +201,7 @@ decrescente (caixa menor → zoom menor → conteúdo menor), com piso em
 código, não medição** — mediria-se arrastando a janela do app, o que este lote
 não faz.
 
-## FU5 — poda do mapa `requests` (era `FRONT.md:128-129`)
+## FU5 — poda do mapa `requests` (era FRONT.md linhas 128-129)
 
 **Depois:** `src/App.tsx:421-431` (dentro de `refresh`, logo depois de
 `setPending(nextPending)`):
@@ -260,7 +264,7 @@ cobra `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo`.
 novo e reacenderia o `ApprovalCard` a cada evento MCP. É a mesma preocupação que
 fez `App.tsx:421` usar `setRequests((current) => …)`.
 
-## FU6 — exports mortos de `src/lib/api.ts` (era `FRONT.md:130-132`)
+## FU6 — exports mortos de `src/lib/api.ts` (era FRONT.md linhas 130-132)
 
 **Varredura (executada, não presumida):** script que lê `src/lib/api.ts`, extrai
 as 91 chaves do objeto `api` e procura cada nome, com fronteira de palavra, nos
@@ -421,11 +425,12 @@ número da tabela não fecha redondo.
 
 **O que mudou em código:**
 
-- `src/App.tsx:36-75` — doze `lazy()` (11 dialogs + `GrafoNeural`). Os
+- `src/App.tsx:56-136` — vinte e sete `lazy()` (os dialogs, os painéis e o
+  grafo). Os
   componentes são exports nomeados, então cada `lazy` recebe
   `.then((m) => ({ default: m.X }))`: é o adaptador que o `React.lazy` exige, não
   um invólucro decorativo — o chunk continua sendo o módulo próprio.
-- `src/App.tsx:82-105` — `FronteiraDeCarregamento`: import dinâmico é leitura de
+- `src/App.tsx:158-181` — `FronteiraDeCarregamento`: import dinâmico é leitura de
   disco, e um chunk que não vem produz throw no render; sem borda, o React
   desmonta a árvore e a tela fica branca no meio de um turno. A borda devolve
   `message(cause)` na `.fault-bar` que o app já usa (a mesma de `App.tsx:172`),
@@ -434,15 +439,17 @@ número da tabela não fecha redondo.
   `fallback={<p className="sheet-note">{t("geral.carregando")}</p>}`: estado
   real, chave existente (`geral.carregando`), e a convenção já usada em
   `VozDialog.tsx:210`, `AdaptadoresDialog.tsx:158`, `MemoriaDialog.tsx:262`
-  (`grep -rn "geral.carregando" src` → 11 ocorrências; além da minha em
-  `App.tsx:842`, sete são `.sheet-note` exatamente assim e a oitava é
-  `IntentBar.tsx:37`).
-- `src/App.tsx:963-1033` — os onze dialogs sob um único `Suspense
-  fallback={null}`: antes do clique não havia cartão na tela, e entre o clique e
+  (`grep -rn "geral.carregando" src` → 11 ocorrências; duas são o palco, em
+  `src/App.tsx:2316` e 2328, dez carregam a classe `.sheet-note` exatamente
+  assim, e a única sem a classe é `src/components/IntentBar.tsx:223`).
+- `src/App.tsx:2515-2675` — os dialogs todos sob um único `Suspense
+  fallback={null}` — vinte e um cartões montados dentro da mesma borda: antes do
+  clique não havia cartão na tela, e entre o clique e
   o módulo chegar a moldura vazia é o estado correto — não há meias-cartas para
   mostrar.
-- `vite.config.ts:27-48` — três grupos por `test`/`priority` (markdown → react →
-  resto de `node_modules`). **Honesto sobre o que este passo faz e o que não
+- `vite.config.ts:38-79` — cinco grupos por `test` e `priority`: gramáticas 7,
+  editor 5, react 4, markdown 3, vendor 2 — o resto de `node_modules`.
+  **Honesto sobre o que este passo faz e o que não
   faz:** agrupar não baixa menos bytes, ele corta o mesmo caminho inicial em
   arquivos que o WebView lê em paralelo e que não se invalidam juntos. O ganho
   de bytes do item veio do `import()`; o ganho de "nenhum arquivo acima de
@@ -569,6 +576,8 @@ alegação já está em `README.md:3-5`).
    verificação deles foi leitura de código + `tsc`. Se o projeto aceitar um
    runner um dia, os dois são os primeiros casos de teste que valem a pena
    (reenquadrar com caixa mudada; podar `requests` com `pending` esvaziado).
-7. A extração de maquinaria de Job/slider compartilhada (F16,
-   `FRONT.md:133-136`) continua não feita, e um `FronteiraDeCarregamento` a mais
-   não ajuda: se ela acontecer, a borda de chunk pode entrar junto.
+7. A extração de maquinaria de Job/slider compartilhada (F16) foi **feita depois**
+   desta frente, por outra mão: `src/components/BarraDeTrabalho.tsx` existe e seis
+   dialogs consomem a barra, como registrado em `FRONT.md:166-170`. Um
+   `FronteiraDeCarregamento` a mais não ajuda: se a borda de chunk mudar de dono,
+   ela pode entrar junto.

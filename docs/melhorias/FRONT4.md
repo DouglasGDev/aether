@@ -11,9 +11,9 @@ nova. `ResultCard.tsx:17` (o Record de vistas) também não cresceu — nenhuma
 Nada foi aberto: nenhum app, nenhuma GUI, nenhuma medição de tela. O que este
 doc descreve é o que está na árvore, lido com `grep -n` nos arquivos de hoje.
 
-## 1. O registro — `src/lib/atalhos.ts` (75 linhas, zero estado)
+## 1. O registro — `src/lib/atalhos.ts` (90 linhas, zero estado)
 
-`listaDeAtalhos(maos)` (`atalhos.ts:35`) devolve seis portas que já existiam:
+`listaDeAtalhos(maos)` (`src/lib/atalhos.ts:44`) devolve seis portas que já existiam:
 
 | `/` | chave do rótulo | ícone | o que aperta |
 | --- | --- | --- | --- |
@@ -44,26 +44,27 @@ A barra era um `<input>` e nada mais. Agora tem uma folha (`intent-folha`,
 
 **`/`** — `sugestoes` (`IntentBar.tsx:109`) é um `useMemo`: se o pedido começa com
 `/`, a lista é `filtrarAtalhos` por prefixo. Escolher um item faz
-`onChange("")` e depois `atalho.onDisparar()` (`:81-85`): a barra fica vazia e a
+`onChange("")` e depois `atalho.onDisparar()` (`IntentBar.tsx:116-120`): a barra fica vazia e a
 ação acontece — **nenhum turno entra na conversa**. As setas ↑↓ movem, Enter/Tab
 escolhem, Escape fecha, clique fora fecha.
 
 **`@`** — a mesma folha, com outro vocabulário: `mencoes` vem do que a tela já
-tem (`App.tsx:886`) — as pastas concedidas (`pasta.nome`, com `pasta.caminho` no
+tem (`src/App.tsx:1970-1976`) — as pastas concedidas (`pasta.nome`, com `pasta.caminho` no
 `title`) e o modelo em memória (`loaded`). Escolher escreve `@nome ` no lugar do
-que foi digitado (`:96-106`) e devolve o cursor para depois do espaço. O backend
+que foi digitado (`IntentBar.tsx:133-142`) e devolve o cursor para depois do espaço. O backend
 não ganha parser nenhum: `chat_send` recebe a menção como texto do pedido.
 
-**Enter sem escolher na folha** — `App.submitQuery` (`App.tsx:1773-1795`) resolve o
-texto digitado contra a mesma lista antes de mandar qualquer coisa: `/bancada`
+**Enter sem escolher na folha** — `App.submitQuery` (`src/App.tsx:1773`) resolve o
+texto digitado contra a mesma lista antes de mandar qualquer coisa (o ramo
+`atalho` em 1790-1798): `/bancada`
 escrito a mão dispara a bancada, nunca vira mensagem.
 
-**Fechar** — o acordo do menu é o mesmo (`AppMenu.tsx:87-101`): `mousedown` fora
-da raiz fecha, e o Escape passa por `useFecharComEscape` (`teclado.ts:9`), cujo
+**Fechar** — o acordo do menu é o mesmo (`src/components/AppMenu.tsx:33-47`): `mousedown` fora
+da raiz fecha, e o Escape passa por `useFecharComEscape` (`src/lib/teclado.ts:10`), cujo
 doc já pedia um autocompletar. O handler do campo chama `preventDefault()` antes
 de fechar, então a tecla gasta não arrasta nenhuma tela modal junto — é exatamente
 o que o comentário do gancho descreve. A folha dispensada de propósito não volta
-enquanto o texto não encurtar (`dispensadoEm`, `IntentBar.tsx:100-102`; a folha que o lê na 148).
+enquanto o texto não encurtar (`dispensadoEm`, `src/components/IntentBar.tsx:102`; a folha que o lê está em 148).
 
 O campo ganhou `aria-expanded` / `aria-autocomplete="list"` /
 `aria-controls` / `aria-activedescendant` sobre uma `role="listbox"` de
@@ -135,7 +136,7 @@ O que **não** foi escondido, porque a regra do dono é o contrário:
 
 ## Chaves de locale — as sete foram inseridas pelo dono
 
-`CONTRIBUTING.md:42-45` exige os dois arquivos e há o par do `idiomas.rs`
+`CONTRIBUTING.md:46-49` exige os dois arquivos e há o par do `idiomas.rs`
 (`todos_os_idiomas_tem_exatamente_as_mesmas_chaves`), então **quem adiciona é o
 dono**. Com a chave ausente a tela mostra a própria chave (`idiomas.ts:74`) —
 defeito visível, não texto inventado.

@@ -19,7 +19,7 @@ razões lidas, não por preferência de gosto:
    motor não é meu: `bancada.rs::rodar` (`src-tauri/src/bancada.rs:990`) escreve o
    tipo explícito na variável —
    `let mut guard: MutexGuard<'_, Option<LoadedModel>> = match ai.acquire(escolhida)`
-   — e usa `guard.as_mut()` em `bancada.rs:1002` durante a suíte inteira. Trocar o
+   — e usa `guard.as_mut()` em `bancada.rs:1016` durante a suíte inteira. Trocar o
    guard por handle obriga `bancada.rs` a mudar, e `bancada.rs` está na lista de
    arquivos intocáveis deste lote. Fazer o handle só para o turno de conversa,
    deixando a bancada com o guard, é exatamente o meio-caminho que a tarefa
@@ -277,7 +277,7 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 545 filtered out
 não é deste lote, listado aqui só porque cai no mesmo filtro.)*
 
 **Desvio declarado da técnica de referência.** `o_estado_nao_espera_o_motor_da_varredura`
-(`ai/memoria.rs:2545`) usa `std::thread::scope`. Aqui o thread chamado **fica
+(`src-tauri/src/ai/memoria.rs:4135-4149`) usa `std::thread::scope`. Aqui o thread chamado **fica
 preso de propósito** no estado vermelho, e o `Drop` do scope dá join nesse mesmo
 thread: o teste enforcaria a suíte em vez de falhar. R1 usa `std::thread::spawn`
 com `recv_timeout(500 ms)` e solta o guard antes do `assert`; o vermelho devolve o
@@ -327,10 +327,10 @@ só por `state.rs`), e o comando que o envolve já devolvia `Result<…, String>
 
 ## Follow-ups fora da minha posse
 
-1. **`ai/ggml/ffi.rs:269-271`** — a outra metade de A8 (`expect` no `OnceLock` do
+1. **`src-tauri/src/ai/ggml/ffi.rs:485-498`** — a outra metade de A8 (`expect` no `OnceLock` do
    pino das três DLLs). Não é meu arquivo, e **já foi fechada por outra frente
    enquanto este lote rodava**: `segurar_no_processo`/`pinar`
-   (`ai/ggml/ffi.rs:270-318`) agora devolvem `Result<(), String>` com o erro do
+   (`src-tauri/src/ai/ggml/ffi.rs:495-548`) agora devolvem `Result<(), String>` com o erro do
    carregador, sem `expect` dentro do `OnceLock`, e há o teste
    `ai::ggml::ffi::testes::prender_dlls_devolve_o_motivo_e_nao_envenena_o_processo`
    — que aparece no filtro `envenen` deste doc. Registro aqui porque a lista de

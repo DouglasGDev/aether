@@ -194,7 +194,7 @@ A família saiu inteira nas duas pastas na mesma roda em que o texto foi escrito
 8 dos argumentos. Paridade medida e nenhum placeholder divergente entre pt-BR e
 en-US.
 
-O varredor de `idiomas.rs:385` (`chaves_pedidas`) acha o `tr("literal")` inclusive
+O varredor de `idiomas.rs:645` (`chaves_pedidas`) acha o `tr("literal")` inclusive
 quando o argumento quebra linha depois do parêntese, então as 14 chaves escritas
 no fonte — as quatro do texto e as dez de recusa — já estavam cobradas. As 10
 que caem fora são as montadas por `format!` dentro de `ferramenta()` e `campo()`:

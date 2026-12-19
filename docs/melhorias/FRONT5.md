@@ -45,8 +45,8 @@ menu. Agora ela deriva (`atalhos.ts:45`) uma porta por tela de `TELAS`, menos
 `grafo`) continuam listadas uma a uma porque cada uma chama uma `Mãos` diferente.
 
 `bancada` fica de fora da derivação porque o nome é da ação de rodar, não da
-tela: `App.tsx:1182` liga `/bancada` a `rodarBancada()`. A folha da bancada tem
-abridor próprio (`App.tsx:1170`) e continua sem nome na barra — quem quer a
+tela: `rodarBancada()` entra na mão de `/` em `App.tsx:1627`. A folha da bancada tem
+abridor próprio — `setShowBancada` em `App.tsx:1615` — e continua sem nome na barra — quem quer a
 janela aperta o menu; quem aperta `/bancada` quer o botão. Isso é escolha, não
 descuido, e está escrito no comentário de `atalhos.ts:38-43`.
 

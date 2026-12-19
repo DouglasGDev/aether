@@ -65,7 +65,7 @@ test result: FAILED. 0 passed; 1 failed; ... finished in 2.05s
 ```
 
 Não é a recusa do canal: é o soquete. O `mysql_async` deste build foi compilado
-com `features = ["minimal"]` (`src-tauri/Cargo.toml:79` à época), que não trazia TLS
+com `features = ["minimal"]` (`src-tauri/Cargo.toml` linha 79 à época), que não trazia TLS
 nenhum, então o `abrir` ignorava a flag e descia para o aperto de mão em texto
 puro. O dono marcaria «canal conferido», a ligação pegaria, e nada disso seria
 verdade.
@@ -156,7 +156,7 @@ nenhuma a ligar.
 ## Consequência que ficou aberta — e foi fechada depois
 
 O postgres estava na mesa mas não entregava: `tokio-postgres` aqui
-(`Cargo.toml:67`) só tem a feature `with-serde_json-1`, o adaptador TLS do driver
+(`Cargo.toml:97`) só tem a feature `with-serde_json-1`, o adaptador TLS do driver
 era o `NoTls` e a marca ligada **impedia** a conexão em vez de cifrá-la. É
 honesto (nada roda em claro achando que roda cifrado), mas não é o que o dono
 quer dizer quando liga o interruptor.
@@ -183,7 +183,7 @@ RNAcentral — o caso está escrito em `CONEXAO-BANCO.md:104-130`, e o teste é
 responde `N` ao pedido de TLS, e com a marca ligada a frase devolvida foi
 «o canal TLS desta conexão não fechou: error performing TLS handshake: server
 does not support TLS». O mysql fechou pela mesma porta com a feature certa
-(`default-rustls-ring`, `Cargo.toml:79`), com uma diferença escrita em
+(`default-rustls-ring`, `Cargo.toml:109`), com uma diferença escrita em
 `ssl_do_dono` (`mysql.rs:223-235`): as raízes são as embutidas do driver, não as do
 Windows, porque o `PathOrBuf` de `with_root_certs` não é público.
 
@@ -251,7 +251,7 @@ lugar entrou um número por conexão, `Conexao::prazo_segundos` (`bancos/config.
 vazio é sem prazo, e quem desiste é o dono, no Parar do turno; com número, o
 cadastro aparta entre 1 s e um dia (`bancos/config.rs:379`), provado por
 `o_prazo_da_conexao_e_opcional_e_tem_teto` (`bancos/config.rs:513`). Os relógios
-compartilhados vivem em `motor/mod.rs` e são todos `Option`: `prazo_de` (`:28`)
+compartilhados vivem em `motor/mod.rs` e são todos `Option`: `prazo_de` (`motor/mod.rs:28`)
 lê o cadastro, `prazo_em_ms` (`:34`) é o texto que vai ao servidor,
 `prazo_de_espera` (`:77`) é o segundo a mais do cliente, `erro_de_prazo` (`:40`)
 publica `erros.tempoEsgotado` com `{{segundos}}` — prazo sem número não diz o
@@ -502,7 +502,7 @@ ter ficado de fora:
 - *citar por posição*: T-SQL não tem sintaxe para referir coluna de tabela
   derivada por ordinal, só por nome.
 - *executar `SELECT TOP (n) *` e renderizar em Rust*: fechado nesta compilação —
-  `Cargo.toml:80` pede `tiberius = "0.12"` sem features, e as features default da
+  `Cargo.toml:110` pede `tiberius = "0.12"` sem features, e as features default da
   crate são `tds73`, `winauth`, `native-tls` (lidas em
   `~/.cargo/registry/src/index.crates.io-*/tiberius-0.12.3/Cargo.toml`). Sem
   `chrono` nem `rust_decimal`, um `datetime` ou `decimal` não tem `FromSql` — é
@@ -626,14 +626,16 @@ outro lado do mesmo conserto.
 relógio numa ligação SQLite: o que espera num arquivo é lock, e esse teto é do
 motor (`ESPERA_BLOQUEIO` de 5 s, `sqlite.rs:24`). Guardar o número mesmo assim
 fazia a lista exibir `prazo 45 s` ao lado de um arquivo que nada obedece. O
-cadastro passou a descartá-lo (`bancos/config.rs:359`, no braço `Tipo::Sqlite` do
-`upsert`), provado por `o_prazo_da_conexao_e_opcional_e_tem_teto`
-(`bancos/config.rs:508`, a asserção em `:539`); vermelho medido ao comentar a linha:
+cadastro passou a descartá-lo (`bancos/config.rs:359` naquele dia; hoje o braço
+`Tipo::Sqlite` do `upsert` está na 354 — a § «As três reversões» abaixo conta por que ele
+voltou atrás), provado por `o_prazo_da_conexao_e_opcional_e_tem_teto`
+(`bancos/config.rs:508` à época, o teste na 513 de hoje, com a asserção na 540); vermelho
+medido ao comentar a linha:
 `left: Some(45) right: None, arquivo não tem prazo para guardar`.
 
-A tela acompanha o que o núcleo guarda: o campo de prazo (`BancosDialog.tsx:443`)
+A tela acompanha o que o núcleo guarda: o campo de prazo (`src/components/BancosDialog.tsx:443`)
 e os chips de prazo e de TLS na linha (`:270`, `:280`) saíram do `!== "sqlite"` de
-só leitura para dentro do mesmo gate que já existia no toggle (`:471`). Não se
+só leitura para dentro do mesmo gate que já existia no toggle (`:467`). Não se
 mapeou prazo em `busy_timeout` de propósito: 86 400 s de espera por um lock é o
 defeito que a §4 desta doc conta que foi fechado — consulta pendurada segurando a
 conversa inteira. O que a tela não tem é runner; quem prende essas três linhas é
@@ -683,7 +685,7 @@ no meio de uma varredura é o `sqlite3_progress_handler`, que o rusqlite expõe 
 interrompe a declaração com `SQLITE_INTERRUPT`.
 
 **A dependência.** O método nasce atrás da feature `hooks` do crate.
-`Cargo.toml:68` é `features = ["bundled", "hooks"]`, e `hooks = []` no manifest do
+`Cargo.toml:96` é `features = ["bundled", "hooks"]`, e `hooks = []` no manifest do
 rusqlite não puxa crate nenhum — é um `cfg` puro, sem versão nova e sem link novo.
 
 **A fiação**, em `src-tauri/src/bancos/motor/sqlite.rs`:
@@ -714,7 +716,7 @@ nunca sai dizendo «0 segundos» para o dono — o zero abaixo é número de tes
 **As três reversões.** `bancos/config.rs:354` — o braço `Tipo::Sqlite` do `upsert` deixou
 de escrever `prazo_segundos = None`; a asserção do teste virou o contrário
 (`o_prazo_da_conexao_e_opcional_e_tem_teto`, `bancos/config.rs:513`, o `Some(45)` em
-`:540`). Na tela, o chip da linha (`BancosDialog.tsx:271`) e o campo do formulário
+`:540`). Na tela, o chip da linha (`src/components/BancosDialog.tsx:271`) e o campo do formulário
 (`:444`, com a dica `:450`) saíram do gate `!== "sqlite"`. O chip e o toggle de TLS
 (`:279`, `:473`) **continuam** gated: arquivo não tem canal, e ali a §2 tinha razão
 — o que ela errou foi o prazo, não o TLS.
@@ -881,7 +883,7 @@ $ cd "C:/Aether AI" && npm run build → ✓ built in 682ms, chunk de entrada 77
   verdade e o `TlsDoSistema` de verdade só têm prova com rede: os três handshakes
   seguem `#[ignore]` — `postgres.rs:786`, `mssql.rs:776` e `mongo.rs:882` na árvore
   daquele dia; o topo da folha e o §9 abaixo trazem os de hoje.
-- **Nenhuma tela.** As três portas do dialog (`:279`, `:343`, `:473`) mudaram por
+- **Nenhuma tela.** As três portas do dialog (`src/components/BancosDialog.tsx:279`, `:343`, `:473`) mudaram por
   leitura do código, não por pixel visto; o app não foi aberto.
 - **O um segundo a mais nunca foi cronometrado contra um Postgres.** O que se
   mede aqui é a ordem dos relógios e a frase que chega, com `Sleep` de 200 ms e
@@ -1089,7 +1091,7 @@ menor que quatro segundos.
    estava na cadeia de causas do `tokio_postgres::Error` que o `erro()` de cada
    motor descartava com `e.to_string()`. Entrou `detalhe_de` (`motor/mod.rs:57`),
    que desce a cadeia até o fim, e `postgres.rs` passou a usá-la em `erro`
-   (`:669`), `erro_abrir` (`:665`) e no caminho de abertura (`:281`, onde ela já
+   (`postgres.rs:668`), `erro_abrir` (`:664`) e no caminho de abertura (`:281`, onde ela já
    estava escrita à mão). O texto do modelo, agora:
    `o banco recusou a operação: db error: error performing statement: ERROR:
    canceling statement due to statement timeout`.
@@ -1253,8 +1255,8 @@ atribuição voltou, o teste roda (`ok`, na suíte de cima), e a régua do agend
 - **Nenhuma tela.** O `Parar` clicado com uma consulta de banco em curso continua
   por fotografar; a sonda viva exercita a biblioteca, como a §7 fazia.
 
-**Pontos que mudaram de linha.** A §7 apontava `motor/mod.rs:98` (`ate_parada`),
-`:118` (`correndo_com_parada`) e `:137` (`conferir_parada`); nesta árvore são
+**Pontos que mudaram de linha.** A §7 apontava as linhas 98 (`ate_parada`), 118
+(`correndo_com_parada`) e 137 (`conferir_parada`) de `motor/mod.rs`; nesta árvore são
 `:171`, `:195`, `:236` — a doc do `Parada` cresceu com os números vivos. Os três
 handshakes ignorados que ela listava como 1012, 951 e 1098 estavam em `:1007`,
 `:951`, `:1099` naquela árvore; o par do Oracle (`:957`, `:954`, `:955`) também

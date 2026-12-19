@@ -115,9 +115,10 @@ que pareciam construídos delta a delta e viraram doc no próprio campo:
   ponteiro morto dentro do cache, então o que um panic devolve é `None` ou uma
   instância viva — nunca a destruída, que é a que uma decodificação seguiria
   usando.
-- `conversas.rs:506-511` — o índice troca dois campos em `apagar` (`retain` da lista
-  e depois `ativa = None`). Não há valor partido possível: o `índice.json` só é
-  escrito depois dos dois, e todo leitor revalida o `ativa` antes de usar.
+- `apagar` (`conversas.rs:491`) troca dois campos do índice: o `retain` da lista (`:507`) e
+  depois `ativa = None` (`:513`), e só então `salvar_indice` (`:514`) grava. Não há valor
+  partido possível: o `índice.json` só é escrito depois dos dois, e todo leitor revalida o
+  `ativa` antes de usar.
 - `voz/fala.rs` — `pedidos: Mutex<Sender<Pedido>>` não é `Vec` nem `HashMap`, mas
   nunca é reescrito depois de `novo`: atrás da trava envenenada está exatamente o
   mesmo `Sender`, e `send` ou põe o pedido inteiro ou devolve o canal fechado.

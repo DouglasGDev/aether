@@ -47,8 +47,9 @@ isso (§8). O par dele é `busy_timeout` de 5 s mais `journal_mode=WAL` e `synch
 ## 2. O que a linha sabe, e o que ela nunca vê
 
 Uma linha do registro é o que o gate respondeu, não o que a ferramenta devolveu. Os sete
-veredictos (`src-tauri/src/registro.rs:124-140`) são `permitida`, `aprovada`, `negada-modo`,
-`negada-card`, `cancelada`, `caiu-card`, `duplicada` — cinco recusas com o mesmo peso de um
+veredictos de `Veredicto` (`src-tauri/src/registro.rs:124-140`, as palavras em `:154-160`) são
+`permitida`, `aprovada`, `negada-modo`, `negada-card`, `cancelada`, `caiu-card`, `duplicada` — cinco
+recusas com o mesmo peso de um
 sucesso, porque a folha que só ganha linha quando a ferramenta roda não responde
 «o que ele tentou?». As cinco portas de recusa escrevem no próprio lugar da decisão, em
 `mcp/execucao.rs`:

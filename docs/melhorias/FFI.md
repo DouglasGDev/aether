@@ -23,7 +23,7 @@ fora, feita depois do lote.
 do llama.cpp para "todas as camadas" — com o comentário de que "o embutidor vai
 inteiro para a placa: são dezenas de megabytes, e a conta de dividir é do LLM,
 não dele" (mod.rs:511-514 na HEAD). O veredito medido já existia para o LLM
-(`engine.rs:391-394` usa `alojamento::despacho`, com `CAMADAS_NA_GPU` apenas como
+(`engine.rs:514-517` usa `alojamento::despacho`, com `CAMADAS_NA_GPU` apenas como
 saída de "não houve medida"). O codificador não passava por nada disso: o número
 era uma prescrição do arquivo, e a frase "dezenas de megabytes" nunca foi lida do
 GGUF que está em disco — medido aqui, ele tem 604 MiB de pesos (ver *Medição do
@@ -31,11 +31,11 @@ arquivo real*), dez vezes mais do que o comentário sugeria.
 
 ### O que mudou
 
-- `src-tauri/src/ai/ggml/mod.rs:446-461` — `pub struct Despacho { camadas_gpu,
+- `src-tauri/src/ai/ggml/mod.rs:585-593` — `pub struct Despacho { camadas_gpu,
   previsto, motivo }`. É o espelho do par `alojado` + `motivo` do
   `Acelerador` do caminho de conversa: o número, o veredito que o contou e,
   quando não houve veredito, o motivo real.
-- `src-tauri/src/ai/ggml/mod.rs:463-516` — `fn despachar_codificador(ficha,
+- `src-tauri/src/ai/ggml/mod.rs:614-647` — `fn despachar_codificador(ficha,
   capacidade, erro_da_ficha, janela) -> Despacho`. Chamada pura: `alojamento::
   fichar` já fez o disco, `alojamento::alojar` + `alojamento::despacho` já existem
   para o LLM. As três saídas:
@@ -48,14 +48,14 @@ arquivo real*), dez vezes mais do que o comentário sugeria.
   - sem placa → `0`, o mesmo `despacho` que `SoSistema` já devolve para o LLM. O
     device escolhido por `device_de_embutir` é o de CPU e não há placa para
     receber camada nenhuma; o `na_placa: false` existente é quem diz isso à tela.
-- `src-tauri/src/ai/ggml/mod.rs:560-583` — `Embutidor` ganhou `pub despacho:
+- `src-tauri/src/ai/ggml/mod.rs:690-694` — `Embutidor` ganhou `pub despacho:
   Despacho`.
-- `src-tauri/src/ai/ggml/mod.rs:600-627` — `Embutidor::novo`: lê o cabeçalho com
+- `src-tauri/src/ai/ggml/mod.rs:706-737` — `Embutidor::novo`: lê o cabeçalho com
   `alojamento::fichar`, monta a `Capacidade` com o **mesmo** `ggml::escolher` que
   escolheu o device da carga (uma placa só, uma opinião só sobre a mesma
   memória), chama `despachar_codificador` e entrega `despacho.camadas_gpu` a
   `ggml.params_modelo`. O `-1` fixo saiu deste arquivo.
-- `src-tauri/src/ai/ggml/ffi.rs:50-58` — o comentário de `CAMADAS_NA_GPU`, que
+- `src-tauri/src/ai/ggml/ffi.rs:238-246` — o comentário de `CAMADAS_NA_GPU`, que
   afirmava "o embutidor, dezenas de megabytes, vai inteiro", foi reescrito: a
   constante agora documenta os dois caminhos medidos e a única situação em que o
   sentinela é escolha (sem veredito possível, com o motivo junto).
@@ -76,7 +76,8 @@ Comandos e saídas: ver *Medições do lote* abaixo.
 
 ### Medição do arquivo real
 
-Teste `o_arquivo_real_do_codificador_sobe_inteiro_por_conta` (mod.rs:967-1023):
+Teste `o_arquivo_real_do_codificador_sobe_inteiro_por_conta`
+(`src-tauri/src/ai/ggml/mod.rs:1093-1143`):
 lê o cabeçalho do GGUF do catálogo que está em disco
 (`%LOCALAPPDATA%\ai.aether.core\models\qwen3-embedding-0.6b\Qwen3-Embedding-0.6B-Q8_0.gguf`,
 caminho montado por `catalog::find_embeddings` + `catalog::model_dir`, não
@@ -193,7 +194,8 @@ motivo na mão", e o motivo era perdido exatamente aqui.
 **Correção.** O veredito atravessa os três degraus que faltavam, sem vocabulário
 novo:
 
-- `Despacho` entra para o serde com o mesmo camelCase do resto (`mod.rs:452`);
+- `Despacho` entra para o serde com o mesmo camelCase do resto
+  (`src-tauri/src/ai/ggml/mod.rs:584`);
 - `InfoMotor` ganha `despacho: Despacho` (`memoria.rs:1552`), copiado de
   `c.embutidor.despacho` no mesmo bloco que já copia o dispositivo, no instante
   da carga (`memoria.rs:1762`) — a ordem `carregado` → `info_motor` do task #40
@@ -204,7 +206,7 @@ novo:
 - a frente espelha o contrato: `Despacho` em `types.ts:430`, `despacho` em
   `EstadoMemoria` (`types.ts:1342`);
 - a **formulação** do veredito sai de dentro do `ModelManager` e vira
-  `previsao()` em `display.ts:147`. Era uma função local com as três frases
+  `previsao()` em `src/lib/display.ts:218`. Era uma função local com as três frases
   (`modelos.placaInteira` / `placaDividida` / `placaSistema`); duplicá-la na tela
   de memória seria ter duas versões para a mesma conta — o mesmo motivo pelo qual
   `useJobs` e `Regua` existem. O `alojamento` de `ModelManager.tsx:27-38` só acrescenta a
@@ -279,12 +281,14 @@ pointer but is not marked `unsafe`
    :1043). Seis já traziam o invariante; as outras seis ganhou `# Segurança`
    escrita, no tom das que já existiam.
 2. **23 chamadas** em `ai/ggml/mod.rs` embrulhadas em `unsafe { }` — **20 blocos
-   novos**, porque o tuplo de `mod.rs:757` carrega quatro chamadas numa só.
+   novos**, porque o tuplo de `src-tauri/src/ai/ggml/mod.rs:757` carrega quatro
+   chamadas numa só.
    Nenhuma em outro arquivo: o compilador nomeou todas as que faltavam (`E0133`),
    e as que já estavam dentro de um bloco não mudaram.
-3. **Por que o invariante se sustenta:** `Motor` (`mod.rs:550`) e `Embutidor`
-   (`:820`) são os donos dos handles e os soltam no `Drop`, na ordem
-   adaptador → contexto → modelo. Qualquer método por `&self` vê handles vivos
+3. **Por que o invariante se sustenta:** `Motor`
+   (`src-tauri/src/ai/ggml/mod.rs:550`) e `Embutidor`
+   (`src-tauri/src/ai/ggml/mod.rs:820`) são os dois `impl Drop` que soltam os
+   handles na ordem adaptador → contexto → modelo. Qualquer método por `&self` vê handles vivos
    por construção, e o `unsafe` fica dentro do módulo que tem a posse — não
    espalhado por quem só pede um número.
 4. **O lint desligado com substituto:** `#![allow(clippy::missing_safety_doc)]`
@@ -296,7 +300,7 @@ pointer but is not marked `unsafe`
    assinatura, subindo antes pelos atributos. Mesma forma do guarda de travas
    (`trava_de_dado_puro_recupera_do_envenenamento`), na língua do projeto.
 6. **O MSRV declarado voltou a ser verdade.** `bancada.rs` usava
-   `Result::flatten`, estável desde **1.89**, com `Cargo.toml:6` declarando
+   `Result::flatten`, estável desde **1.89**, com o manifest declarando
    `rust-version = "1.88"` — ou seja, quem construísse com o próprio MSRV
    publicado não acha o método. As duas camadas de `Result` são desembrulhadas à
    mão em `bancada.rs:422`, e o comentário na linha :414 diz por quê.
@@ -310,7 +314,7 @@ pointer but is not marked `unsafe`
    `tauri-plugin-dialog` 2.9.0 e `tauri-plugin-fs` 2.8.0. O aviso que o cargo
    imprime na atualização («requires Rust 1.92», em `tauri`, `wry` e `tray-icon`)
    fica **abaixo** do teto: quem regulasse pelo aviso escolheria 1.92 e ainda assim
-   não construiria a árvore. O `Cargo.toml:6` acompanhou o teto medido, com o motivo
+   não construiria a árvore. O `Cargo.toml:11` acompanhou o teto medido, com o motivo
    escrito no comentário, em vez de deixar a afirmação em pé mentindo. Daqui para
    frente a régua `incompatible_msrv` lê 1.94: o que ela prova é que o código da
    casa não usa std mais nova que o teto declarado — e não que 1.88 constrói, porque
@@ -347,10 +351,11 @@ pointer but is not marked `unsafe`
   `needless_question_mark` (4), e o resto da contagem, medida lint a lint. Nenhum
   deles é defeito, e mexer em cem sítios na mesma passagem que move a fronteira
   unsafe misturaria dois tipos de mudança num só diff.
-- **`drop_non_drop`**, os quatro: `drop(state)` depois de clonar os `Arc` de
-  `app.state::<AppState>()` (`agentes.rs:1070` e `:1231`, `commands.rs:1900`,
-  `tarefas.rs:149`). `State` é referência, não trava — a chamada não libera nada,
-  e o que ela marca é o fim do empréstimo antes do `spawn`. Remover seria mudança
+- **`drop_non_drop`**, os quatro: `drop(state)` logo depois de clonar os `Arc` que
+  saem de `app.state` — o que a chamada marca é o fim do empréstimo antes do
+  `spawn`, não a liberação de nada. Está em `agentes.rs:1070`, `agentes.rs:1231`,
+  `commands.rs:1900` e `tarefas.rs:149`. `State` é referência, não trava. Remover
+  seria mudança
   de estilo sem efeito.
 - **`neg_cmp_op_on_partial_ord`**, os dois: `norma` em `ai/memoria.rs:1314` compara
   `!(norma > 1e-9)` e `tamanho` em `ai/memoria.rs:1568` compara `!(tamanho > 1e-9)` — os
@@ -410,9 +415,10 @@ motivo do pino; o motivo do codificador sem ficha é o texto que o próprio
 
 ## Follow-ups fora da minha posse
 
-1. ~~**`src/ai/memoria.rs:1537` (`struct InfoMotor`) e `1483` (`struct Estado`)**~~
-   — **fechado pelo maintainer**, na seção "#39 (continuação)" acima. Os campos
-   vieram como um `Despacho` inteiro (`Option<Despacho>` no `Estado`), não como
+1. ~~**`src/ai/memoria.rs` 1537 (`struct InfoMotor`) e 1483 (`struct Estado`)**~~
+   — **fechado pelo maintainer**, na seção "#39 (continuação)" acima. Hoje o
+   `InfoMotor` está em `memoria.rs:2540`, e o `Estado` em 2457. Os campos vieram como um
+   `Despacho` inteiro (`Option<Despacho>` no `Estado`), não como
    `previsto` + `motivo` soltos: é a mesma estrutura que o núcleo já calcula, e a
    frente não precisa de duas declarações para uma coisa só. Nenhuma chave nova.
 2. ~~**`src/ai/memoria.rs:1723`** — o `erro` do `Estado` como canal para o motivo

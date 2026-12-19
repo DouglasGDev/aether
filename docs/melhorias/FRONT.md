@@ -25,28 +25,36 @@ copiada desta página.
 ## Mudanças (arquivo:linha, por quê, como verifiquei)
 
 ### F1 [HIGH] Troca de conversa no meio do turno corrompe história alheia
-- `src/components/Chats.tsx:138` — botão `chats-abrir` ganha `disabled={ocupado}`,
-  igual ao padrão já existente em `:82` (nova), `:193` (apagar) e `:213` (limpar).
-  Honra o contrato do próprio arquivo (`:9-11`: "a tela não oferece um botão que ele
-  não vai honrar").
-- `src/App.tsx:643` — `abrirConversa` recusa com `if (talking) return;` antes de
-  qualquer efeito. Cobre quem chamar o handler direto (a guarda não depende só do
-  botão). `talking` é lido do closure do render; `onAbrir` é recriado a cada render
-  (`App.tsx:865`), então não há closure velho.
-- **Por quê:** o handler de chat-event (`App.tsx:335-442`) anexa cada delta ao
+- `src/components/Chats.tsx:138` era o botão `chats-abrir`, e ele ganhou
+  `disabled={ocupado}` naquela passagem. Na árvore de hoje a proteção saiu do botão e
+  entrou no handler: `chats-abrir` é a `src/components/Chats.tsx:143`, sem `disabled`; o
+  contrato do arquivo foi reescrito (`:10`: "Alterações destrutivas e criação aguardam o
+  fim do turno; a navegação não") e `ocupado` só segura os dois destrutivos que restam —
+  `:223` (apagar) e `:243` (limpar). `chats-nova` (`:86-90`) também não tem `disabled`:
+  quem espera é `novaConversa` (`src/App.tsx:1141`).
+- `src/App.tsx:1192` — `abrirConversa` tem guarda própria antes de qualquer efeito: a
+  guarda é `emCurso` (`:1203-1207`, `talking || parando.current ||
+  submissaoPendente.current !== null || turnoEmCurso.current !== null`) e, com qualquer
+  termo ligado, a troca toma o ramo de leitura (`:1208-1230`), que não escreve `submissao`
+  nem `turnoEmCurso` — isso só acontece no ramo livre (`:1232-1238`). Cobre quem chamar o
+  handler direto (a guarda não depende só do botão). O `if (talking) return;` daquela
+  passagem cresceu para estes quatro termos; `talking` continua lido do closure do render
+  (`:1255`) e `aoAbrir` é hoje `useCallback` com `[abrirConversa]` (`:2016-2021`), então
+  não há closure velho.
+- **Por quê:** o handler de chat-event (`App.tsx:663-841`) anexa cada delta ao
   "último turno assistant" do buffer vivo. `abrirConversa` substitui `turns`
-  (`App.tsx:646`); trocar no meio do turno faria o handler escrever na história de
+  (`App.tsx:1246`); trocar no meio do turno faria o handler escrever na história de
   OUTRA conversa. O núcleo já recusa a troca com o motor ocupado.
-- **Verificação:** leitura do fluxo `ocupado={talking || calling}` (`App.tsx:863`) →
+- **Verificação:** leitura do fluxo `ocupado={talking || calling}` (`App.tsx:2241`) →
   Chats; `talking` ligado no topo de `submitQuery` (`App.tsx:1773-1803`) e desligado no
   `finally` (`App.tsx:1826`). A guarda usa `talking` (não `calling`): só o turno de chat emite
   deltas para `turns`; uma chamada direta de ferramenta (`calling`) não anexa ao
   histórico, então a troca nesse caso é honrada pelo núcleo. tsc OK.
 
 ### F2 [MED] Edição otimista da política corre contra a resposta do núcleo
-- `src/components/GrafoNeural.tsx:419` — novo `const pedido = useRef(0)`, contador
+- `src/components/GrafoNeural.tsx:421` — novo `const pedido = useRef(0)`, contador
   monotônico compartilhado por `carregar` e `gravar`.
-- `carregar` (`:421-435`) e `gravar` (`:463-481`) recebem `const token = ++pedido.current`
+- `carregar` (`src/components/GrafoNeural.tsx:423-437`) e `gravar` (`:465-482`) recebem `const token = ++pedido.current`
   no início (síncrono, antes do primeiro await) e só escrevem `base`/`erro` se
   `token === pedido.current` depois do await — tanto no sucesso quanto no catch.
 - **Por quê:** `alternar`/`todos` fazem `setBase(novo)` otimista e depois `gravar`;
@@ -64,19 +72,19 @@ copiada desta página.
 ### F3 [MED] `refresh()` sem guarda de ordem atropela estado mais novo
 - `src/App.tsx:380` — novo `const refreshPedido = useRef(0)`.
 - `refresh` (`src/App.tsx:382-454`) recebe `const token = ++refreshPedido.current`; depois do
-  `Promise.all` (`:198`) e no catch (`:246`) só aplica o snapshot se o token ainda é
+  `Promise.all` (`:396`) e no catch (`:451`) só aplica o snapshot se o token ainda é
   o último.
-- **Por quê:** todo evento MCP (`App.tsx:526`), todo lagged (`:532`) e todo fim de
-  turno (`:603`) dispara `refresh()` concorrente. Um `Promise.all` mais antigo e mais
+- **Por quê:** todo evento MCP (`App.tsx:936`), todo lagged (`:942`) e todo fim de
+  turno (`:1961`) dispara `refresh()` concorrente. Um `Promise.all` mais antigo e mais
   lento podia sobrescrever `pending`/`connected`/`chats`/`capabilities` mais novos.
   A guarda no catch evita que a falha de um pedido já superado acenda a faixa de erro
   quando um refresh mais novo teve sucesso.
 - **Verificação:** leitura de todos os chamadores (`void refresh()` e `await refresh()`,
-  inclusive `RuntimeDialog onChange={refresh}` — `App.tsx:1095`). Todos passam pela
-  mesma função guardada. `useCallback([])` inalterado (`App.tsx:249`); ref estável. tsc OK.
+  inclusive `RuntimeDialog onChange={refresh}` — `App.tsx:2618`). Todos passam pela
+  mesma função guardada. `useCallback([])` inalterado (`App.tsx:454`); ref estável. tsc OK.
 
 ### F4 [MED] `message()` mostrava `"{}"` para um `Error`
-- `src/lib/api.ts:210-216` — trata `string`, depois `Error` (`error.message`), depois
+- `src/lib/api.ts:524-530` — trata `string`, depois `Error` (`error.message`), depois
   o fallback `JSON.stringify(error)` para as outras formas.
 - **Por quê:** `JSON.stringify(new Error(...))` devolve `"{}"`, exibido verbatim em
   toda faixa de falha. A mensagem real do `Error` é o que a pessoa precisa ler.
@@ -85,19 +93,19 @@ copiada desta página.
   tsc OK.
 
 ### F5 [MED] Rejeições de invoke engolidas nos dialogs
-- `src/components/MemoriaDialog.tsx:350` — `onCancelar` agora
+- `src/components/MemoriaDialog.tsx:354` — `onCancelar` agora
   `void agir(() => api.modelDownloadCancel(modelo.id))`, igual a `onBaixar`/`onUsar`/`onExcluir`
-  (`:349`, `:351`, `:352`).
-- `src/components/MemoriaDialog.tsx:418` — parar varredura agora
+  (`:353`, `:355`, `:356`).
+- `src/components/MemoriaDialog.tsx:422` — parar varredura agora
   `aoCancelar={() => void agir(() => api.ragIndexarCancelar())}`, no `BarraDeTrabalho`
   que a frente FRONT3 extraiu; o `void agir` é o mesmo de antes da extração.
-- `src/components/VozDialog.tsx:111-118` — nova `async function parar()` com
+- `src/components/VozDialog.tsx:128-135` — nova `async function parar()` com
   `setErro(null)` + try/catch `setErro(message(cause))`, espelhando `prever`/`baixar`/
-  `cancela`/`apagar`; botão em `:177` passa a `onClick={() => void parar()}`.
+  `cancela`/`apagar`; botão em `:194` passa a `onClick={() => void parar()}`.
 - **Por quê:** `void api.…()` sem catch gerava unhandled rejection e nenhum estado de
   erro. `agir` (MemoriaDialog) já faz `setOcupada`/try-catch/`ler`/`onChange`; VozDialog
   usa o padrão try-catch por ação. Uma falha agora aparece na faixa de erro existente.
-- **Verificação:** leitura de `agir` (`MemoriaDialog:215-227`) e das funções irmãs de
+- **Verificação:** leitura de `agir` (`src/components/MemoriaDialog.tsx:216-228`) e das funções irmãs de
   VozDialog. Nenhuma string nova; o caminho de erro já existe. tsc OK.
 
 ### F6 [MED] Cancelar instalação mapeava falha real para "nada para cancelar"
@@ -126,20 +134,20 @@ copiada desta página.
   e `.sheet-hint` saiu de `src/styles.css` — as duas ausências medidas antes do
   corte: `grep -rn "sheet-hint" src` devolvia só a regra do próprio CSS, e
   `grep -rn catalogoNota src src-tauri/src` devolvia zero linhas. Paridade
-  conferida depois: `idiomas.rs:150 todos_os_idiomas_tem_exatamente_as_mesmas_chaves`
+  conferida depois: `todos_os_idiomas_tem_exatamente_as_mesmas_chaves` (`src-tauri/src/idiomas.rs:196`)
   verde, e o total achatado passou de 1007 para **1006 chaves de cada lado**. Os
   `sheet-note` de estado vazio continuam legítimos e intocados: `App.tsx:2316` é
   "carregando" e `App.tsx:2391-2395` escolhe entre `app.semServidor` e
   `app.semFerramenta` — estado, não explicação.
-- **Marca hardcoded — fechado.** `App.tsx:874-879` renderiza `{t("ligacoes.aether")}`
-  (`:878`), pela mesma chave que o hub do grafo usa (`GrafoNeural.tsx:983`).
-- **Tooltip de 0 ms fabricado — fechado.** `GrafoNeural.tsx:930-932` só monta
+- **Marca hardcoded — fechado.** `App.tsx:2260-2265` renderiza `{t("ligacoes.aether")}`
+  (`:2264`), pela mesma chave que o hub do grafo usa (`src/components/GrafoNeural.tsx:985`).
+- **Tooltip de 0 ms fabricado — fechado.** `src/components/GrafoNeural.tsx:931-934` só monta
   "N ms" quando `typeof pulso.ms === "number"`; sem medição o rótulo diz o que
   existe, não um zero inventado.
-- **ResizeObserver ausente — fechado.** `GrafoNeural.tsx:799`
+- **ResizeObserver ausente — fechado.** `src/components/GrafoNeural.tsx:801`
   (`new ResizeObserver(reenquadrar)`) reenquadra a lente quando a caixa muda; os
-  `clientWidth` de `:790` e `:811` deixaram de ser a única fonte do enquadramento.
-- **Poda do mapa `requests` — fechado.** A declaração é `App.tsx:189` e a poda
+  `clientWidth` de `:792` e `:813` deixaram de ser a única fonte do enquadramento.
+- **Poda do mapa `requests` — fechado.** A declaração é `src/App.tsx:189` e a poda
   mora no próprio `refresh` (`App.tsx:382`), no recorte de `setRequests` (`App.tsx:421-431`):
   recorta quem não voltou no
   snapshot e devolve o objeto atual quando nenhuma chave saiu, para não reacender
@@ -149,14 +157,14 @@ copiada desta página.
   `api` tem 78 métodos e os quatro candidatos desta página saíram: `toolCatalog`,
   `resolveIntent`, `chatHistory` e `connectorTools` não ocorrem em `src` nem em
   `src-tauri/src`. `bancosDescobrir` tem consumidor real: a chamada
-  `bancosDescobrir` em `BancosDialog.tsx:197`. Um ficou: `vozFalar` (`api.ts:327`) não é
+  `bancosDescobrir` em `src/components/BancosDialog.tsx:197`. Um ficou: `vozFalar` (`src/lib/api.ts:327`) não é
   chamado pela
-  interface, e o comando existe do outro lado (`commands.rs:1374`, registrado em
-  `lib.rs:204`). Cortar o wrapper sem cortar o `pub fn` deixa um comando da
+  interface, e o comando existe do outro lado (`src-tauri/src/commands.rs:3131`, registrado em
+  `src-tauri/src/lib.rs:439`). Cortar o wrapper sem cortar o `pub fn` deixa um comando da
   interface pública sem dono; é frente Rust, com o `commands.rs` sob um único
   escritor — não uma linha a menos no `api.ts`.
 - **Componente compartilhado (F16) — fechado.** `src/components/BarraDeTrabalho.tsx`
-  traz a barra de Job (`BarraDeTrabalho`, `:43`) e a régua (`Regua`, `:139`, com o
-  único `type="range"` do front em `:170`). Seis dialogs consomem a barra:
+  traz a barra de Job (`BarraDeTrabalho`, `src/components/BarraDeTrabalho.tsx:43`) e a régua
+  (`Regua`, `:139`, com o único `type="range"` do front em `:170`). Seis dialogs consomem a barra:
   `AdaptadoresDialog`, `GeracaoDialog`, `MemoriaDialog`, `ModelManager`,
   `RuntimeDialog`, `VozDialog`.

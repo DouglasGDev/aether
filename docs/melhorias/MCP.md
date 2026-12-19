@@ -295,7 +295,7 @@ test result: FAILED. 0 passed; 1 failed; finished in 1.75s
 ```
 
 (O pânico saiu em `:376` porque a árvore do mutante tinha seis linhas a menos ali
-dentro e o arquivo da época era outro; na de hoje a mesma linha é `local/terminal.rs:644`.) Os 5,15 s do primeiro são o
+dentro e o arquivo da época era outro; na de hoje a mesma linha é `local/terminal.rs:650`.) Os 5,15 s do primeiro são o
 `ping -n 6` inteiro, e é exatamente esse inteiro que o teste recusa.
 
 B — a checagem fica, o `encerrar` do ramo cancelado sai: o terminal devolve
@@ -449,7 +449,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1512 filtered out
 ```
 
 Mutação dita no comentário do teste e provada na mão: `comando_fantasma`
-registrado em `lib.rs:315` sem nenhum `invoke` na frente deixa o teste vermelho
+registrado no `invoke_handler` de `src-tauri/src/lib.rs:314`, sem nenhum `invoke` na frente, deixa o teste vermelho
 com o registro nomeado —
 
 ```
@@ -475,7 +475,7 @@ hoje, e é este parágrafo que o diz.
 ## Oitava leitura (2026-12-16): menção literal não é chamada
 
 **O que estava pendente.** A sétima leitura deixou a guarda segurando 179
-comandos com **menção literal** na frente (`MCP.md:435-459`). A pergunta que
+comandos com **menção literal** na frente (`MCP.md:438-449`). A pergunta que
 faltava era outra: menção literal é chamada? Medida em `HEAD`, não. Sete
 comandos registrados tinham na frente um wrapper da `api.ts` que ninguém chama —
 e o wrapper já é o nome entre aspas que a varredura procura, então os sete
@@ -518,20 +518,20 @@ objetivo do agente, ordem do canal, ordem da sessão (`canais/registro.rs:467-48
 **O portão que a app de pé corrigiu.** O botão do turno nasceu ligado a
 `rota?.situacao === "pronto"`. Premido com a rota assim, o comando recusou:
 `opencode_perguntar` (`commands.rs:781`, rota montada na linha 805) monta a rota com `state.opencode.rota`,
-e `rota()` → `rota_para()` exige o filho de pé (`ai/opencode.rs:2471-2494`).
+e `rota()` → `rota_para()` exige o filho de pé (`ai/opencode.rs:2554-2560`).
 «Pronto» só diz que a cadeia foi conferida. O portão passou a
-`servindo === null` (`ServerDialog.tsx:900`), que é o que `recarregarRota`
-(`:104-113`) mantém fresco — e o botão «Levantar servidor» está na mesma linha,
-então o desligado tem dono visível.
+`servindo === null` (`ServerDialog.tsx:918-921`), que é o que
+`recarregarRota` (`:107-116`) mantém fresco — e o botão «Levantar servidor» está
+na mesma linha, então o desligado tem dono visível.
 
 **A guarda endurecida.** `todo_comando_registrado_tem_um_chamador_na_frente`
-(`commands.rs:4738`, doc em `:4711-4736`) agora lê a frente em dois montes: a
+(`commands.rs:4743`, doc em `:4716-4741`) agora lê a frente em dois montes: a
 `api.ts`, que só troca nome de comando por wrapper, e todo o resto, que é quem
 pede. Um comando registrado passa se **ou** o nome aparece entre aspas fora da
 `api.ts`, **ou** um wrapper dele é chamado (`.wrapper(`) fora dela. A leitura da
 `api.ts` é de linha — chave com dois espaços, `invoke` na mesma linha ou na de
-baixo — e os três andares têm piso medido (`:4748-4752` registros, `:4780-4783`
-arquivos, `:4821-4825` wrappers) para que um leitor quebrado não passe verde.
+baixo — e os três andares têm piso medido (`:4758-4762` registros, `:4790-4793`
+arquivos, `:4831-4835` wrappers) para que um leitor quebrado não passe verde.
 
 Medido hoje, com a guarda verde:
 
@@ -569,10 +569,10 @@ janela já aberta.
 Nasceu de um relato colado pelo dono, de que `opencode_abrir` e `opencode_estado`
 estavam «fora da allow-list de IPC». Conferido, o diagnóstico não se sustenta: os dois
 existem (`commands.rs:752` e `:618`) e estão registrados (`lib.rs:373-385`), e em
-Tauri 2 comando da própria app não passa por `capabilities/default.json` — o arquivo
-(`:6-13`) só lista permissão de plugin e `core:default`, e é disso que ele fala. O
-relato estava errado, mas apontou um buraco de guarda que é real, e ele foi fechado:
-`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4894`).
+Tauri 2 comando da própria app não passa por `capabilities/default.json`, que é só
+permissão de plugin e `core:default` (`capabilities/default.json:6-13`), e é disso
+que ele fala. O relato estava errado, mas apontou um buraco de guarda que é real,
+e ele foi fechado: `todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4894`).
 
 A regra do que conta como pedido é estrita de propósito: `invoke` seguido de `(` ou
 `<`, com o nome entre aspas na mesma linha, e o caractere anterior não sendo
@@ -616,7 +616,7 @@ teto 160000 B.
 uma varredura literal (`agente-evento`, `global-shortcut`, `ide-problemas`,
 `ide-terminal`, `ide-vigia`, `opencode-garantia`, `tarefa-evento`) porque o nome não
 está no chamado — viaja em `pub const` (`agentes.rs:65`, `ide/problemas.rs:16`,
-`ide/terminal.rs:21`, `ide/vigia.rs:47`, `ai/opencode.rs:2587`) ou num emit quebrado
+`ide/terminal.rs:21`, `ide/vigia.rs:47`, `ai/opencode.rs:2633`) ou num emit quebrado
 em duas linhas (`commands.rs:1719`), e `global-shortcut` sai do plugin
 (`lib.rs:307`). Uma guarda de evento precisaria resolver constante e quebra de linha
 para não acusar esses sete; sem isso ela nasceria com sete falsos positivos, e uma
@@ -888,7 +888,7 @@ test result: FAILED. 0 passed; 1 failed
 Restaurado byte a byte: `sha256 src/local/terminal.rs` =
 `e97ab377bd8ae74cd3abb913bd18f227eb0c543cde88412d0c3fad73835efe46`, igual ao registrado antes
 da mutação. Os ponteiros deste arquivo que apontavam para dentro de `terminal.rs` foram
-re-derivados com o crescimento (`:168-172`, `:173`, `:191-193`, `:419`); `PLANO.md:1165`
+re-derivados com o crescimento (`:168-172`, `:173`, `:191-193`, `:419`); `PLANO.md:1184`
 cita `local/terminal.rs:158` como exemplo de sintaxe de ponteiro, não como fato do fonte, e
 ficou como estava. Essa lista é a contagem da época: a leitura seguinte voltou a andar com
 elas, e a tabela do fim desta página traz os números de hoje.
@@ -1056,16 +1056,17 @@ o arquivo cresceu desde então, e a prova vale sobre a forma que está no disco 
 
 **Ponteiros re-derivados.** A função nova cresceu trinta e cinco linhas, o teste da página mais
 trinta e sete, e o parágrafo que explica o nome acrescentou quatro — tudo abaixo disso andou
-outra vez. Os números de hoje, medidos no fonte: `executar` `:128`, `executar_com_parada` `:136`,
+outra vez. Os números daquele dia, medidos no fonte à época: `executar` `:128`, `executar_com_parada` `:136`,
 `encerrar` de Windows `:109-120`, o ramo `Ok(None)` `:204-208`, o prazo `:212`, o
 `Err(pedidoCancelado)` `:230-232`, o bloco da correção de aspas `:159-177` (com `raw_arg` `:176`
 e o ramo `sh` `:164`), o teste da leitura anterior `:345-363` (nota `:338-342`), a guarda da
-página `:372-397`, a guarda de `system_utils` `:406-417` e o pânico registrado acima, que hoje
-está em `:512`. Fora daqui: `ai/opencode.rs:2737` (o passo do `cmd` — a nota
+página `:372-397`, a guarda de `system_utils` `:406-417` e o pânico registrado acima, que à
+época estava em `:512`. Fora daqui: `ai/opencode.rs:2737` (o passo do `cmd` — a nota
 citava a função, e no arquivo dele o passo é `PASSO_DA_PARADA`; o do terminal é
 `PASSO`, `local/terminal.rs:22`), e `mcp/execucao.rs`, que voltou a não citar nada,
-`local/web.rs:1319`, `docs/melhorias/ROTA.md:658` e `:980` (ambos chamavam o `encerrar` de
-`:105`), e o comentário de `local/mod.rs:864`, que punha o `raw_arg` em `:172`. A passada do
+`local/web.rs:1319`, as duas linhas de `docs/melhorias/ROTA.md` que a nota citava como 658
+e 980 (ambas chamavam o `encerrar` de `:105` daquela época), e o comentário de
+`local/mod.rs:864`, que punha o `raw_arg` em `:172`. A passada do
 job object voltou a mover tudo abaixo de `:106`: setenta e duas linhas a mais, e os
 números daquele dia foram `executar` `:200`, `executar_com_parada` `:208`, `encerrar`
 `:187-190`, `Ok(None)` `:277-282`, prazo `:285`, `Err(pedidoCancelado)` `:303-305`, bloco da
@@ -1088,8 +1089,11 @@ batidos a `grep` no arquivo de sha256 `435a5f8d47a2f1bed32041c7ee541677b94aff9d6
 o mesmo antes e depois das cinco mutações de `scratch/muta-cmd.py`. O renome do teste da página
 (`volha_acento` → `volta_acento`, erro de digitação que a folha carregava desde a origem) não
 mexeu em nenhum número: mesmo comprimento, mesmas 708 linhas, as posições acima conferidas depois
-da troca. Fora do arquivo, o comentário
-de `local/mod.rs:864` e a nota de `local/web.rs:1319` apontam para `:248` e `:76`, ambos intocados.
+da troca. Desde essa roda o arquivo cresceu sete linhas e o sha é
+`8379aaa2b3d5e853c3adc291f50175945af01a5330bf264dfc636f6e3640751b`; o pânico do Parar passou a
+650 — as outras posições da lista foram conferidas de novo neste dia e continuam batidas. Fora
+do arquivo, o comentário de `local/mod.rs:864` e a nota de `local/web.rs:1319` apontam para
+`:248` e `:76`, ambos intocados.
 
 **Prova no aplicativo em execução.** Reaberta a janela com o fonte novo (`npm run tauri dev` com
 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`), os três casos foram
@@ -1214,8 +1218,9 @@ ferramenta devolveu. Conferido por fora, `scratch/filhos-vivos.ps1` não achou `
 Falta o clique real no Parar da janela: `chat_cancel` (`commands.rs:1477-1482`) só age quando há turno
 ativo, e para haver turno ativo teria de se escrever numa conversa dele — o que eu não faço na janela
 aberta do usuário. O ramo da parada é o mesmo `encerrar` do prazo e está coberto no processo de verdade
-pelo teste da parada em `local/terminal.rs` (o pânico "a parada não cortou" é `:585`); o que continua
-provado só no tubo de teste é o botão, não o corte.
+pelo teste `a_parada_e_ouvida_enquanto_o_comando_ainda_rodava` (`local/terminal.rs:639`), cujo
+pânico "a parada não cortou" está na 650; o que continua provado só no tubo de
+teste é o botão, não o corte.
 
 ---
 
@@ -1274,17 +1279,17 @@ cartões com este carimbo depois do reload: ["apr-12","apr-13"]
 ```
 
 Um post da página, duas fichas no núcleo: o reenvio está no transporte WebView2/Tauri, abaixo do
-código do aplicativo — e `src/` não tem fila de reenvio alguma (o `sessionStorage` da casa é só
-idioma em `main.tsx:16` e templates em `lib/snippets.ts`). Como não somos donos do transporte, a
+código do aplicativo — e `src/` não tem fila de reenvio alguma (o `localStorage` da casa guarda
+idioma em `src/main.tsx:16` e templates em `src/lib/snippets.ts:18`). Como não somos donos do transporte, a
 guarda fica onde o efeito é decidido:
 
-- `permissions/mod.rs:231` — `chave_do_pedido`: conector + ferramenta + turno + argumentos em
-  forma canônica (`:248`, chaves de objeto ordenadas, array na ordem recebida).
-- `permissions/mod.rs:352` — `PermissionGate::pendurar`: conferir e registrar na mesma trava,
+- `src-tauri/src/permissions/mod.rs:236` — `chave_do_pedido`: conector + ferramenta + turno + argumentos em
+  forma canônica (a `escrita_canonica` de 253, chaves de objeto ordenadas, array na ordem recebida).
+- `src-tauri/src/permissions/mod.rs:366` — `PermissionGate::pendurar`: conferir e registrar na mesma trava,
   para duas entregas simultâneas não passarem ambas pelo «não tem».
-- `mcp/execucao.rs:257-283` — o ramo `Ask` pendura por ela; a cópia não ganha cartão, não dispara
-  evento, desamarra o próprio `waiter` e sai recusada com o veredicto novo `duplicada`
-  (`src-tauri/src/registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
+- `src-tauri/src/mcp/execucao.rs:261-298` — o ramo `Ask` pendura por ela; a cópia não ganha cartão, não dispara
+  evento, desamarra o próprio `waiter` (`src-tauri/src/mcp/approval.rs:79`) e sai recusada com o veredicto novo `duplicada`
+  (`src-tauri/src/registro.rs:139`, com o nome em 161), que aparece na folha e no filtro da tela.
 
 `a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1121`) segura
 os dois lados da moeda: a cópia é recusada sem abrir ficha nem escrever duas vezes, **e** repetir

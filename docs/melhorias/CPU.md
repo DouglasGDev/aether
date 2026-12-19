@@ -25,14 +25,14 @@ pergunta à placa. Ver o item "O que NÃO foi medido".
 Os três pontos no fonte:
 
 - o pedido de placa e o `Err(falha_gpu)` que cai no degrau de baixo:
-  `src-tauri/src/ai/engine.rs:456`-`:460` (carga na placa) e o `Err(falha_gpu)` que
-  cai no degrau de baixo (`:513`) — a alternativa imediata é `ggml::Escala::da_maquina()`
-  (`:520`) com `Destino::Sistema(escala)` (`:587`), não o candle;
-- o `Destino` e o que cada braço faz: `src-tauri/src/ai/ggml/mod.rs:93`-`:96`, com o
+  `src-tauri/src/ai/engine.rs:532`-`:537` (carga na placa) e o `Err(falha_gpu)` que
+  cai no degrau de baixo (`:589`) — a alternativa imediata é `ggml::Escala::da_maquina()`
+  (`:596`) com `Destino::Sistema(escala)` (`:663`), não o candle;
+- o `Destino` e o que cada braço faz: `src-tauri/src/ai/ggml/mod.rs:94`-`:97`, com o
   braço de sistema em `:252`-`:262` — device CPU do mesmo registro,
   `camadas_gpu = 0`, e o erro `erros.motorSemCpu` se o device CPU não estiver lá;
-- o candle continua sendo o último degrau: `src-tauri/src/ai/engine.rs:905`
-  (`carregar_na_cpu`), que abre os pesos por `granite::Model::from_gguf` (`:924`).
+- o candle continua sendo o último degrau: `src-tauri/src/ai/engine.rs:981`
+  (`carregar_na_cpu`), que abre os pesos por `granite::Model::from_gguf` (`:1000`).
 
 Por que o degrau do meio vem antes do candle, e não depois: o candle corta a
 arquitetura (só granite) e não faz o reaproveitamento de prefixo de cache que o
@@ -414,7 +414,7 @@ de cada `.rs` tocado por esta frente e de um comentário corrigido em
 
 - **Uma máquina sem placa.** Esta tem uma RX 9060 XT. O degrau de CPU correu porque
   a sonda pede `Destino::Sistema`, não porque o `Engine::load` o escolheu: a
-  cascada real (`engine.rs:456` → `:513`) não foi exercitada de ponta a ponta, e o
+  cascada real (`engine.rs:454` → `:589`) não foi exercitada de ponta a ponta, e o
   caminho "a placa recusou, a CPU serviu" continua sem medição de verdade. O §9
   escreve a conta que este degrau ainda não tinha, e escreve sem carga de verdade:
   os pesos estão em disco, o aplicativo é que não foi aberto nesta frente.
@@ -456,7 +456,7 @@ O que entrou, com as linhas desta árvore:
   abrir a chamada por conta própria — duas leituras do mesmo sistema operacional
   podem discordar, e a frase que explica a escolha tem de citar o número que a
   conta dela usou.
-- **A conta do sistema.** `caber_no_sistema` (`:788`) soma pesos + KV + estado e
+- **A conta do sistema.** `caber_no_sistema` (`:850`) soma pesos + KV + estado e
   compara com a RAM livre, **sem** a folga de computação do §4 — aqueles 518 MiB de
   piso são o `sched_reserve` do grafo Vulkan medido nesta placa, e o kernel de CPU
   não tem nada medido parecido. Chutar um piso para o lado sem placa seria chamar
@@ -465,20 +465,20 @@ O que entrou, com as linhas desta árvore:
   `teto` pela metade; `maior_janela_inteira` (`:689`) e `maior_janela_no_sistema` (`:866`) são agora o
   mesmo passo com réguas diferentes, porque a monotonia é a mesma — o KV cresce com
   a janela.
-- **A carga obedece.** No braço `Err(falha_gpu)` ([../src-tauri/src/ai/engine.rs:513](../src-tauri/src/ai/engine.rs))
+- **A carga obedece.** No braço `Err(falha_gpu)` ([../src-tauri/src/ai/engine.rs:589](../src-tauri/src/ai/engine.rs))
   a janela pedida é conferida contra a RAM antes de `Motor::novo`: se não cabe e
-  existe teto, a carga desce para `teto.min(context)` (`:547`) — nunca sobe — e a
+  existe teto, a carga desce para `teto.min(context)` (`:623`) — nunca sobe — e a
   última linha do `motivo` diz quantos tokens foram pedidos, quanto custaria, quanta
-  RAM havia e em quantos ficou (`erros.janelaCurtaSistema`, `:552`).
+  RAM havia e em quantos ficou (`erros.janelaCurtaSistema`, `:628`).
   `Acelerador.janela_inteira` sai medida com a mesma RAM que mandou na carga.
 - **O alojamento do degrau sem placa.** `Alojado.cedido` passou a
-  [`Option<u64>`](../src-tauri/src/ai/engine.rs) (`:340`) e o braço de CPU publica
-  `alojado` (`:564`): o veredito é o `SoSistema` da conta com a **janela que foi
+  [`Option<u64>`](../src-tauri/src/ai/engine.rs) (`:416`) e o braço de CPU publica
+  `alojado` (`:640`): o veredito é o `SoSistema` da conta com a **janela que foi
   carregada**, não a pedida, então o chip do gerenciador de modelos diz quantos
   bytes de pesos e de cache a carga ocupa no sistema — que é a informação que
   estava faltando — e o `cedido` vai `None`, porque nenhum byte de VRAM mudou de
   dono. O mesmo `None` cobre a placa que carregou sem que a sonda de depois
-  respondesse (`:482`, `:489`): ali o veredito continua sendo conta feita com a
+  respondesse (`:558`, `:565`): ali o veredito continua sendo conta feita com a
   leitura de antes, e só o delta é que não existe. Na tela,
   [`ModelManager.tsx:33`](../src/components/ModelManager.tsx) deixa o título do chip
   vazio em vez de escrever "0 MiB levados", e
@@ -489,8 +489,8 @@ O que entrou, com as linhas desta árvore:
   sem placa; `inteiraMedida` leva o `tipo` do acelerador junto porque a mesma
   grandeza tem duas moedas.
 
-A corrente fecha onde a compactação automática começa: `state.rs:905` grava a
-janela que a biblioteca aceitou, e `ai/session.rs:558` tira de `engine.context()` o
+A corrente fecha onde a compactação automática começa: `state.rs:1113` grava a
+janela que a biblioteca aceitou, e `ai/session.rs:865-867` tira de `gerador.janela()` o
 `limite` e o `limite_macio` que disparam a dobra. Reduzir a janela na carga, quando
 a RAM manda, é o que faz o gatilho automático da compactação existir numa máquina
 sem placa — antes ele disparava contra um teto que a RAM nunca deixou existir.
@@ -596,11 +596,11 @@ linha de saída em `:634`), junto da conta que `caber_no_sistema` faria para aqu
 mesma janela (`:503`). O quinto campo do combo — `threads,threads_lote,lote,fa,reempacotar`
 — mexe em `llama_model_params.use_extra_bufts`, o ligado que faz a biblioteca
 reempacotar pesos em tipos de buffer extras: `Afinacao.reempacotar`
-([../src-tauri/src/ai/ggml/ffi.rs:350](../src-tauri/src/ai/ggml/ffi.rs)) e
-`params_modelo_afinado` (`:681`), aplicado na carga por
+([../src-tauri/src/ai/ggml/ffi.rs:357](../src-tauri/src/ai/ggml/ffi.rs)) e
+`params_modelo_afinado` (`:694`), aplicado na carga por
 [`ggml/mod.rs:270`](../src-tauri/src/ai/ggml/mod.rs). `Afinacao` vazia — o caminho do
 aplicativo — não toca no campo, e é o que
-`o_reempacotamento_chega_aos_parametros_do_modelo` (`ffi.rs:1210`) prende: o padrão
+`o_reempacotamento_chega_aos_parametros_do_modelo` (`ffi.rs:1243`) prende: o padrão
 da biblioteca neste runtime é **ligado**, o desligado chega, e as alavancas de
 contexto não vazam para a carga dos tensoriais.
 
@@ -645,8 +645,8 @@ Três coisas saem daqui, e cada uma tem a linha do log como prova:
 ### 10.4 O que a medição decidiu no produto
 
 O degrau sem placa carrega com o reempacotamento **desligado**
-([../src-tauri/src/ai/engine.rs:583](../src-tauri/src/ai/engine.rs), o `Afinacao` em
-`:588`). O motivo é o da tabela: com ele ligado, `caber_no_sistema` erra para baixo
+([../src-tauri/src/ai/engine.rs:659](../src-tauri/src/ai/engine.rs), o `Afinacao` em
+`:664`). O motivo é o da tabela: com ele ligado, `caber_no_sistema` erra para baixo
 1,4 GiB num 3B e 2,5 GiB num 9B — e é este erro que faz a janela pedida caber na
 conta e não caber na máquina, que é o "consumo muito variável de RAM" do pedido
 original. Com ele desligado a mesma conta vira teto honesto nos dois modelos

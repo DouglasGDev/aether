@@ -80,7 +80,7 @@ que é o banner do `stdout` e era exatamente o tubo tampado. A mesma linha lida 
 acrescentar nada ao anel. Conferência de sigilo nas linhas do anel: **0** contendo o token da ponte
 (comparado com `ponte_token`, nunca impresso), **0** com forma de sigilo (`[0-9a-f]{24,}` ou 32+ de
 alfabeto base64) e **0** com `password`/`senha`/`Bearer`/`token` — a `senha` do filho e o token da ponte
-entram por ambiente (`opencode.rs:1056`/`:1059`), não pela saída. As provas de mutação corridas:
+entram por ambiente (`opencode.rs:1076`/`:1079`), não pela saída. As provas de mutação corridas:
 trocar o `.stdout(Stdio::piped())` de volta por `null` no `Servidor::abrir` e commentar um dos dois
 `regar` vestem de vermelho o guarda de fonte
 (`o_filho_do_serve_deixa_os_dois_tubos_para_serem_lidos`, `opencode.rs:4627`); o teste de comportamento
@@ -157,9 +157,9 @@ A rota tem dois clientes `reqwest` e dois relógios (`Rota::com_prazos`, `openco
   (`SILENCIO_SEGUNDOS` = 120 s, o mesmo do provedor remoto, campo `silencio` em
   `opencode.rs:1492`), e o Parar é olhado dentro da espera (`aguardar`, `provedores.rs:876`),
   não só entre eventos.
-- O que não muda a resposta que a pessoa lê tem prazo de cortesia: `PRAZO_CONTROLE` de 5 s
-  (`opencode.rs:115`) para o `abortar` (`opencode.rs:1818`) e para a espera final pelo
-  `POST /message` pendurado (`opencode.rs:1757`). Um filho travado não herda a janela da tela.
+- O que não muda a resposta que a pessoa lê tem prazo de cortesia: o `PRAZO_CONTROLE` de 5 s (`opencode.rs:115`)
+  corta o `abortar` (`opencode.rs:1818`) e a espera pelo `envio` do `POST /message` pendurado (`opencode.rs:1777`).
+  Um filho travado não herda a janela da tela.
 
 **O relógio do silêncio não é a autoridade.** Vencido, a rota pergunta ao filho —
 `Rota::sessao_ocupada` (`opencode.rs:1838`) lê o mapa `sessão → estado` do
@@ -242,14 +242,14 @@ A régua é `registrar_conta` (`opencode.rs:1407`), chamada dos dois ramos que p
 `saida = output + reasoning`, `em_cache = cache.read`, tudo por `max` e não por atribuição: o
 1.19.6 manda o mesmo número duas vezes no fim da volta, e um evento atrasado com zero não pode
 apagar a conta que já chegou. O ramo da mensagem tem uma régua de papel antes dos números
-(`:1320`): só a mensagem do assistente conta, porque o `message.updated` do pedido não trouxe
+(`:1345`): só a mensagem do assistente conta, porque o `message.updated` do pedido não trouxe
 campo `tokens` no censo e a régua não pode depender disso. A régua do passo fica de pé de
 propósito — o `/doc` que o próprio binário serve (OpenAPI 3.1) lista `session.next.step.ended`
 como nome válido, então uma versão que o emita encontra a régua pronta. O zero honesto de
-`um_servidor_que_nao_contou_devolve_zero_e_nao_finge_medida` (`:3509`) continua sendo o que a
+`um_servidor_que_nao_contou_devolve_zero_e_nao_finge_medida` (`:3563`) continua sendo o que a
 folha mostra quando o servidor não contou.
 
-Quatro testes (`:3391`, `:3418`, `:3442`, `:3472`) e a bateria
+Quatro testes (`:3445`, `:3472`, `:3496`, `:3526`) e a bateria
 [`scratch/mut-conta-de-token.sh`](file:///C:/Aether%20AI/scratch/mut-conta-de-token.sh): **sete
 mutantes, sete vermelhos** ([`scratch/mut-conta-de-token.log`](file:///C:/Aether%20AI/scratch/mut-conta-de-token.log)),
 com o `md5sum` do fonte igual ao do início (`b6e87988bd98e8d1d884ac9304f890ba`). O primeiro
@@ -271,9 +271,9 @@ pro usuário instalar certinho, aí chamamos o melhor modelo opencode grátis».
 todo o resto sozinha e mostra, na linha da própria rota, os dois braços entre os quais ele
 quis escolher.
 
-**Onde mora a escolha.** `Braco::{Placa, Gratis}` (`opencode.rs:606`) e o `Alvo`
-(`opencode.rs:639`) que ele nomeia vivem em `<config>/opencode.json` (`ARQUIVO`,
-`opencode.rs:597`) como `Preferencias` (`opencode.rs:682`): braço, `provedor/modelo` grátis e
+**Onde mora a escolha.** Os dois braços `Placa` e `Gratis` do `Braco` (`opencode.rs:606`) e o
+`Alvo` (`opencode.rs:639`) que ele nomeia vivem como `Preferencias` (`opencode.rs:682`) no
+arquivo `ARQUIVO` (`opencode.rs:597`), `<config>/opencode.json`: braço, `provedor/modelo` grátis e
 o binário apontado. É arquivo separado do `visao.json`, que responde outra pergunta — *quem*
 responde o turno (`Fonte`) — e os dois não se sobrescrevem. `carregar_preferencias`
 (`opencode.rs:702`) trata ausente, ilegível e torto como o padrão da casa, que é a **placa**:
@@ -377,7 +377,7 @@ npm em `%APPDATA%\npm` (o aninhado da plataforma responde `1.19.6`). O primeiro 
 **Achar.** `casas_conhecidas` (`opencode.rs:280`) é uma lista fixa — instalador oficial
 (`~/.opencode/bin`), bun, scoop, o global do npm (`%APPDATA%\npm`) e, fora do Windows,
 `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/opt/homebrew/bin` —, somada aos
-candidatos depois do `PATH` (`:268`), com o mesmo quarteto de caminhos do pacote npm em cada uma.
+candidatos depois do `PATH` (`:269`), com o mesmo quarteto de caminhos do pacote npm em cada uma.
 Não é varredura: é onde os instaladores conhecidos escrevem.
 
 **A versão é a medida, não a última.** `VERSAO = "1.19.6"` (`opencode.rs:71`). O GitHub já publica
@@ -395,7 +395,7 @@ a procura olha, e apaga o arquivo baixado no fim, dando certo ou não. Medido: o
 
 **Garantir na abertura.** `Maquina::garantir` (`opencode.rs:2373`) procura e, sem um binário que
 responda versão, instala; cada fase sai em `opencode-garantia` (`:2633`, `Garantia` em `:2638`).
-`garantir_opencode` (`commands.rs:717`) segura a mesma trava do botão «Instalar» — dois npm na
+`garantir_opencode` (`commands.rs:722`) segura a mesma trava do botão «Instalar» — dois npm na
 mesma pasta brigam pelo `node_modules`. Quem chama é a tela, ao montar: `FaixaOpencode`
 (`src/components/FaixaOpencode.tsx`, montada em `App.tsx:2399`), que escuta antes de pedir para
 não perder a primeira fase. Achado de primeira, **a faixa não aparece**; instalando, mostra a
@@ -571,7 +571,7 @@ executadas, histórico e desfecho:
   subiu de tom, e o histórico sem `CALL_OPEN`.
 - `a_sintese_com_prosa_devolve_a_prosa_e_para_ali` (`:3911`): prosa + chamada na mesma rodada → 14
   prompts só, sem retomada, mesma contagem de execuções.
-- `a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas` (`:3751`): zero chamadas, erro ==
+- `a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas` (`:3934`): zero chamadas, erro ==
   `erros.respostaEmBranco` e ≠ `erros.respostaFinalVazia`, histórico intacto em uma mensagem.
 
 Mutações, cada uma aplicada literalmente, corrida e revertida com md5 conferido
@@ -607,11 +607,11 @@ havia pedido de ferramenta (havia, mas jogado fora). A guarda de saída escolhe 
 
 | # | predicate | linha | o que houve na placa | o remédio dito na tela |
 | --- | --- | --- | --- | --- |
-| 1 | `sintese_sem_ferramentas` | `:1638` | a rodada de síntese devolveu só a chamada imitada | §12 |
-| 2 | `pensamento_sem_resposta(&raw, thinking, stop)` | `:1026` | o teto acabou dentro de um pensamento **fechado**, sem sobrar prosa | subir «Tokens da resposta» ou desligar o raciocínio |
-| 3 | `chamada_descartada(&answer)` | `:1047` | abriu o marcador de chamada e nada do bloco virou execução | corpo que não coube, ou ferramenta que não está conectada |
-| 4 | `rodada_sem_texto_visivel(&raw, gerados)` | `:1058` | a placa contou tokens e a pessoa não recebeu **nenhum** | troque o arquivo/template, não o pedido |
-| 5 | genérica | `:1646` | rodada em branco de verdade (EOS na primeira peça) | repetir o pedido ou trocar o modelo |
+| 1 | `sintese_sem_ferramentas` | `:1651` | a rodada de síntese devolveu só a chamada imitada | §12 |
+| 2 | `pensamento_sem_resposta(&raw, thinking, stop)` | `:1039` | o teto acabou dentro de um pensamento **fechado**, sem sobrar prosa | subir «Tokens da resposta» ou desligar o raciocínio |
+| 3 | `chamada_descartada(&answer)` | `:1057` | abriu o marcador de chamada e nada do bloco virou execução | corpo que não coube, ou ferramenta que não está conectada |
+| 4 | `rodada_sem_texto_visivel(&raw, gerados)` | `:1071` | a placa contou tokens e a pessoa não recebeu **nenhum** | troque o arquivo/template, não o pedido |
+| 5 | genérica | `:1659` | rodada em branco de verdade (EOS na primeira peça) | repetir o pedido ou trocar o modelo |
 
 O que faz de cada linha uma medida, e não uma opinião:
 
@@ -635,14 +635,14 @@ teste mentir de propósito quando é disso que o laço precisa.
 
 ### 13.2 Provas
 
-Unidade — `pensamento_que_gastou_o_teto_sem_resposta_tem_outro_motivo` (`:1967`, seis asserções, com
+Unidade — `pensamento_que_gastou_o_teto_sem_resposta_tem_outro_motivo` (`:1980`, seis asserções, com
 cauda de espaço e os negativos `Eos` e pensamento desligado), `rodada_so_com_marcadores_nao_e_o_mesmo_que_modelo_mudo`
-(`:1993`), `a_chamada_que_nao_rodou_nao_e_rodada_em_branco` (`:2007`, sete asserções: corpo cortado com
+(`:2006`), `a_chamada_que_nao_rodou_nao_e_rodada_em_branco` (`:2020`, sete asserções: corpo cortado com
 nome conectado e com nome inventado, nome partido antes do `>`, JSON de ferramenta que não existe,
 prosa, corda vazia e o marcador incompleto do fim da tela). Ponta a ponta, pelo cano `um_turno`
-(`:3388`) — `a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas` (`:3751`),
-`a_rodada_so_com_marcadores_chega_com_numero` (`:3765`), `o_pensamento_que_gastou_o_teto_nao_e_modelo_mudo`
-(`:3783`), `a_chamada_cortada_chega_com_a_frase_de_pedido_descartado` (`:3800`): cada um confere a frase
+(`:3419`) — `a_rodada_em_branco_nao_culpa_o_limite_de_ferramentas` (`:3934`),
+`a_rodada_so_com_marcadores_chega_com_numero` (`:3948`), `o_pensamento_que_gastou_o_teto_nao_e_modelo_mudo`
+(`:3966`), `a_chamada_cortada_chega_com_a_frase_de_pedido_descartado` (`:3983`): cada um confere a frase
 exata, a diferença contra a genérica, quantas chamadas rodaram e que nada foi gravado na conversa.
 
 Mutações, cada uma aplicada literalmente no fonte, corrida contra o teste-vítima e revertida com md5
@@ -692,7 +692,7 @@ grafo nem o volume da conversa. O custo é de uma vez só por carga:
 A conta que explica o crescimento está no próprio log: a máscara larga é `n_ctx × 512 × 2 B` — 32 MiB
 em 32K, 64 MiB em 64K, 256 MiB em 262K — e os deltas medidos do *compute buffer* (581,02 − 549,02 = 32
 MiB; 773,02 − 581,02 = 192 MiB) batem com os deltas dela (64 − 32 e 256 − 64) sem sobra. O `512` é o
-`n_batch` da biblioteca, que o caminho do produto nunca mexe (`ffi.rs:703`–`:716`), e o produto usa
+`n_batch` da biblioteca, que o caminho do produto nunca mexe (`ffi.rs:704`–`:729`), e o produto usa
 `Afinacao::nenhuma()`. Na mesma sonda de 64K: KV de 2.048 MiB, 34 de 34 camadas na placa, 7.602 MiB
 livres dos 15.445 MiB. Nada ali diz respeito a uma rodada vazia nem a resposta lenta: é reserva de
 buffer, uma vez por carga. O app não chama `llama_log_set` em lugar nenhum, então essa conversa inteira
@@ -721,8 +721,9 @@ depois. Se acontecer de novo, a tela agora diz qual história foi.
   `Instant`, que empata na resolução do relógio quando as três fecham no mesmo tique. O registro passou a
   ser por contador atômico e vem antes do aviso. Verde em 10 corridas isoladas e em 4 suítes completas
   paralelas.
-- **A conta do GGUF em disco** (`o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo`,
-  `cabecalho.rs:1219`) cobrava `inicio_dos_dados + Σ fichas == tamanho`, e o `gemma-4-12b-it-Q6_K.gguf`
+- **A conta do GGUF em disco**: o teste
+  `o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo` (`cabecalho.rs:1219`) cobrava a
+  equação `inicio_dos_dados + Σ fichas == tamanho`, e o `gemma-4-12b-it-Q6_K.gguf`
   tem 1.344 B a mais que a soma: é o padding de `general.alignment` entre tensores, que o `llama.cpp`
   escreve e peso nenhum ocupa. A régua passou a fechar o arquivo pelo fim do último tensor
   (`máx(deslocamento + fichas)`) e a conferir que todo deslocamento é múltiplo do alinhamento — sem
@@ -739,29 +740,29 @@ parecer a uma cabeça diferente, uma vez só, e trabalha com o que vier.
 
 ### 14.1 Onde mora cada parte
 
-O laço não conhece as fontes, sabe só que esbarrou (`session.rs:1269`). Quem sabe o que existe
+O laço não conhece as fontes, sabe só que esbarrou (`session.rs:1232`, o parâmetro `escalar`). Quem sabe o que existe
 nesta máquina é o closure `escalar` (`commands.rs:2652`), injetado como parâmetro de `run_turn`
-(`session.rs:1285`). A contabilidade cabe numa função: `pedir_fora` (`session.rs:1227`) recusa se já
+(`session.rs:1287`). A contabilidade cabe numa função: `pedir_fora` (`session.rs:1227`) recusa se já
 há parecer na mesa ou se a reserva já foi pedida (`:1235`), **incrementa `pedidas` antes de a
-resposta chegar** (`:1225`) — por isso uma reserva que demora não vira duas reservas — e emite o
-cartão nos três desfechos: parecer (`:1239`), parecer vazio (`:1242`), reserva muda (`:1249`). Junto
-com o parecer, a fila e a escada zeram (`:1235-1236`): medir escada velha contra uma resposta que
+resposta chegar** (`:1238`) — por isso uma reserva que demora não vira duas reservas — e emite o
+cartão nos três desfechos: parecer (`:1252`), parecer vazio (`:1255`), reserva muda (`:1262`). Junto
+com o parecer, a fila e a escada zeram (`:1248-1249`): medir escada velha contra uma resposta que
 acabou de chegar acusaria de atolar um turno que tem novidade.
 
 Duas assinaturas de atolar, e só estas:
 
 - **Repetição** — a mesma chamada pedida de novo (`session.rs:508-512`), cobrada uma volta antes do
-  corte (`:1705`).
+  corte (`:1725`).
 - **Escada** — `FALHAS_SEGUIDAS_TETO = 3` chamadas consecutivas que não rodaram (`:418`, o ramo
-  `:1820`). Um sucesso no meio zera a escada (`um_sucesso_no_meio_nao_deixa_a_escada_fechar`, `:3539`).
+  `:1833`). Um sucesso no meio zera a escada (`um_sucesso_no_meio_nao_deixa_a_escada_fechar`, `:3720`).
 
 `VereditoRodada::Teto` (acabaram as rodadas) **não** dispara escalada de propósito: a síntese do teto
 já é o caminho dele, e a §12 mostrou o que acontece quando duas regras assim se confundem. Recusa de
 aprovação conta como «não rodou» — é justamente o beco que a reserva existe para ver — mas o corte
 por Parar não conta.
 
-O parecer entra no `objetivo` das rodadas seguintes (`session.rs:1358-1362`) e **nunca** vira linha da
-conversa; a guarda `historia.iter().all(|m| !m.content.contains("PARECER-EXTERNO"))` (`:3530`) é o que
+O parecer entra no `objetivo` das rodadas seguintes (`session.rs:1371-1376`) e **nunca** vira linha da
+conversa; a guarda `historia.iter().all(|m| !m.content.contains("PARECER-EXTERNO"))` (`:3575`) é o que
 impede a ajuda de fora de sequestrar o histórico persistido.
 
 ### 14.2 De onde veio o teto de 3, re-medido na folha viva
@@ -813,7 +814,7 @@ procurar sozinho o que o gateway já tinha dito.
 
 **Correção.** `causa_do_erro` (`opencode.rs:1274`) junta nome e frase — `APIError: Status code: 400,
 body: {…}` — colapsando o espaço do corpo JSON (`recortar`, `:1296`) e cortando em `CAUSA_MAX = 400`
-caracteres (`:1242`), por caractere e não por byte, para o corte não partir um «ã» ao meio. O ramo
+caracteres (`:1262`), por caractere e não por byte, para o corte não partir um «ã» ao meio. O ramo
 `ERRO` chama a função (`:1377`, e `Escala` ganhou `#[derive(Debug)]` (`session.rs:475`) para o cartão
 poder ser impresso num panic sem perder o caso.
 
@@ -826,10 +827,10 @@ Uma tentativa por turno é certa; **uma volta por tentativa** não era.
 
 **Correção.** `reserva_perguntada` (`commands.rs:2177`) com `TENTATIVAS_RESERVA` = 2 (`:2163`) e
 `ESPERA_RESERVA = 400 ms`. A regra mora numa função só porque as duas reservas que existem — o
-`opencode` (`:2681`) e um serviço cadastrado (`:2704`) — fazem a mesma chamada; espalhada pelos dois
+`opencode` (`:2686`) e um serviço cadastrado (`:2709`) — fazem a mesma chamada; espalhada pelos dois
 ramos, a segunda divergiria sem ninguém olhar. Resposta em branco conta como volta perdida (chave
 nova `erros.reservaEmBranco`, nos dois idiomas), a causa mostrada é a da **última** volta, e o Parar é
-ouvido antes de cada volta (`:2643`) — nada de pedir rede depois de a conversa ter virado a página.
+ouvido antes de cada volta (`:2187`) — nada de pedir rede depois de a conversa ter virado a página.
 
 ### 14.5 O cartão verde, medido na tela
 
@@ -853,8 +854,8 @@ esconder o que o cérebro de fora pensou.
 Rota provada por fora no mesmo boot (`scratch/cdp-opencode-prova.mjs`): filho em
 `http://127.0.0.1:52401`, braço `gratis`, provedor `openrouter`, modelo `openrouter/auto`; descoberta
 `pronto` com `opencode.exe` 1.19.6 em
-`%APPDATA%\npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin`. O `opencode_cadeia`
-(`commands.rs:663`) devolveu `censo: null` e `prova: null`.
+`%APPDATA%\npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin`. O `opencode_cadeia`,
+definido em `commands.rs:668`, devolveu `censo: null` e `prova: null`.
 
 ### 14.6 Vermelhos que a suíte devia
 
@@ -867,10 +868,10 @@ Rota provada por fora no mesmo boot (`scratch/cdp-opencode-prova.mjs`): filho em
   teste cobria o defeito real.
 
 As outras quatro ficam de pé sozinhas: `a_reserva_que_nao_responde_em_nenhuma_volta_devolve_a_ultima_causa`
-(`:4969`), `a_resposta_em_branco_gasta_a_volta_e_nao_vira_parecer` (`:4985`),
-`a_parada_corta_a_reserva_antes_de_pedir_a_volta` (`:4997`), e no fonte do `opencode`
-`a_causa_e_cortada_no_teto_sem_partir_acento` (`:3584`) e `um_erro_sem_objeto_e_a_causa_inteira`
-(`:3598`).
+(`:5098`), `a_resposta_em_branco_gasta_a_volta_e_nao_vira_parecer` (`:5114`),
+`a_parada_corta_a_reserva_antes_de_pedir_a_volta` (`:5126`), e no fonte do `opencode`
+`a_causa_e_cortada_no_teto_sem_partir_acento` (`:3638`) e `um_erro_sem_objeto_e_a_causa_inteira`
+(`:3652`).
 
 Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos em
 `cargo test --lib --no-run`. Restauração provada por sha256: `commands.rs`
@@ -884,8 +885,8 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
   que calibrar nada novo. Decisão, não esquecimento — o rastro de 3 recusas em fila (§14.2) já é
   suficiente para reconstruir a volta.
 - **A escada é de um turno, e a escada bate na porta uma vez.** `Atolar` (`ai/session.rs:425`)
-  nasce de `Atolar::default()` dentro de `run_turn` (`:1305`), a poucos passos do `loop` (`:1341`),
-  e morre com o turno; a mão que chama a rota (`let mut escalar`, `commands.rs:2647-2705`) é
+  nasce de `Atolar::default()` dentro de `run_turn` (`:1318`), a poucos passos do `loop` (`:1354`),
+  e morre com o turno; a mão que chama a rota (`let mut escalar`, `commands.rs:2652-2710`) é
   chamada uma vez por turno porque `pedidas` (`ai/session.rs:435`) é incrementada na tentativa e
   nunca zera dentro do mesmo turno. É a leitura do comentário de `:426` («um sucesso zera: o que
   se procura é a parede, não o histórico do dia») e do teto calibrado em §14.2, e vale para o caso
@@ -898,13 +899,13 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
 - **A causa continua opaca quando o filho escolhe o provedor.** A config injetada (`opencode.rs:757`)
   pin **só** o provedor da ponte; o braço grátis usa o que o próprio `opencode` tem logado — foi assim
   que um `openrouter/auto` nosso saiu pela URL do Copilot. E a rota entregue não desmente o caso:
-  `Maquina::abrir` (`:2385`) não chama modelo nenhum nos dois caminhos. No filho vivo prova que a
-  porta escuta (`:2406`) — `vivo` (`:1132`) é um `GET /config` que qualquer resposta HTTP satisfaz —
-  e rotula o par (`:2313`) sem tê-lo consultado; no caminho novo, levanta o filho e rotula do mesmo
-  jeito (`:2441`). Censo e sonda só correm em `Maquina::erguer`, e só com o modelo gravado vazio
+  `Maquina::abrir` (`:2406`) não chama modelo nenhum nos dois caminhos. No filho vivo prova que a
+  porta escuta (`:2427`) — `vivo` (`:1152`) é um `GET /config` que qualquer resposta HTTP satisfaz —
+  e rotula o par (`:2334`) sem tê-lo consultado; no caminho novo, levanta o filho e rotula do mesmo
+  jeito (`:2462`). Censo e sonda só correm em `Maquina::erguer`, e só com o modelo gravado vazio
   (`:2571`): um par escolhido antes da medição atravessa a tela com `censo: null` e `prova: null`, e
-  é servido assim. As peças do remendo existem (`catalogar` `:951`, `Maquina::catalogar` `:2190`,
-  `Maquina::provar` `:2211`); falta ligá-las. Isso é tarefa, não nota.
+  é servido assim. As peças do remendo existem (`catalogar` `:951`, `Maquina::catalogar` `:2211`,
+  `Maquina::provar` `:2232`); falta ligá-las. Isso é tarefa, não nota.
 
   **Fechado em 2026-12-18 — ligado, e não do jeito que a nota pedia.** A fuga não era arbitrária:
   `Maquina::catalogar` gravava o topo do ranking **sempre**, então correr o censo com um modelo
@@ -922,8 +923,8 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
   A medição que falha vira **dado**, não exceção: `censo_erro`/`prova_erro` (`:2672-2673`) saem ao
   lado da medida ausente. Propagar o `Err` era a escolha errada porque `aplicar` da tela não roda num
   `Err` — o painel perdia até o endereço do filho que acabou de subir, e o botão diria «nada» onde há
-  um processo de pé. Do outro lado: `censoErro`/`provaErro` (`types.ts:200-201`), o estado
-  (`ServerDialog.tsx:61-62`), a gravação (`:353-354`) e as duas caixas que dizem por que o chip não
+  um processo de pé. Do outro lado: `censoErro`/`provaErro` (`src/lib/types.ts:200-201`), o estado
+  (`src/components/ServerDialog.tsx:61-62`), a gravação (`:353-354`) e as duas caixas que dizem por que o chip não
   está ali (`:790-800`), pelas chaves `opencode.censoFalhou`/`opencode.provaFalhou` nos dois catálogos.
   **Continua aberto** o que a nota também dizia: `rotulo` (`:2334`) é chamado por `abrir` (`:2406`)
   sem consultar censo nem sonda, então o rótulo entregue a uma abertura continua sendo um par não
@@ -951,7 +952,7 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
   `stderr` (`filho.stdout.take()`, `:1092`). O `[]` que esta linha registrava era o tubo fechado, não o
   filho mudo: com a leitura no lugar o vivo devolve **1** linha (§3). O tubo virou leitura com guarda de fonte
   (`opencode.rs:4627`) e teste de comportamento (`opencode.rs:4584`). Continua aberto o que a rota *faz*
-  com o que ouve: censo e prova seguem sem ligação (`:951`, `:2190`, `:2211`).
+  com o que ouve: censo e prova seguem sem ligação (`:951`, `:2211`, `:2232`).
 
   **Fechado em 2026-12-18** — a ligação foi feita; ver a nota acima, que diz o remendo que se evitou
   e o que sobrou aberto. Os quatro ponteiros deste item estavam vencidos na árvore desta passada e
@@ -1019,7 +1020,7 @@ terceiro — código de país, código de voo — não tem o direito de contar c
 
 **A segunda boca que nenhum teste de comportamento alcança.** `lotes_de` (`session.rs:1120`) só
 sobrepõe ferramenta listada em `somente_leitura`, e `executar_comando` é declarado `Mutating`
-(`local/mod.rs:278`): nenhuma carta de comando entra num lote paralelo de verdade, então o sitio
+(`local/mod.rs:279`): nenhuma carta de comando entra num lote paralelo de verdade, então o sitio
 `:1814` é inalcançável por teste de turno. Isso foi **medido, não suposto** — trocar `:1814` de
 volta para o `ok` cru deixou a suíte inteira verde. A fiação está segurada por guarda de fonte,
 `as_duas_bocas_da_escada_consultam_a_carta` (`session.rs:3677`), o mesmo remédio que a casa já
@@ -1058,7 +1059,7 @@ build` pendurado, continua por rodar.
 **O que fica aberto, dito com o número.** (1) **Contar código ≠ 0 na escada** é decisão do dono:
 a máquina hoje trata `1` como resultado lido. (2) A escada continua **viva só dentro do turno** —
 `Atolar` nasce dentro de `run_turn`, então três turnos que atolam do mesmo jeito não fecham a
-escada (`ROTA.md:883`). ~~(3) O chip de fora ainda pinta verde~~ — **fechado em 2026-12-18**: a
+escada (`ROTA.md:886`). ~~(3) O chip de fora ainda pinta verde~~ — **fechado em 2026-12-18**: a
 frente ganhou uma régua só, `cartaSemFim` (`src/components/ToolCard.tsx:74`), que é a tradução
 frente-a-frente de `Vista::sem_fim` (`src-tauri/src/local/vista.rs:443`), e tanto o chip da lista
 (`src/components/Conversation.tsx:354-362`) quanto a fita do cartão (`:365`) passaram a consultá-la.
@@ -1081,7 +1082,7 @@ e que devolve o parecer como resultado de ferramenta, não como mensagem nova na
 | peça | onde | o que é |
 |---|---|---|
 | `FERRAMENTA_ROTA` | `opencode.rs:2714` | o nome que o modelo lê depois do prefixo do conector |
-| `ferramenta_rota()` | `opencode.rs:2665` | a declaração: efeito `Rede`, `{pergunta, motivo}`, só `pergunta` obrigatória |
+| `ferramenta_rota()` | `opencode.rs:2719` | a declaração: efeito `Rede`, `{pergunta, motivo}`, só `pergunta` obrigatória |
 | `.chain([...])` | `local/mod.rs:314` | entra no catálogo depois das ferramentas de agente |
 | braço do despacho | `local/mod.rs:448` | `"rota_perguntar" => crate::ai::opencode::rota_perguntar(&args, parada)` |
 | `Mao` / `MAO` | `opencode.rs:2688` / `:2694` | máquina, ponte e ajustes entregues uma vez |
@@ -1090,12 +1091,12 @@ e que devolve o parecer como resultado de ferramenta, não como mensagem nova na
 | `Vigia` | `opencode.rs:2745`, `Drop` em `:2774` | ponte entre o `Parar` (closure) e o `AtomicBool` da reserva |
 | `escala_em_saida` | `opencode.rs:2789` | `Parecer` → cartão lido; `Vazio` → o mesmo cartão com `erro: true` |
 | `Vista::Parecer` | `local/vista.rs:341` | `quem`, `texto`, `ms` |
-| frente | `src/lib/types.ts:942`, `src/components/ToolCard.tsx:555`, `src/components/ResultCard.tsx:33` | a união, o `case` do cartão e a lista de vistas que o cartão aceita |
-| frases | `locales/pt-BR.json` `:125` `:126` `:577` `:729` `:1452` (`en-US.json` nas mesmas linhas) | quadro do pedido, motivo, rótulo do cartão, título/descrição, recusa |
+| frente | `src/lib/types.ts:948`, `src/components/ToolCard.tsx:555`, `src/components/ResultCard.tsx:33` | a união, o `case` do cartão e a lista de vistas que o cartão aceita |
+| frases | `rotaPergunta` (`locales/pt-BR.json:114`), `rotaMotivo` (`:115`), `escaladaTitulo` (`:126`), `rotaPerguntar` (`:741`–`:743`), `perguntaDescricao` (`:880`), `rotaSemMaquina` (`:1463`) — `locales/en-US.json` nas mesmas linhas | quadro do pedido, motivo, rótulo do cartão, título/descrição, recusa |
 
 **Três escolhas que não são de gosto.**
 
-- **A escada é uma só.** A ferramenta chama `reserva_perguntada` (`commands.rs:2172`, por isso a
+- **A escada é uma só.** A ferramenta chama `reserva_perguntada` (`commands.rs:2177`, por isso a
   função passou a `pub(crate)`) em vez de escrever regra nova: duas voltas, resposta em branco conta
   volta perdida, a causa mostrada é a da última, Parar ouvido antes de cada volta. Duplicar a regra
   é exatamente o defeito que §14.4 custou caro corrigir.
@@ -1105,7 +1106,7 @@ e que devolve o parecer como resultado de ferramenta, não como mensagem nova na
   classificação está em `:805`). E o cartão mostra o que vai sair: o `ApprovalRequest` leva os
   argumentos da chamada (`mcp/execucao.rs:247`), então quem aprova lê a pergunta antes de ela
   atravessar a máquina.
-- **Sessão própria.** `maquina.rota(janela)` (`opencode.rs:2514`) abre conversa nova. §14.5 mostrou o
+- **Sessão própria.** `maquina.rota(janela)` (`opencode.rs:2535`) abre conversa nova. §14.5 mostrou o
   rótulo trocando de dono quando a sessão é compartilhada, e a ferramenta não tem conversa para
   herdar; o rótulo é lido de `alvo()` **antes** de `abrir`, porque `abrir` pode trocar o par no meio
   (o braço grátis de §14.7) e a folha precisa dizer qual par estava gravado quando o pedido saiu.
@@ -1113,12 +1114,12 @@ e que devolve o parecer como resultado de ferramenta, não como mensagem nova na
 **Por que não um runtime de mentira.** O despacho é síncrono e roda no `spawn_blocking` do turno
 (`mcp/execucao.rs:456`), onde não há `State<AppState>` na mão. A casa já entrega estado por `OnceLock`
 na abertura (`agentes.rs:735`, `:738`) e já reentra no runtime com `Handle::current()` + `block_on`
-(`commands.rs:2551`, e `:2675` abre o `opencode` do mesmo jeito). Levantar um runtime corrente-único
+(`commands.rs:2556`, e `:2675` abre o `opencode` do mesmo jeito). Levantar um runtime corrente-único
 faria a chamada funcionar e mataria as tarefas `regar` (`opencode.rs:1028`) que `Servidor::abrir` nasce
 spawning — o anel do filho voltaria a ficar surdo, justo o defeito que §14.7 passou a cobrar.
 
 **Parar atravessa de verdade.** `Vigia` espia a closure a cada 30 ms (`PASSO_DA_PARADA`,
-`opencode.rs:2683`, o mesmo passo do `cmd` em `local/terminal.rs:22`) e grava no sinal que a reserva
+`opencode.rs:2737`, o mesmo passo do `cmd` em `local/terminal.rs:22`) e grava no sinal que a reserva
 lê; o `Drop` derruba o fio nos três caminhos de saída, inclusive o pânico de outra peça. Fio que não
 nasce devolve `None` e não entra em pânico — escolha escrita no fonte (`opencode.rs:2751`).
 
@@ -1126,7 +1127,7 @@ nasce devolve `None` e não entra em pânico — escolha escrita no fonte (`open
 `local::catalogo()` do laço, e o conector embutido tem a allowlist forçada a `None` (`config.rs:75`) —
 não há segundo cadastro a atualizar. Quem chama de fora passa por `call_tool` (`mcp/servidor.rs:295`),
 lê o efeito do catálogo publicado e cai em `ferramenta_cancelavel`, onde `Rede` é `Ask` em todo modo
-(`permissions/mod.rs:61`) e `Ask` emite cartão e suspende a chamada (`mcp/execucao.rs:246`): um cliente
+(`permissions/mod.rs:61`) e `Ask` emite cartão e suspende a chamada (`mcp/execucao.rs:262`–`:305`): um cliente
 na placa de retorno pode pedir parecer de fora, mas nunca sem que a tela mostre isso.
 
 ### 15.2 Vermelhos que a suíte devia
@@ -1185,7 +1186,7 @@ não é prova, e este parágrafo existe porque a versão anterior dele ia mentir
   conversa aberta do dono, e eu não faço isso sem ele pedir.
 - **A escada automática não sabe que a porta existe.** O corte por tropeços (§14) continua sendo o
   caminho por defeito; nada no prompt do sistema diz «peça leitura de fora». O modelo sabe da
-  ferramenta pelo que ela mesma declara (`ferramentas.rotaPerguntar.descricao`, `locales/pt-BR.json:729`).
+  ferramenta pelo que ela mesma declara (`ferramentas.rotaPerguntar.descricao`, `locales/pt-BR.json:743`).
 - **O par servido sem censo** (§14.7) vale para a ferramenta tanto quanto valia para a escalada: um
   `rota_perguntar` pede parecer ao par gravado, e o par gravado pode nunca ter sido sondado.
 
@@ -1220,14 +1221,14 @@ Quatro coisas que estavam escritas como intenção e agora têm medida:
    `PendingApproval` (`permissions/mod.rs:97`) — porque o caminho do evento não sobrevive a um
    reload da janela, e um cartão sem linha deixa a pessoa aprovando um `run` que ela não leu.
    No mesmo dia se viu o contrário da porta do evento: ela levava os argumentos **crus**, e o cartão
-   escrevia a credencial na tela (`mcp/approval.rs:25`, `permissions/mod.rs:163`).
+   escrevia a credencial na tela (`mcp/approval.rs:25`, `permissions/mod.rs:169`).
 3. O rótulo é o par gravado no instante da saída, no formato que a placa escreve. O `openrouter/openrouter/auto`
    dobrado não é defeito de formatação: o slug do auto-router dentro da OpenRouter **é**
    `openrouter/auto`, e `Alvo::de_id` corta no primeiro diagonal de propósito (`opencode.rs:651-663`)
    — medir isso ao vivo confirmou a escolha documentada em vez de desmenti-la.
 4. A volta entra como resultado de ferramenta com `structuredContent` carregando a vista
    `{"type":"parecer","quem":…,"ms":…}` e `isError: false`, exatamente o formato que
-   `ResultCard.tsx:33` aceita e `ToolCard.tsx:543-553` desenha.
+   `ResultCard.tsx:33` aceita e `ToolCard.tsx:555-566` desenha.
 
 **O que a corrida não tocou.** O cartão veio com `ms: 6570` (`scratch/rota-viva.json`, o dump completo
 da volta), ou seja: 6,6 s entre o `abrir` e o parecer de uma única volta bem-sucedida da OpenRouter. Não

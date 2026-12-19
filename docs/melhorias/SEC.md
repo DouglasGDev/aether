@@ -22,7 +22,7 @@ toda recusa nova devolve erro real com chave de i18n existente.
   arquivo na lista de candidatos.
 - `arquivos.rs:279` (antes): ramo não-recursivo filtrava com `p.is_file()`, que
   SEGUE o link — o mesmo escape pela outra porta.
-- `arquivos.rs:289,293` (antes): `fs::metadata`/`fs::read` no laço de leitura
+- `arquivos.rs`, linhas 289 e 293 de antes: `fs::metadata`/`fs::read` no laço de leitura
   seguem o link e liam o alvo FORA da pasta concedida, sem nunca passar por
   `pastas.resolver`. `buscar_texto` é ReadOnly (`local/mod.rs`), então no Plan
   roda sem aprovação: exfiltração silenciosa.
@@ -30,19 +30,20 @@ toda recusa nova devolve erro real com chave de i18n existente.
   (seguindo links), remove o prefixo verbatim `\\?\` e exige
   `alvo.starts_with(raiz)` — re-resolver um candidato é exatamente a contenção
   que faltava. `raizes` guarda caminhos reais canonicalizados sem verbatim
-  (`conceder`, `pastas.rs:95-117`).
-- `arquivos.rs:524` (antes): `apagar` já recusava a raiz concedida
+  (`conceder`, `pastas.rs:97-120`).
+- `arquivos.rs`, linha 524 de antes: `apagar` já recusava a raiz concedida
   (`pastas.raizes.contains`); `mover` (`:492-504` antes) não — renomear a raiz
   revogaria a concessão por dentro.
 
 ### O que mudou
 
-- `arquivos.rs:239-246` — `arvore()` consulta `item.file_type()` (vê o link em
-  si, sem seguir) e pula entradas `is_symlink()` antes de qualquer metadata.
+- `arvore()` (`arquivos.rs:233`): o `item.file_type()` (vê o link em
+  si, sem seguir) e o pulo das entradas `is_symlink()` estão em `arquivos.rs:247-248`, antes de
+  qualquer metadata.
   No Windows isso também barra junctions/mount points (reparse points).
-- `arquivos.rs:287-289` — ramo não-recursivo troca `p.is_file()` por
+- `arquivos.rs:291-293` — ramo não-recursivo troca `p.is_file()` por
   `p.symlink_metadata().map(|m| m.is_file())`: o link em si não é arquivo.
-- `arquivos.rs:299-302` — cada candidato é re-resolvido por
+- `arquivos.rs:303-306` — cada candidato é re-resolvido por
   `pastas.resolver(&arquivo.to_string_lossy())` antes de `fs::metadata`/`fs::read`.
   Fecha a janela TOCTOU entre listar e ler: link que aponta para fora é
   canonicalizado e recusado (`erros.foraDasPastas`); link para dentro da
@@ -51,7 +52,7 @@ toda recusa nova devolve erro real com chave de i18n existente.
   não muda para arquivos normais.
 - `arquivos.rs:708-716` — `mover` recusa `origem` que seja raiz concedida
   (`pastas.raizes.contains(&origem)`), com a mesma chave `erros.raizProtegida`
-  de `apagar`. O destino já não pode existir (`:518`), então raiz como destino
+  de `apagar`. O destino já não pode existir (`:727`), então raiz como destino
   já era recusada.
 
 ### Testes vermelho-primeiro (escritos antes da correção)
@@ -76,7 +77,7 @@ toda recusa nova devolve erro real com chave de i18n existente.
   criação falhar por falta de privilégio (Windows sem modo desenvolvedor), o
   teste NÃO finge sucesso: ainda afirma que `pastas.resolver` recusa o alvo do
   link (a mesma regra de contenção) e retorna — mesmo padrão de
-  `pastas.rs:323 link_simbolico_para_fora_e_recusado`. Os links são encenados
+  `pastas.rs:345 link_simbolico_para_fora_e_recusado`. Os links são encenados
   sobre `pastas.raizes[0]` (caminho real sem `\\?\`), não sobre o canonicalize
   verbatim que `cenario()` devolve.
 
@@ -91,16 +92,16 @@ existente no caminho) e `erros.raizProtegida` no `mover`.
 
 ### O que foi lido para confirmar o defeito
 
-- `execucao.rs:248-253` (antes): o scan só flagrava `| ; && $( ` >`.
+- `execucao.rs:248-253` (antes): o scan só flagrava `|`, `;`, `&&`, `$(` e `>`.
   `cmd /C "echo ok & payload"` passava como não-composto; `argumentos_contem_composto`
-  alimenta `gate.decide(..., compound)` (`execucao.rs:121-126`), e o compound é
-  o que revoga o benefício do grant de sessão (`permissions/mod.rs:54-55`, lido
+  alimenta `gate.decide(..., compound)` (`execucao.rs:249-250`), e o compound é
+  o que revoga o benefício do grant de sessão (`permissions/mod.rs:73-76`, lido
   sem editar). Faltavam `&` simples, `\n`, `\r`, `<`, `^` (escape do cmd) e `%`
   (expansão `%VAR%`).
 
 ### O que mudou
 
-- `execucao.rs:245-263` — o scan agora flagra também `&` (que cobre `&&`, por
+- `execucao.rs:611-640` — o scan agora flagra também `&` (que cobre `&&`, por
   isso o teste literal `"&&"` foi substituído pelo caractere simples), `<`,
   `\n`, `\r`, `^`, `%`. `$(` e crase continuam. Comentário acima da função
   explica o porquê (separadores do cmd.exe, não só do sh). Comando único sem
@@ -133,7 +134,7 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
 
 ### O que foi lido para confirmar o defeito
 
-- `mongo.rs:120-141` (antes): `json_para_bson` convertia QUALQUER objeto em
+- `mongo.rs`, linhas 120-141 de antes: `json_para_bson` convertia QUALQUER objeto em
   subdocumento BSON, inclusive chaves `$`. Um valor `{"$ne": null, "x": 1}`
   virava documento de operadores → consulta sempre-verdadeira em
   consultar/atualizar/apagar → update/delete em massa dentro da tabela autorizada.
@@ -143,7 +144,7 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
   inteiro ao motor. Portanto a correção tinha de estar no motor, e
   `json_para_bson` (mongo.rs, desta frente) é o ponto por onde TODOS os valores
   passam (filtro, inserir, atualizar). Nenhuma mudança em mod.rs é necessária.
-- `sqlite.rs:418` (lido): os demais motores ligam objeto como texto JSON
+- `sqlite.rs:556` (lido): os demais motores ligam objeto como texto JSON
   parametrizado (`outro.to_string()`), sem semântica de operador — o defeito é
   específico do Mongo; nada a fazer nos outros motores.
 - `conferir_campo` (`mongo.rs:46-52`) já recusava `$` no NÍVEL DE CIMA, e com
@@ -173,7 +174,7 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
   `{"campo":{"op":"igual","valor":{"$ne":null}}}`; assertiva `is_err()`.
   Vermelho antes: `filtro_bson` devolvia `Ok` com o documento de operadores.
 - `chave_de_operador_no_valor_e_recusada_em_qualquer_profundidade`
-  (`mongo.rs:506`): `json_para_bson({"$ne":null})` é `Err` contendo "$ne";
+  (`mongo.rs:1032`): `json_para_bson({"$ne":null})` é `Err` contendo "$ne";
   aninhado `{"a":{"b":{"$gt":1}}}` e em array `[{"$exists":true}]` são `Err`;
   `documento_de({"campo":{"$ne":null,"x":1}})` é `Err`. (Contra a assinatura
   antiga este teste nem compila — `unwrap_err` em `Bson`; o vermelho-primeiro
@@ -198,15 +199,15 @@ follow-up opcional abaixo foi retirado.
 
 ### O que foi lido para confirmar o defeito
 
-- `ferramentas.rs:301` (antes): `colunas` usava `fonte_exposta` (só existência
+- `bancos/ferramentas.rs`, linha 301 de antes: `colunas` usava `fonte_exposta` (só existência
   no cadastro), enquanto `consultar`/`contar` (`:367,:384` antes) usam
   `fonte_pedida(..., Operacao::Ler)`, que cobra `fonte.ler` via
-  `Fonte::permite` (`config.rs:87-94`). Tabela exposta com `ler=false` tinha o
+  `Fonte::permite` (`bancos/config.rs:87-94`). Tabela exposta com `ler=false` tinha o
   esquema descrito mesmo assim.
 
 ### O que mudou
 
-- `ferramentas.rs:299-304` — `colunas` passa a usar
+- `ferramentas.rs:318-323` — `colunas` passa a usar
   `fonte_pedida(&conexao, args, Operacao::Ler)?`, exatamente o padrão das
   demais leituras. Recusa antes de o motor abrir, com
   `erros.bancoOperacaoNegada` existente. `fonte_exposta` continua em uso por
@@ -236,15 +237,15 @@ Nenhuma chave nova. Reuso: `erros.bancoOperacaoNegada` (via `fonte_pedida`).
   com o valor escrito — `Comando cmd /C echo …  Chave sk-…` — enquanto a linha do snapshot
   já vinha mascarada. As duas portas do mesmo cartão discordavam, e a que a pessoa lê é a
   que o evento desenha (`ApprovalCard.tsx:47-64`).
-- `lib.rs:251`/`:259`: um só assinante do `McpEvent::ApprovalRequested` em produção, e ele
+- `lib.rs:251`, com o `emit` em `:259`: um só assinante dos eventos do MCP em produção, e ele
   só publica para a janela. Nada nesse fio executa ferramenta — o que roda usa o pedido
   bruto guardado no `Execucao`. Por isso a máscara podia entrar ali sem tocar na execução.
 
 ### O que mudou
 
 - `mcp/approval.rs:25` — `ApprovalRequest::para_tela`, a cópia que sai para a janela; o
-  evento passou a sair por ela em `mcp/execucao.rs:285`.
-- `permissions/mod.rs:168` + `:175` — `argumentos_mascarados`/`varre_valor`: `•` por nome de
+  evento passou a sair por ela em `mcp/execucao.rs:299-300`.
+- `permissions/mod.rs:169` + `:176` — `argumentos_mascarados`/`varre_valor`: `•` por nome de
   chave, `[redigido]` por forma de valor, descendo objeto e array (o token dentro de
   `auth.bearer` e de `extra[0].senha` também).
 - `permissions/mod.rs:148` — `pedaco_da_valor` rubrica antes de cortar; sem isso um segredo
@@ -293,17 +294,17 @@ palavra da casa para conteúdo rubricado.
 
 O aplicativo não é dono do transporte, então a guarda fica no ponto onde o efeito é decidido:
 
-- `permissions/mod.rs:231` — `chave_do_pedido`: conector + ferramenta + turno + argumentos em
-  forma canônica (`:248`: chaves de objeto ordenadas, array na ordem recebida, porque
+- `permissions/mod.rs:236` — `chave_do_pedido`: conector + ferramenta + turno + argumentos em
+  forma canônica (`:253`: chaves de objeto ordenadas, array na ordem recebida, porque
   `[a,b]` e `[b,a]` são pedidos diferentes).
-- `permissions/mod.rs:352` — `PermissionGate::pendurar`: conferir e registrar dentro da mesma
+- `permissions/mod.rs:366` — `PermissionGate::pendurar`: conferir e registrar dentro da mesma
   trava, para que duas entregas simultâneas não passem ambas pelo «não tem».
-- `mcp/execucao.rs:257-283` — o ramo `Ask` pendura por ela. Cópia não ganha cartão, não
-  dispara evento, desamarra o `waiter` que ela mesma registrou (`:276`) e sai com o veredicto
+- `mcp/execucao.rs:261-298` — o ramo `Ask` pendura por ela. Cópia não ganha cartão, não
+  dispara evento, desamarra o `waiter` que ela mesma registrou (`:291`) e sai com o veredicto
   novo `Veredicto::Duplicada` (`src-tauri/src/registro.rs:139`), cuja palavra da folha e do filtro
   e `duplicada` (`:161`).
-- Front acompanhou a palavra: `src/lib/types.ts:976`, `src/lib/display.ts:117`,
-  `src/components/AcoesDialog.tsx:47`. A união fechada em TS é justamente o que fazia a
+- Front acompanhou a palavra: `src/lib/types.ts:980`, `src/lib/display.ts:118`,
+  `src/components/AcoesDialog.tsx:48`. A união fechada em TS é justamente o que fazia a
   compilação reclamar quando o núcleo acrescenta um veredicto — reclamou, e os três lugares
   foram junto com `tsc` limpo.
 
@@ -374,7 +375,7 @@ por isso a reserva é a única defesa que resta nele.
 - Todo chamado do motor tem turno: `RegistroTurnoMcp::novo` (`commands.rs:49-56`) faz
   `register_turn` antes de rodar, e o `run_tool` do laço (`commands.rs:2557-2568`) leva o
   token do turno para `call_tool_cancellable`, que lê o `turn_id` dele
-  (`mcp/manager.rs:552`). O lote paralelo (`ai/session.rs:1166 roda_em_lote`) compartilha
+  (`mcp/manager.rs:552`). O lote paralelo (`ai/session.rs:1179 roda_em_lote`) compartilha
   esse token — então duas escritas idênticas de dois agentes ao mesmo tempo continuam
   podendo rodar, cada uma com o seu cartão. Era o custo que este item punha na mesa.
 - Leitura fica de fora: não há efeito a duplicar, e recusar duas leituras iguais em
@@ -473,8 +474,8 @@ sugestão de clareza, não como dependência.
    Recusar `$` no `filtro_de` não fecharia porta nenhuma e custaria capacidade
    real: filtrar uma coluna JSON cujo conteúdo literal começa com `$` (DBRefs
    `{"$ref": …}`) deixaria de funcionar, e duas assertivas que já existem teriam
-   de ser invertidas — `mongo.rs:1046` e `:1048` provem que o transportador
-   transporta e o motor decide; a terceira do mesmo teste (`:1060`) usa objeto
+   de ser invertidas — `mongo.rs:1047` e `:1049` provem que o transportador
+   transporta e o motor decide; a terceira do mesmo teste (`:1061`) usa objeto
    sem `$` e sobreviveria.
    **No lugar da recusa, a invariant ficou presa por teste**: cinco testes de
    mesmo nome, `o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql`, um por motor,

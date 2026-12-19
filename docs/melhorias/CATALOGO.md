@@ -212,15 +212,15 @@ O que mudou em código:
 
 - `CamadaKv` ganhou `recorrente` (`alojamento.rs:323`) e `taxa_kv` (`:479`) soma
   só quem é `propria && !recorrente` — as 30 lineares saem do número por token.
-- `memoria_recorrente` (`:327`) lê as chaves `ssm.*` e o padrão das camadas, com
-  cada produto `checked`; `estado_recorrente` (`:372`) multiplica pelo número de
+- `memoria_recorrente` (`:359`) lê as chaves `ssm.*` e o padrão das camadas, com
+  cada produto `checked`; `estado_recorrente` (`:404`) multiplica pelo número de
   camadas recorrentes. Um cabeçalho sem as quatro chaves do gated delta net não
   é híbrido e continua cobrando cache de tudo — a regra vem do arquivo, não de
   uma lista de arquiteturas.
-- `Ficha.estado_recorrente` (`:95`) é preenchido por `fichar` e entra no veredito:
-  `Alojamento` leva `estado` nos três casos (`:569-592`), `alojar` (`:597`)
+- `Ficha.estado_recorrente` (`:127`) é preenchido por `fichar` e entra no veredito:
+  `Alojamento` leva `estado` nos três casos (`:601-623`), `alojar` (`:629`)
   desconta o estado do orçamento da placa antes de empilhar camadas, e o roteador
-  soma o estado na conta de RAM do caso sem placa (`router.rs:209`).
+  soma o estado na conta de RAM do caso sem placa (`router.rs:199-201`).
 - O fio ganhou `estado` nas três formas, pinado byte a byte em
   `as_tres_formas_do_veredito_sao_camelcase_no_wire`, e o `types.ts` espelha.
 - Quatro chaves i18n novas, nos dois idiomas, só para o caso em que o estado
@@ -232,8 +232,8 @@ O que mudou em código:
   era a omissão anterior a esta passagem, e foi fechada junto: `modelos.placaSistema`
   agora diz os dois números, a mesma conta que `roteador.noSistema` sempre escreveu.
 - `engine_probe alojar:` passou a imprimir os dois juntos
-  (`bin/engine_probe.rs:268-272`) e a contar o estado no esperado do delta de
-  VRAM (`:309-314`), que é a metade que só a placa fecha.
+  (`bin/engine_probe.rs:300-304`) e a contar o estado no esperado do delta de
+  VRAM (`:371-380`), que é a metade que só a placa fecha.
 
 Os números que a conta agora devolve, cada um conferido em teste:
 
@@ -631,10 +631,11 @@ mesma conta. `ALINHAMENTO_PADRAO` é 32 (`:60`). O arquivo não precisa estar
 inteiro na mão de ninguém: nada aqui lê a região de dados.
 
 O alojamento passou a usar isto: `fichar` (`alojamento.rs:546`) abre o cabeçalho
-por `cabecalho::ler` (`:515`) e `por_camada` (`:490`) recebe o `Cabecalho` do
-leitor. O candle continua carregando os pesos do granite — é outra coisa, medir não
-é executar — mas desde a #116 ele não é mais o caminho de CPU: sem placa a
-llama.cpp conta no processador, e o candle é o degrau abaixo dela.
+por `cabecalho::ler` (`cabecalho.rs:272`) e `por_camada` (`alojamento.rs:522`)
+recebe o `Cabecalho` do leitor. O candle continua carregando os pesos do
+granite — é outra coisa, medir não é executar — mas desde a #116 ele não é mais
+o caminho de CPU: sem placa a llama.cpp conta no processador, e o candle é o
+degrau abaixo dela.
 
 **A troca não muda um número de arquivo que já tinha veredito.** O candle não
 expõe `GgmlDType::from_u32` (é `pub(crate)`), mas `block_size()` e `type_size()`
@@ -716,24 +717,32 @@ Quatro mutações, cada uma revertida e conferida no diff:
 
 1. `q6_k` a **209** bytes por bloco (o número que a primeira tabela tinha) → 5
    vermelhos, e o que importa é o que não é tripwire:
-   `o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo` cai em `cabecalho.rs:1211`
+   `o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo` (`cabecalho.rs:1219`) cai
    com *"…granite-4.2-3b-Q4_K_M.gguf: as 363 fichas não fecham o tamanho do
    arquivo"*. A soma de um arquivo real no disco reprova a linha errada sem
-   ninguém ter de saber que ela estava errada. Caem junto `:986` (o censo do
-   IQ2_XXS), `:1032` (a ficha lida pelo parser), `:1139` (a régua do candle) e
-   `:617` (o tripwire que nomeia `q6_k`).
-2. apagar a linha do `bf16` → 4 vermelhos: o comprimento 22 ≠ 23 (`:602`),
-   *"são 13 os tipos que os dois leitores conhecem"* (`:1152`), o desembrulho da
-   linha na leitura real (`:1024`, que com a linha ausente vira `None` e panic) e
-   *"granite-4.2-3b-bf16.gguf carrega bf16, que não tem conta de bloco medida"*
-   (`:1048`). A conferência em disco **não** caiu — nenhum dos quatro arquivos
-   baixados é bf16, e é por isso que a contagem dela é impressa.
+   ninguém ter de saber que ela estava errada. Caem junto
+   `os_tipos_do_censo_do_catalogo_tem_todos_conta_de_bloco` (`:1065`, o censo do
+   IQ2_XXS), `a_revisao_de_tipos_sobre_arquivos_reais_fica_no_rust` (`:1014`, a
+   ficha lida pelo parser), `a_conta_nova_bate_com_a_do_parser_antigo` (`:1153`,
+   a régua do candle) e
+   `a_tabela_de_blocos_e_a_medida_e_nao_uma_lista_de_desejos` (`:625`, o tripwire
+   que nomeia `q6_k`).
+2. apagar a linha do `bf16` → 4 vermelhos: o comprimento 22 ≠ 23 em
+   `a_tabela_de_blocos_e_a_medida_e_nao_uma_lista_de_desejos` (`cabecalho.rs:625`),
+   *"são 13 os tipos que os dois leitores conhecem"* em
+   `a_conta_nova_bate_com_a_do_parser_antigo` (`:1153`), o desembrulho da linha
+   na leitura real em `a_revisao_de_tipos_sobre_arquivos_reais_fica_no_rust`
+   (`:1014`, que com a linha ausente vira `None` e panic) e o espelho do censo
+   com *"granite-4.2-3b-bf16.gguf carrega bf16, que não tem conta de bloco
+   medida"* em `os_tipos_do_censo_do_catalogo_tem_todos_conta_de_bloco` (`:1065`).
+   A conferência em disco **não** caiu — nenhum dos quatro arquivos baixados é
+   bf16, e é por isso que a contagem dela é impressa.
 3. um `q8_1` inventado na linha do censo do `UD-IQ2_XXS` → o gate do catálogo cai
-   em `catalog.rs:833` com *"…carrega q8_1, que não tem conta de bloco medida —
+   em `catalog.rs:1258` com *"…carrega q8_1, que não tem conta de bloco medida —
    sem ficha não há veredito a mostrar"* e o espelho dele em `cabecalho.rs:1048`.
    Os dois lados do contrato, porque um lê a lista do outro.
 4. trocar a chave do censo do `UD-Q3_K_XL` por um nome que nenhum arquivo tem →
-   `catalog.rs:831`: *"Qwen3.5-35B-A3B-UD-Q3_K_XL.gguf não tem censo medido: o
+   `catalog.rs:1255`: *"Qwen3.5-35B-A3B-UD-Q3_K_XL.gguf não tem censo medido: o
    catálogo oferece o que não leu"* — é o caso que a oferta sem leitura pega, e
    ele só existe porque o arquivo passou a ser oferecido.
 
@@ -958,7 +967,7 @@ aberto, que a instrução de não abrir o app mantém fechado.
    MiB previstos do A3B) e o de uma carga dividida, onde a biblioteca reparte o
    RS entre `CPU` e `Vulkan0` (`37,69 + 12,56` no ornith de 32.768 com 10
    camadas) e o veredito hoje não modela esse corte. A sonda imprime previsto e
-   registrado lado a lado (`bin/engine_probe.rs:268-272` e `:293-315`).
+   registrado lado a lado (`bin/engine_probe.rs:300-304` e `:397-417`).
 2. **A qualidade do texto e o custo por rodada** (tokens de entrada e saída,
    t/s) — medição de turno, placa, aplicativo aberto.
 3. **Chamada de ferramenta no Gemma 4.** O laço do Aether não lê a gramática do

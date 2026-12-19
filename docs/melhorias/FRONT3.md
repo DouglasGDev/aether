@@ -88,9 +88,10 @@ onde eles sempre estiveram: os vereditos obsoletos depois do `concluiu`
 (runtime), o `refresh()` do gerenciador, o `onRefresh()` da voz, o
 `setErro(event.error)` da memória (`MemoriaDialog.tsx:178-182`, que continua
 dono da mensagem de erro da própria linha e por isso não escreve na `faltas`).
-`limparFalta` entrou nos dois lugares onde a cópia antiga fazia
-`setFaults(… "")` antes de pedir o download: `VozDialog.tsx:122` e
-`ModelManager.tsx:154`.
+`limparFalta` entrou nos dois lugares onde a cópia antiga escrevia string vazia no
+estado de falhas antes de pedir o download: a chamada em `VozDialog.tsx:139`. O mesmo
+acontece em `ModelManager.tsx:152`, onde o apelido `faltas: faults` vem da linha 51
+(na voz, da linha 27).
 
 ## J2 — a régua vira uma
 

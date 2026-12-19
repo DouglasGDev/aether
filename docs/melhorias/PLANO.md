@@ -48,9 +48,9 @@ seu próprio registro em `docs/melhorias/<frente>.md` antes de finalizar.
 ### GATE — maintainer (o mais crítico)
 O gate de permissão é o mecanismo central de segurança do produto. Duas falhas
 o derrotam:
-- **S2 [HIGH]** `mcp/tool.rs:29` + `permissions/mod.rs:41,49`: `classify_effect`
+- **S2 [HIGH]** `classify_effect` (`mcp/tool.rs:26`)
   dá `ReadOnly` a partir do `read_only_hint` de um servidor de terceiros, e
-  `evaluate` deixa `ReadOnly` passar sem prompt em **Plan** (`Allow`) e
+  `evaluate` (`permissions/mod.rs:41`) deixa `ReadOnly` passar sem prompt em **Plan** (`Allow`) e
   **AutoAccept** (`Allow`). Um servidor malicioso anota uma ferramenta de
   escrita/apagar como read-only e executa sem prompt. O comentário do modo
   Default (`permissions/mod.rs:60-63`) já admite que o hint é não-confiável —
@@ -70,14 +70,15 @@ o derrotam:
 - Arquivos: `src-tauri/src/permissions/mod.rs`, `src-tauri/src/mcp/tool.rs`.
 
 ### SEC — contenção e injeção
-- **S1 [HIGH]** `local/arquivos.rs:239,289,293`: `arvore()` usa `item.metadata()`
+- **S1 [HIGH]** `local/arquivos.rs:239,289,293` — 239 e 289 são números de antes da
+  correção, 293 é a linha de hoje do filtro: `arvore()` usa `item.metadata()`
   (no Windows não segue symlink), então symlink-para-arquivo entra como arquivo;
   `fs::metadata`/`fs::read` em `buscar()` seguem o link e leem fora da pasta
   concedida, sem passar por `pastas.resolver`. ReadOnly → sem aprovação no Plan.
   **Correção:** rejeitar entradas `file_type().is_symlink()` na travessia (e no
-  ramo não-recursivo `:279`), e re-resolver cada candidato por `pastas.resolver`.
-  Guardar também `mover` contra renomear a própria raiz concedida (`:492-504`,
-  como `apagar` já faz em `:524`).
+  ramo não-recursivo `arquivos.rs:293`), e re-resolver cada candidato por `pastas.resolver`.
+  Guardar também `mover` contra renomear a própria raiz concedida (`arquivos.rs:708-716`,
+  como `apagar` já faz em `:758`).
 - **S3 [MEDIUM]** `mcp/execucao.rs:248-253`: detector de comando composto só olha
   `| ; && $( ` >`; deixa passar `&`, newline, `<`, `^`, `%`, derrotando o
   re-prompt do grant de sessão. **Correção:** incluir esses separadores.
@@ -86,8 +87,11 @@ o derrotam:
   sempre-verdadeiro em consultar/atualizar/apagar → update/delete em massa dentro
   da tabela autorizada. **Correção:** em `json_para_bson`, rejeitar chave que
   começa com `$`.
-- **LOW** `bancos/ferramentas.rs:301`: `colunas` usa `fonte_exposta` sem o check
+- **LOW** `bancos/ferramentas.rs`: na linha 301 de antes `colunas` usava `fonte_exposta` sem o check
   `ler`, expondo esquema de tabela não-legível. **Correção:** exigir `fonte.ler`.
+  **Fechado** (`BANCOS.md`): hoje `colunas` (`bancos/ferramentas.rs:318`) pede a fonte por
+  `fonte_pedida` com `Operacao::Ler` (`:323`), e o guarda é o teste
+  `colunas_de_fonte_nao_legivel_sao_recusadas` (`:1201`).
 - Arquivos: `local/arquivos.rs`, `mcp/execucao.rs`, `bancos/motor/mongo.rs`,
   `bancos/ferramentas.rs`. (TLS de mssql/postgres fica como recomendação no doc —
   mudar padrão para verify quebraria conexões locais de dev; exige flag opt-in
@@ -101,8 +105,8 @@ o derrotam:
   até max_tokens. **Correção:** detectar marcador por id de token cru, ou decodificar
   com `false` só para a detecção de parada.
 - **A3 [MED]** `router.rs:195` (de antes da correção; hoje o ramo sem ficha está
-  em `:199`): candidato sem ficha devolve `(3, true)`, violando o
-  invariante `:168-169` ("None nunca deve ser lido como cabe"); modelo não-medido
+  em `:189`): candidato sem ficha devolve `(3, true)`, violando o
+  invariante `:184-185` ("None é «não medimos», nunca «cabe»"); modelo não-medido
   passa nos filtros `cabem` e pode vencer um medido que não cabe. **Correção:**
   `(3, false)` e ranquear não-medidos por último.
 - **A4 [MED]** `alojamento.rs:256,303-304` (de antes da correção; hoje a conta é
@@ -122,7 +126,7 @@ o derrotam:
   tool call); `answer` vira string vazia e emite `Done` com texto vazio — sucesso
   vazio silencioso. **Correção:** continuar o bloco think como chamada truncada, ou
   encerrar expondo o motivo real como erro.
-- **A7 [LOW]** `chat.rs:325-334`: `blocos_json` varre dentro de blocos XML já
+- **A7 [LOW]** `ai/chat.rs`: nas linhas 325-334 de antes `blocos_json` varre dentro de blocos XML já
   parseados; objeto JSON com `name` embutido num valor de parâmetro vira chamada
   extra (execução dupla pelo gate). **Correção:** pular intervalos já tomados pelas
   marcas XML.
@@ -151,7 +155,7 @@ o derrotam:
 - **M6 [MED]** `conversas.rs:199`: `ler_json::<Indice>().unwrap_or_default()` esvazia
   a lista inteira num `indice.json` corrupto; os `<id>.json` ficam órfãos.
   **Correção:** reconstruir o índice dos arquivos em disco quando o parse falha.
-- **M7 [MED]** `conversas.rs:274-312`: `renomear`/`gravar` fazem read-modify-write
+- **M7 [MED]** `conversas.rs`: nas linhas 274-312 de antes, `renomear` e `gravar` fazem read-modify-write
   do arquivo da conversa FORA do mutex (lock cobre só o índice) → rename durante
   save de turno perde mensagem/título. **Correção:** segurar o lock no arquivo+índice.
 - ~~**M3 [MED]** `download.rs`: só `connect_timeout`, e o cancelamento era checado
@@ -188,13 +192,16 @@ já está na tela (`App.tsx:1193`) e o buffer fica por conversa (`App.tsx:1196`)
   novo, divergindo do núcleo. **Fechado** (`FRONT.md`): `carregar` e `gravar` compartilham
 o `pedido` (`GrafoNeural.tsx:421`), um contador crescente; cada um tira o seu
 token antes do primeiro await e só o mais recente escreve.
-- **F3 [MED]** `App.tsx:109-150,365,442`: `refresh()` sem guarda de ordem; todo
+- **F3 [MED]** `App.tsx`: nas linhas 109-150, 365 e 442 de antes, `refresh()` sem guarda de ordem; todo
   evento MCP dispara `void refresh()` concorrente → snapshot mais velho pode
   atropelar `pending`/`connected`/`chats` mais novo. **Correção:** token monotônico,
-  descartar resultado velho.
-- **F4 [MED]** `api.ts:215-217`: `message()` devolve `JSON.stringify(error)` para
+  descartar resultado velho. **Fechado** (`FRONT.md`): `refreshPedido` (`App.tsx:380`) é o
+  contador, e `refresh` (`App.tsx:382`) desiste de escrever quando o token deixa de
+  ser o seu (`:409`).
+- **F4 [MED]** `api.ts`: nas linhas 215-217 de antes, `message()` devolve `JSON.stringify(error)` para
   não-string; um `Error` vira `"{}"` exibido em toda faixa de falha. **Correção:**
-  tratar `Error` (`error.message`) antes do stringify.
+  tratar `Error` (`error.message`) antes do stringify. **Fechado** (`FRONT.md`): o ramo
+  `error instanceof Error` está em `api.ts:528`, antes do `JSON.stringify`.
 - ~~**F5 [MED]** rejeições de invoke engolidas nos dialogs (`void api.…()` sem catch)
   → unhandled rejection, sem estado de erro. **Fechado** (`FRONT.md`): `agir` tem
   try/catch e cai em `setErro` (`MemoriaDialog.tsx:216`), os chamados que eram soltos
@@ -245,7 +252,7 @@ rejeição vira `message(cause)`.
 - **A9** dead code `Motor::versao`/`Ggml::versao` — **fechado na segunda leva**
   (`FFI.md`): `grep -rn "fn versao" src/ai/` não devolve nada hoje, e a opção de
   ligar a diagnóstico ficou registrada como follow-up no doc deles (o lugar seria
-  (`engine.rs:260`) + `InfoMotor`).
+  `Acelerador` (`engine.rs:372`) mais o espelho do motor em `memoria.rs`).
 - ~~**M8** integridade do download só por tamanho~~ — **fechado na segunda leva**
   (`M8.md`): `download.rs:149` mede o sha256 do arquivo inteiro e o confere com o
   `lfs.oid` publicado antes do `rename`.
@@ -290,9 +297,11 @@ rejeição vira `message(cause)`.
   segunda leva** (`FFI.md`): `despachar_codificador` (`ggml/mod.rs:614`) decide pelo
   veredito de alojamento, e o `-1` só aparece no ramo em que o cabeçalho não
   fechou — com o motivo real na mão, não em silêncio.
-- ~~**Chunk JS >500 kB**~~ — **fechado na segunda leva** (`FRONT2.md`, FU7): onze
-  dialogs e o grafo entram por `lazy()` (`App.tsx:36-75`) e o build não imprime
-  mais aviso nenhum; o maior bloco é `react` a 210,53 kB.
+- ~~**Chunk JS >500 kB**~~ — **fechado na segunda leva** (`FRONT2.md`, FU7): vinte e dois
+  dialogs, o gerenciador de modelos, o grafo, a IDE, o painel de sistema e o modo
+  flutuante entram por `lazy()` (`src/App.tsx:56-136`) e o build não imprime
+  mais aviso nenhum; o maior bloco era `react` a 210,53 kB. Re-medido em 2026-12-19:
+  nenhum aviso e maior bloco é `editor` a 376,01 kB, com `react` a 218,74 kB.
 - ~~**F16**: maquinaria de Job/progresso e slider duplicada em 4 dialogs~~ —
   **fechado** (`FRONT3.md`): `useJobs<F>()` em `src/lib/jobs.ts:40` é a única
   máquina de trabalho (`interface Job` restou 1 em `src`, `setJobs`/`setFaults`
@@ -329,8 +338,8 @@ vermelho-primeiro, o que foi medido e o que ficou pendente):
 - `FRONT.md` — F1 a F6. Verde.
 - `CORE.md` — A2 a A7 todos na árvore. O agente de CORE parou no meio por
   estouro de limite de crédito (só A2 e A5 ficaram dele); o maintainer fechou
-  A4 (`alojamento.rs:479,629`), A3 (`router.rs:199`), A6 (`session.rs:499,710`)
-  e A7 (`chat.rs:330`), cada um com o vermelho-primeiro rodado antes do verde.
+  A4 (`alojamento.rs:479,629`), A3 (`router.rs:189`), A6 (`session.rs:1021,1588`)
+  e A7 (`chat.rs:363`), cada um com o vermelho-primeiro rodado antes do verde.
   Chaves i18n novas do lote: `erros.alojamentoEstouro`, `erros.pensamentoTruncado`,
   `erros.motorSemPlaca`, nos dois idiomas.
 - `MEM.md` — M1, M2, M4, M5, M6, M7 e M3 todos na árvore. O agente de MEM parou
@@ -460,7 +469,7 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   (`compactacao.rs:98`) tokeniza, mede e solta a ponta mais antiga até caber, e
   devolve quantas sobraram; `dobrar` repassa o número (`compactacao.rs:123`,
   agora `(String, Generation, usize)`). A medição entra por callback, então a
-  régua se confere sem placa (`medir_por_corpo`, nos testes de `:246`/`:256`/`:269`).
+  régua se confere sem placa (`medir_por_corpo` (`compactacao.rs:455`), chamado nos testes de `:478`/`:489`/`:497`).
   Na tela: `Resumo` ganhou `descartadas` (`session.rs:115`, calculada em `:1439`
   como `(ate - desde) - lidas`) e o cartão do turno mostra
   `conversa.resumoDescartadas` em aviso quando é maior que zero. O `ate` ficou
@@ -479,8 +488,8 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   conexão fracassada vazava um `node.exe` vivo é falsa** — o defeito real era a
   falta de prazo, e fica registrada assim para ninguém caçar o fantasma. Na
   mesma passagem, `desligar` (`manager.rs:952`) derruba o servidor publicado e os
-  conectores, e entra no gancho de saída (`lib.rs:242-247`) com 5 s de teto
-  (`PRAZO_DESLIGAR`, `:253`) para um teimoso não segurar a janela fechada. Que o
+  conectores, e entra no gancho de saída (`lib.rs:503-508`) com 5 s de teto
+  (`PRAZO_DESLIGAR`, `:536`) para um teimoso não segurar a janela fechada. Que o
   gancho dispara antes do `cleanup_before_exit()` (registro do cargo,
   linhas 1449 a 1452 de `tauri-2.12.5/src/app.rs`) e que o
   runtime do `async_runtime` é do processo (daí o `block_on` na saída ser seguro)
@@ -489,7 +498,7 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   devolveu medida: a VRAM "cedida" saía de um palpite e a régua de recorte do KV
   idem. Agora o `cedido` é opcional (`bin/engine_probe.rs:396`, `src/bin/`, não
   `bin/`) e imprime `não medida`, e a rodada 3 **recusa** em vez de medir quando o
-  motor não declara o cache ocupado (`:1477`). Uma régua inventada aceita o que
+  motor não declara o cache ocupado (`:1867`). Uma régua inventada aceita o que
   não deveria.
 - **VOZ** — o último aviso de `dead code` do crate era o `prefixo` que `remessas`
   calculava e somava por fora. Fechado na causa (`voz/baixar.rs:110`):
@@ -526,9 +535,9 @@ teste, não o `conectar` vivo. As sondas exigem placa e editor fechado. Os 11
   usuário.
 - ~~**`mcp/servidor.rs` `aceitar`** cria uma tarefa por soquete sem dono nenhum~~
   — **fechado** (`MCP.md`, M5): o `JoinSet` é do laço (`servidor.rs:424`), cada
-  soquete entra por `conectar` (`:445`) e cai junto com o servidor porque a
-  conexão também seleciona `parada.cancelled()` (`:489`); `drenar` (`:497`) espera
-  com teto de 2 s (`:411`) antes de cortar o resto. A pendência tinha nota de "só
+  soquete entra por `conectar` (`:451`) e cai junto com o servidor porque a
+  conexão também seleciona `parada.cancelled()` (`:495`); `drenar` (`:503`) espera
+  com teto de 2 s (`:417`) antes de cortar o resto. A pendência tinha nota de "só
   verificável com o app aberto" — falsa: o teste novo usa o `publicador()` da
   suíte e viu o vermelho (1 falhou, 2,13 s) antes do verde.
 
@@ -684,7 +693,7 @@ re-medição de uma recomendação que estava escrita com números de outra árv
   `grep -rn "sheet-hint" src` devolviam, cada um, só o próprio arquivo. Cortados
   os dois lados do locale na mesma batida, a paridade medida passou de 1007 para
   **1006 chaves achatadas de cada lado**, e o guarda dela
-  (`idiomas.rs:150 todos_os_idiomas_tem_exatamente_as_mesmas_chaves`) continua
+  (`idiomas.rs:196 todos_os_idiomas_tem_exatamente_as_mesmas_chaves`) continua
   verde. Detalhado em `FRONT.md`, F7.
 - **A8 deixou de ser conta e passou a ser instrumento.** A recomendação citava
   100 ocorrências em 14 arquivos, número da quarta passagem; re-medido hoje:
@@ -802,15 +811,18 @@ foi baixado, nenhuma DLL foi carregada, nenhum aplicativo foi aberto.
 - **As citações voltaram a apontar para a árvore.** Crescer `alojamento.rs`,
   `router.rs`, `engine_probe.rs`, `memoria.rs`, `ggml/mod.rs`, `types.ts` e
   `display.ts` moveu os `arquivo:linha` dos dossiês, e cada um foi re-lido na
-  árvore de hoje: `CORE.md` tem `taxa_kv` em 445, `alojar` em 626,
-  `bytes_do_tensor` em 486, `por_camada` em 507 e o teste do candidato sem ficha
-  em 620; `MEM.md` tem `dois_escritores_do_indice_nao_se_atropelam` em 2672;
-  `FFI.md` tem o teste do arquivo real em 967-1023, `Despacho` em `types.ts:430`,
+  árvore desta passagem (2026-12-19): `CORE.md` tem `taxa_kv` em
+  `alojamento.rs:479`, `alojar` em `:629`, `por_camada` em `:522` e o teste do
+  candidato sem ficha em `router.rs:612`. O símbolo `bytes_do_tensor` saiu da lista porque
+  o símbolo não existe mais: a conta do tensor mora em `cabecalho.rs:167` e `:176`
+  desde a #111; `MEM.md` tem `dois_escritores_do_indice_nao_se_atropelam` em
+  `src-tauri/src/ai/memoria.rs:4295`; `FFI.md` tem o teste do arquivo real em
+  `src-tauri/src/ai/ggml/mod.rs:1093-1143`, `Despacho` em `types.ts:430`,
   `despacho` em `types.ts:1376` e `previsao` em `display.ts:218`; `DORA.md` tem
   a capacidade lida do binário em 1153-1189 e `magnitudeFora` em `types.ts:1512`;
   `BANCOS.md` tem `tlsVerificado` em `types.ts:1159` e `:1177`; e aqui mesmo
-  `router.rs:195` passou a dizer onde o ramo está hoje (`:199`) e as sondas
-  voltaram para `engine_probe.rs:359` e `:1477`.
+  `router.rs:195` passou a dizer onde o ramo está hoje (`:189`) e as sondas
+  voltaram para `engine_probe.rs:356` e `:1867`.
 
 Fora do alcance e registrado como tal, em `CATALOGO.md`: o estado recorrente
 **em carga** — os 62,83 MiB do A3B saem da fórmula aplicada ao cabeçalho, e quem
@@ -940,7 +952,7 @@ dono continua.
   `tipo_sem_arquivo_lido_nao_tem_conta`, com os números 133, 139, 145 e 154 das
   sondas de fork incluídos na recusa: não são do motor que o aplicativo carrega.
 - **#111 trocou o leitor, e nenhum número de arquivo já medido mudou.** `ler`
-  (`:248`), `Tensor::bytes` (`:176`), `bytes_por_tensor` (`:221`) e `pesos`
+  (`:272`), `Tensor::bytes` (`:176`), `bytes_por_tensor` (`:221`) e `pesos`
   (`:235`) são nossos; `fichar` (`alojamento.rs:546`) abre o cabeçalho por
   `cabecalho::ler` e `por_camada` (`:522`) recebe o `Cabecalho` do leitor. A
   régua da troca é a `a_conta_nova_bate_com_a_do_parser_antigo`: o candle não
@@ -975,7 +987,7 @@ dono continua.
   conferência em disco, porque nenhum dos quatro arquivos instalados é bf16: a
   contagem impressa é o que impede esse silêncio de virar verde. Um `q8_1`
   inventado no censo e uma chave de censo trocada por um nome que nenhum arquivo
-  tem pegam os dois lados do contrato (`catalog.rs:833` e `:831`).
+  tem pegam os dois lados do contrato (`catalog.rs:1258` e `:1254`).
 
 Gates desta passagem: `cd src-tauri && cargo test --lib` → **616 passaram, 0
 falharam, 11 ignored, finished in 6,77 s**; recortado, `--lib cabecalho` → **34
@@ -1112,7 +1124,8 @@ em `MEM.md`.
 - **Vermelho-primeiro com mutação medida.** `a_busca_responde_enquanto_a_varredura_corre`
   (`ai/memoria.rs:4169`) declara a varredura em curso e exige que `buscar` atravesse
   o estado de `ocupado` e responda pelo que falta de verdade — nenhum codificador
-  instalado. Vermelho reproduzido com o gate de volta em `:3274`: o erro devolvido
+  instalado. Vermelho reproduzido com o gate de volta em `buscar_com_notas`
+  (`ai/memoria.rs:3292`, o portão logo abaixo na 3308): o erro devolvido
   era "a memória está indexando as pastas agora". Verde sem ele.
 - **Uma frase do dossiê estava falsa, e foi corrigida.** `MEM.md` afirmava que a
   varredura "segura `carregado` o tempo todo" como razão de ela não pegar a trava
@@ -1170,8 +1183,9 @@ conhecia arquivos por nome base numa tabela fixa, então `local/mod.rs` era lido
 `bancos/motor/mod.rs` e `local/terminal.rs` nem era olhado. Agora um prefixo
 escrito no texto (`local/terminal.rs:158`) manda sobre a tabela, quando o caminho
 existe. Com isso ele pegou um ponteiro que a minha própria reconciliação de `MCP.md`
-tinha deixado passar: `lib.rs:252` citado como os 5 s do `desligar`, quando os 5 s
-são `lib.rs:278` (o `timeout(PRAZO_DESLIGAR, ...)`) e a constante está em `:286`.
+tinha deixado passar: a linha 252 citada como os 5 s do `desligar`, quando os 5 s
+eram a linha 278 naquele dia — hoje o `timeout(PRAZO_DESLIGAR, ...)` está em
+`lib.rs:508` e a constante em `:536`.
 Corrigido no dossiê.
 
 **Contagem depois disto**, com o instrumento novo (que cobre ponteiros que o antigo
@@ -1268,8 +1282,8 @@ ela era aceita e ignorada. Não era uma dívida escondida: era uma frase no doc-
 
 **O que entrou.** A régua já existia em `bancos::motor`: `PASSO_PARADA` de 50 ms
 (`motor/mod.rs:137`), `ate_parada` (`:171`) e `correndo_com_parada` (`:195`). Entrou
-`conferir_parada` (`:137`), a mesma régua lida fora de qualquer espera, e cada motor
-passou a guardar o `Option<Parada>` que `abrir_para` (`:461`) entrega:
+`conferir_parada` (`:236`), a mesma régua lida fora de qualquer espera, e cada motor
+passou a guardar o `Option<Parada>` que `abrir_para` (`:562`) entrega:
 
 - `postgres.rs`, `mysql.rs`, `mssql.rs`, `mongo.rs` — o `esperar_prazo` do arquivo
   embrulha a ida em `correndo_com_parada`, o `abrir` disputa a própria ligação e o
@@ -1422,8 +1436,8 @@ o caminho do produtor.
 
 **O que entrou.** `bancos/motor/vivo.rs` — treze testes, todos `#[ignore]`, todos
 lendo `AETHER_SONDA_*`, cada corte com o par que o discrimina — registrada em
-`motor/mod.rs:550`, mais `detalhe_de` (`:57`) e a escolha do provedor em `abrir_para`
-(`:509`). Os treze passaram: `cargo test --lib bancos::motor::vivo -- --ignored
+`motor/mod.rs:615`, mais `detalhe_de` (`:57`) e a escolha do provedor em `abrir_para`
+(`:562`). Os treze passaram: `cargo test --lib bancos::motor::vivo -- --ignored
 --test-threads=1` → **13, 0, 18,28 s**.
 
 **Os dois defeitos, cada um com o mutante que o prende.**
@@ -1467,9 +1481,10 @@ roda é verde para sempre. Voltou, roda, e estava verde antes e depois.
 **Ponteiros que esta passagem caducou.** `motor/mod.rs`: `Parada` 84 → 119,
 `PASSO_PARADA` 88 → 123, `ate_parada` 98 → 133, `correndo_com_parada` 118 → 153,
 `conferir_parada` 137 → 172, `abrir_para` 461 → 497, `detalhe_de` novo em 57. Os
-handshakes ignorados de `BANCOS.md` §7 — `postgres.rs:1012`, `mssql.rs:951`,
-`mongo.rs:1098` — estão em `:1007`, `:951`, `:1099`. O par do Oracle (`:957`, `:954`,
-`:955`) não se moveu, e `ler_cursor` está em `oracle.rs:503`.
+handshakes ignorados de `BANCOS.md` §7 — que a folha citava como `postgres.rs:1012`,
+`mssql.rs:951`, `mongo.rs:1098` — estão hoje em `postgres.rs:1177`, `mssql.rs:991` e
+`mongo.rs:1099`. O par do Oracle, que a folha dizia `:957`/`:954`/`:955`, também andou:
+está em `oracle.rs:962` e `:988`. `ler_cursor` continua em `oracle.rs:503`.
 
 **Gates desta passagem.** `cargo test --lib bancos::motor::vivo -- --ignored` → **13,
 0, 18,28 s**; `cargo test --lib bancos` → **136 passaram, 0 falharam, 17 ignorados,
@@ -1668,10 +1683,11 @@ O relógio está no ticker que já existia — `lib.rs:174`, o mesmo `interval(3
 expira as aprovações do MCP; um ticker por tarefa seria dois acordos sobre quando o
 aplicativo olha para si mesmo. O primeiro toque acontece na abertura, e é ele que dispara o
 que venceu com a janela fechada. Três ferramentas entram pelo `.chain(crate::agenda::
-ferramentas())` de `local/mod.rs:293`, no mesmo cadastro, allowlist e gate das outras, e o
+ferramentas())` de `local/mod.rs:305`, no mesmo cadastro, allowlist e gate das outras, e o
 censo de `local/mod.rs:492,503-504` confessa a troca: o catálogo local foi de 14 para **17
-com a rede desligada** e **18 com ela ligada**. Três comandos IPC (`commands.rs:1177`,
-`:1185`, `:1200`; `lib.rs:241-243`) alimentam a tela nova — `AgendaDialog.tsx` (313 linhas),
+com a rede desligada** e **18 com ela ligada** — as asserções moram hoje em `local/mod.rs:658`
+e `:670-671`, e valem **32 desligada** e **34 ligada**. Três comandos IPC (`commands.rs:1921`,
+`:1929`, `:1944`; `lib.rs:421-423`) alimentam a tela nova — `AgendaDialog.tsx` (313 linhas),
 montada lazy em `App.tsx:53`, com a entrada `agenda` em `telas.ts:16,60` (o `/` conheceu a
 tela sozinho, porque a lista sai do `SECOES`), o cartão `agenda` (`ToolCard.tsx:484`,
 vista em `local/vista.rs:269` e no tipo `types.ts:719`) e o ouvinte `agenda-evento`.
@@ -2069,8 +2085,8 @@ toolchain 1.94 não está nesta máquina — a aceitação do dono continua pend
 ### O pedido
 
 *"CONTINUAR MELHORIAS POR FAVOR, PRECISO DE TUDO QUE FEI PEDIDO, ATENDER."* A fila dos
-follow-ups foi lida inteira antes de escolher: `SEC.md:442`, `CATALOGO.md:1031`, `GATE.md:80`,
-`CONC.md:105`, `CONC2.md:326`, `FFI.md:409` e `FRONT.md:121`. Quase tudo ali está fechado,
+follow-ups foi lida inteira antes de escolher: `SEC.md:442`, `CATALOGO.md:1041`, `GATE.md:80`,
+`CONC.md:105`, `CONC2.md:326`, `FFI.md:409` e `FRONT.md:129-170`. Quase tudo ali está fechado,
 é recomendação, ou é decisão de produto com dono nomeado. O que sobrou com dono e sem
 código é o follow-up de `I18N.md:122`: chave de front montada em runtime não tem guarda
 autometrada, e a escolha entre (a) vitest e (b) passo no build estava reservada ao
@@ -2446,8 +2462,10 @@ contrato, não descuido.
 
 Antes de escrever a recusa, mediu-se o destino do valor em cada motor. Os cinco SQL ligam o valor
 por marcador e nunca o interpolam: Postgres `$n` (`postgres.rs:437-439`), MySQL `?`
-(`mysql.rs:172-173`, `:185-186`), TDS `@Pn` (`mssql.rs:189-191`, `:203-205`), Oracle `:n`
-(`oracle.rs:391-397` com `marca_com_valor:331`), SQLite `?` (`sqlite.rs:204-205`, `:215-216`). O
+(`mysql.rs:172-173`, `:185-186`), TDS `@Pn` (`mssql.rs:189-191`,
+`:203-205`). Oracle escreve `:n` (`oracle.rs:391-397`) e a marca vem de
+`marca_com_valor`, linha 331. SQLite tem `?` (`sqlite.rs:204-205`,
+`:215-216`). O
 Mongo, único onde `$` tem gramática, recusa chave `$` em qualquer profundidade em `json_para_bson`
 (`mongo.rs:212-221`, o `bail` em `:216`). Os nomes de coluna não são escapados: são conferidos no
 schema que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:172-177`, `oracle.rs:320-326`),
@@ -2611,19 +2629,19 @@ passada — o arquivo cresceu por outras frentes e ninguém refez:
 
 | Folha | Citava | Real hoje | Estado |
 |---|---|---|---|
-| `FRONT2.md:132` | `ToolCard.tsx:428` | `:624` | já estava defasado |
-| `FRONT4.md:103` | `Conversation.tsx:405` | `:489` | já estava defasado |
-| `FRONT4.md:111,115` | `:282-331`, `:318` | `:344-417`, `:402` | já estava defasado |
-| `FRONT4.md:123` | `ToolCard.tsx:335-355` | `:413-433` | já estava defasado |
-| `KB.md:184` | `ToolCard.tsx:191-234` | `:224-267` | já estava defasado |
-| `PLANO.md:1670` | `ToolCard.tsx:432` | `:484` | já estava defasado |
-| `PLANO.md:1820`, `I18N.md:342` | `ToolCard.tsx:529` | `:543` | +14 desta passada |
-| `IDE.md:794` | `:178`, `:206` | `:192`, `:220` | +14 desta passada |
-| `ROTA.md:976,979` | `:287`, `:325-327` | `:301`, `:339-341` | +14, e a linha citada foi reescrita |
-| `ROTA.md:1083` | `ToolCard.tsx:543` | `:555` | +14 desta passada |
-| `ROTA.md:978` | `Conversation.tsx:348-355` | `:355-362` | +7 desta passada |
+| `FRONT2.md` linha 132 (à época) | `ToolCard.tsx:428` | `:624` | já estava defasado |
+| `FRONT4.md` linha 103 (à época) | `Conversation.tsx:405` | `:489` | já estava defasado |
+| `FRONT4.md` linhas 111 e 115 (à época) | `:282-331`, `:318` | `:344-417`, `:402` | já estava defasado |
+| `FRONT4.md` linha 123 (à época) | `ToolCard.tsx:335-355` | `:413-433` | já estava defasado |
+| `KB.md` linha 184 (à época) | `ToolCard.tsx:191-234` | `:224-267` | já estava defasado |
+| `PLANO.md` linha 1670 (à época) | `ToolCard.tsx:432` | `:484` | já estava defasado |
+| `PLANO.md` linha 1820 (à época), `I18N.md` linha 342 (à época) | `ToolCard.tsx:529` | `:543` | +14 desta passada |
+| `IDE.md` linha 794 (à época) | `:178`, `:206` | `:192`, `:220` | +14 desta passada |
+| `ROTA.md` linhas 976, 979 (à época) | `:287`, `:325-327` | `:301`, `:339-341` | +14, e a linha citada foi reescrita |
+| `ROTA.md` linha 1083 (à época) | `ToolCard.tsx:543` | `:555` | +14 desta passada |
+| `ROTA.md` linha 978 (à época) | `Conversation.tsx:348-355` | `:355-362` | +7 desta passada |
 
-Os textos históricos (a tabela «antes desta passada» de `ROTA.md:976` e a prosa da parte 4)
+Os textos históricos (a tabela «antes desta passada» de `ROTA.md` linha 976 (à época) e a prosa da parte 4)
 mantiveram a formulação antiga e ganharam o número de hoje entre parênteses: a afirmação é sobre o
 estado daquele dia, o ponteiro tem de resolver hoje. A alegação (2) da parte 5, que dizia «o chip de
 fora continua mentindo», foi reescrita para o pretérito e aponta para esta parte.
@@ -2682,17 +2700,19 @@ Os três EOF eram todos reais e nenhum era «mudou de número»: era **mudou de 
 
 | Folha | Citava | Real hoje |
 |---|---|---|
-| `PLANO.md:433` | `RichText.tsx` (à época `:144-149`) | `MarkdownParser.tsx:154-159` — os títulos `h1`…`h6` saíram do `RichText` num refactor anterior |
-| `PLANO.md:436` | `AppMenu.tsx` (à época `:117`, `:142`) | `AppMenu.tsx:63`, `:88` — o arquivo tem 115 linhas |
-| `I18N.md:96` | `BancadaDialog.tsx` (à época `:141`) | `BancadaDialog.tsx:84` — a chave `bancada.caso.{id}` na tela |
-| `I18N.md:95` | `bancada.rs` (à época `:1043`) | `bancada.rs:1063` — `:1043` hoje é o `#[cfg(test)]` do módulo |
-| `FRONT3.md:59` | `RuntimeDialog.tsx` (à época `:20`) | `RuntimeDialog.tsx:21` — `type Fase` |
-| `PLANO.md:223` | `mysql.rs` (à época `:222`) | `mysql.rs:227` — a função `ssl_do_dono` |
+| `PLANO.md` linha 433 (à época) | `RichText.tsx` (à época `:144-149`) | `MarkdownParser.tsx:154-158` — os títulos `h1`…`h6` estão aqui desde um refactor anterior |
+| `PLANO.md` linha 436 (à época) | `AppMenu.tsx` (à época `:117`, `:142`) | `AppMenu.tsx:63`, `:88` — o arquivo tem 115 linhas |
+| `I18N.md` linha 96 (à época) | `BancadaDialog.tsx` (à época `:141`) | `BancadaDialog.tsx:84` — a chave `bancada.caso.{id}` na tela |
+| `I18N.md` linha 95 (à época) | `bancada.rs` (à época `:1043`) | `bancada.rs:1063` — `:1043` hoje é o `#[cfg(test)]` do módulo |
+| `FRONT3.md` linha 59 (à época) | `RuntimeDialog.tsx` (à época `:20`) | `RuntimeDialog.tsx:21` — `type Fase` |
+| `PLANO.md` linha 223 (à época) | `mysql.rs` (à época `:222`) | `mysql.rs:227` — a função `ssl_do_dono` |
 | `KB.md:159-161` | `commands.rs` (à época `:3402`, `:3430`, `:3448`) | `:3407`, `:3435`, `:3453` — `base_escrever`, `base_apagar`, `base_fixar` |
-| `MCP.md:518`, `ROTA.md:814` | `commands.rs` (à época `:776`) | `commands.rs:781` — `opencode_perguntar` |
-| `ROTA.md:62` | `commands.rs` (à época `:768`) | `commands.rs:773` — `opencode_saida` |
+| `MCP.md` linha 518 (à época), `ROTA.md` linha 814 (à época) | `commands.rs` (à época `:776`) | `commands.rs:781` — `opencode_perguntar` |
+| `ROTA.md` linha 62 (à época) | `commands.rs` (à época `:768`) | `commands.rs:773` — `opencode_saida` |
 
-Depois disso a classe EOF está **zerada** nas 26 folhas.
+Depois disso a classe EOF está **zerada** nas 26 folhas. Nas duas tabelas acima a coluna
+«Folha» é coordenada do dia da medição: onde a própria folha foi reescrita depois, o número
+não resolve mais e está dito à época em vez de apontar para uma linha que já não é ela.
 
 ### A ambiguidade que era esconderijo
 
@@ -2858,10 +2878,11 @@ aplicativo é o medido na parte 6.
 Escrever esta frente é o experimento que a parte 7 pedia. Inserir 63 linhas em
 `contrato.rs` moveu para baixo tudo que estava depois de `:292`, e três folhas
 citavam `contrato.rs:302`: `CONTRATO.md:167`, `FFI.md:294`, `PLANO.md:1752`. Os
-três apontavam para `todo_unsafe_publico_tem_o_invariante_escrito`, que hoje está
-em `:376` — re-derivados pelo conteúdo, e a conta bate em duas etapas: 302 + 63 =
-365 quando o guarda entrou, 365 + 11 = 376 quando eu aumentei o comentário dele para
-caber a sexta mutação. A frente que re-derivou ponteiros quebrou ponteiros dela duas
+três apontavam para `todo_unsafe_publico_tem_o_invariante_escrito`, que estava
+em `:376` naquele dia — re-derivados pelo conteúdo, e a conta bateu em duas etapas:
+302 + 63 = 365 quando o guarda entrou, 365 + 11 = 376 quando eu aumentei o comentário
+dele para caber a sexta mutação. Desde então `contrato.rs` cresceu outra vez e o mesmo
+guarda está em `:490`. A frente que re-derivou ponteiros quebrou ponteiros dela duas
 vezes, e só a varredura no fim avisa: re-derivar não é etapa de meio, é de fim.
 
 A parte 7, que termina afirmando «EOF no auditor: 0», criou **três EOF na própria
@@ -3245,3 +3266,146 @@ garante que continue; cada entrada ali é uma chave que a guarda deixa de ver po
 o leitor de aspas quebra antes. É o piso menos provado dos três. (5) Os 110 ponteiros que sobram
 na conta do auditor seguem na fila como estavam; desta parte só os ponteiros que ela própria cita
 foram re-derivados e conferidos.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 12: o auditor aprendeu a ler nome, folha e manifesto (medido 2026-12-19)
+
+### O verde que respondia a outra pergunta
+
+A parte 11 zerou a fila que tinha e anunciou o que sobrava. Fechei o que sobrava, a conta voltou a
+zero, e o zero continuou mentindo — por outro motivo. O auditor respondia a três perguntas: o arquivo
+resolve? a linha existe? ela está em branco? Nenhuma delas é «a linha é o que a frase promete». O
+caso que abriu esta parte é medido: uma folha de frente citava a linha 190 do catálogo de textos por
+uma chave de tela que outra frente tinha cortado, e a linha 190 de hoje é o botão de negar do diálogo
+de aprovação. Linha existe, não está em branco, e não é o que o doc garante.
+
+### A classe que faltava: o nome prometido
+
+O leitor colhe o símbolo que a frase jura encontrar ali — o último trecho entre crases **antes** do
+ponteiro com cara de identificador e, quando não há nome antes, o primeiro **depois** do número na
+mesma linha física — e exige que ele ocorra dentro de oito linhas do número citado (`JANELA = 8`). Se
+mora mais longe, a folha recebe a linha verdadeira em vez de um palpite; se não mora em lugar nenhum,
+recebe «não ocorre em», e aí quem decide é gente — por isso essa saída não entra no TOTAL.
+
+Duas regras que a classe obrigou a escrever:
+
+- um intervalo promete o trecho inteiro, não a primeira linha, e a janela passou a valer dos dois
+  lados: `src-tauri/src/ai/memoria.rs:4135-4149` abre o teste `o_estado_nao_espera_o_motor_da_varredura`
+  e fecha no `std::thread::scope` que o executa.
+- o manifesto do crate também é folha lida: `src-tauri/Cargo.toml:11` declara o teto de Rust 1.94. A
+  folha de FFI citava a linha 6 — que hoje é o comentário que explica o teto — e prometia ali um
+  método da stdlib que nunca morou num manifesto.
+
+A widening abriu mais três coordenadas no mesmo arquivo: a linha de `tokio-postgres` é a 97 e a 67 é
+`futures-util`; `rusqlite` com as features `bundled` e `hooks` saiu da 68 para
+`src-tauri/Cargo.toml:96`; `tiberius` saiu da 80 para `src-tauri/Cargo.toml:110`.
+
+### Números das duas classes
+
+| Medida | entrada | fim desta parte |
+|---|---|---|
+| TOTAL (além-do-fim + linha em branco + arquivo ausente) | 89 | 0 |
+| `nomes fora` | 129 sobre 752 | 0 sobre 803 |
+| `nomes depois do número` | 40 | 0 sobre 167 |
+| ambíguos ignorados | 155 | 106 |
+| ponteiros em bloco cercado (não lidos) | — | 45 |
+
+A escada do «depois do número», roda a roda: 40 → 34 → 29 → 19 → 12 → 0. O TOTAL passou por 89 → 65
+→ 62 → 0, subiu outra vez a 23 quando o leitor ganhou extensões novas, e voltou a 0. A conta de
+ponteiros com nome saiu de 752 para 803: cada citação consertada ganhou nome, três cabeçalhos da folha
+de frente saíram do alcance ao serem escritos sem número, e os ponteiros desta passagem entraram.
+
+### A paridade de crase, que era buraco dos dois lados
+
+A forma mais escrita das folhas é um item de lista que abre uma crase com o caminho e o número e só
+fecha a crase linhas adiante. Contada linha por linha, aquilo vira três crases e a prosa que vem
+depois do número passa a ser lida como promessa de símbolo. Contada no texto inteiro, um acento
+perdido numa folha de três mil linhas inverte a paridade de tudo que vem abaixo — foi assim que 210
+linhas de uma folha saíram do alcance do auditor de uma só vez, e nada no gate gritou. A regra de hoje
+é **paridade no texto, conferência na linha física**, com dois cortes: linha em branco zera a
+contagem, porque no CommonMark o código inline não atravessa parágrafo, e uma crase aberta há mais de
+seis linhas é tratada como acidente, não como promessa.
+
+### O leitor passou a ver folha, manifesto e cabeçalho
+
+A lista de extensões ganhou `md`, `toml`, `h` e `hpp`. São da árvore e têm linha para conferir, e
+entraram no campo de visão 136 ponteiros que antes nem eram lidos: 103 citações entre as próprias
+folhas de `docs/melhorias`, 21 no manifesto do crate, 12 em cabeçalho vendorizado. A widening abriu na
+hora 23 linhas em branco, 5 nomes fora e 1 nome depois que ninguém tinha visto — todos fechados aqui.
+Os dois enum que ficaram conferíveis, medidos linha a linha hoje:
+
+- `llama_flash_attn_type`: `src-tauri/vendor/llama-cpp/include/llama.h:193-197`.
+- `llama_dflash_variant`: `llama.h:232-237`.
+
+Antes a folha escrevia os dois com a lista de valores dentro da mesma crase, e o auditor não lia
+aquilo como nome de nada: o ponteiro resolvia, a linha não era branca, e a promessa ficava sem
+conferência.
+
+**O que ficou de fora de propósito:** `cpp` e `c`. As 28 citações de fonte do motor
+(`llama-model.cpp:1573`, `gemma4.cpp:6` e outras) são da revisão b12387 lida la de cima, e
+`src-tauri/vendor/llama-cpp/` entrega `include/`, `lib/`, `LICENSE` e `SHA256SUMS.txt` — três
+cabeçalhos, nenhuma fonte. Não há linha para conferir aqui: pô-las no leitor seria trocar o silêncio
+por 28 «arquivo ausente» e perder o sinal do que é defeito de fato.
+
+### As frases falsas que nenhum gate vê
+
+Cinco afirmações estavam erradas sem que nenhuma linha saísse do zero. Todas foram conferidas contra o
+fonte de hoje e reescritas:
+
+1. A regra «tipo quebrado é teste quebrado» foi citada sem extensão e com número antigo; ela está em
+   `CONTRIBUTING.md:18`, e a proibição de número inventado em tela mora em `CONTRIBUTING.md:22-26`.
+2. A folha de frente registrava seis ocorrências do traço de «não medido» na interface. Re-medido
+   hoje: sete, todas em componente — a régua em `src/components/BarraDeTrabalho.tsx:61`, o tooltip do
+   fio em `src/components/GrafoNeural.tsx:961`, o cartão de ferramentas ativas em
+   `src/components/ToolCard.tsx:624`.
+3. A mesma folha citava três linhas do índice do repositório com uma frase que o índice não tem desde
+   que a busca entrou. Hoje `README.md:3-8` diz que o modelo fica na máquina e que a rede só sai por
+   um gate de permissão que a pessoa controla.
+4. Esta folha contava onze telas sob carregamento sob demanda e dava o bloco do React como o maior do
+   build. Medido hoje: são 27 chamadas de `lazy()` entre `src/App.tsx:56` e a linha 136, e o maior
+   bloco é o do editor.
+5. A folha de frente encerrava dizendo que a barra compartilhada «continua não feita»;
+   `src/components/BarraDeTrabalho.tsx` existe, seis telas consomem a barra, e
+   `docs/melhorias/FRONT.md:166-170` registra o fechamento.
+
+As duas tabelas de «citava / real hoje» desta folha também mudaram de convenção: a coluna da esquerda
+é coordenada do **dia da medição**, e onde a própria folha foi reescrita depois o número está dito *à
+época* em vez de apontar para uma linha que já não é ela. É o que impede a tabela de apodrecer na
+próxima edição desta mesma folha.
+
+### O que o auditor ainda não vê (limites escritos, não corrigidos)
+
+- `CONTRIBUTING:14` sem extensão fica fora do regex, e número solto também.
+- Shorthand de número sem arquivo e lista separada por vírgula ou barra dentro da mesma crase expõem
+  só o primeiro número, ou nenhum.
+- Linha em branco não é a única linha errada: conteúdo preenchido e errado só aparece quando a frase
+  promete um nome.
+- A herança de nome para em ponto, ponto-e-vírgula, vírgula, barra vertical e no «e» sozinho — numa
+  linha de tabela, o nome da terceira coluna não é promessa da segunda.
+- O último trecho do nome precisa de quatro caracteres, então `tsx`, `md` e `h` entre crases nunca
+  viram promessa, e um caminho só de extensão não é conferido.
+- O piso avisa abaixo de 500 ponteiros com nome conferidos: se o leitor de nome quebrar, o verde não
+  vem de graça.
+- Extensão fora da lista é invisível por decisão: um `arquivo.markdown:9` não é lido hoje.
+- 106 ponteiros ambíguos seguem fora de qualquer verificação porque o auditor não escolhe entre dois
+  arquivos homônimos, e 45 vivem dentro de bloco cercado, que é transcrição de comando de um dia
+  passado, não estado da árvore.
+
+### Gates
+
+| Gate | Medida |
+|---|---|
+| `node scripts/chaves.mjs` | exit 0 — 664 chaves escritas à mão em 78 arquivos, 14 famílias em runtime, 2 idiomas, tudo presente; e 182 arquivos varridos nos três lados, 2 129 literais e 51 cabeças mais 17 caudas, nenhuma chave muda em 3 914 |
+| `npx tsc --noEmit` | exit 0, sem saída |
+| `npm run build` | concluído em 360 ms; chunk de entrada 121 580 B contra teto de 160 000 B; nenhum aviso de tamanho; maior bloco `editor` a 376,01 kB e `react` a 218,74 kB |
+| `cargo test --lib` | 1 547 passed, 0 failed, 35 ignored, 10,71 s |
+| `cargo check --all-targets` forçado com `touch src/idiomas.rs` | compilou e concluído em 15,67 s com zero linhas de aviso |
+| auditor de ponteiros | TOTAL 0, 106 ambíguos ignorados, 45 ponteiros em bloco cercado, zero nomes fora, zero nomes depois |
+
+### ALEGADO, não medido
+
+(1) Nenhum app aberto nesta roda: o que mudou foi folha e instrumento, e nada do que está acima
+depende de tela. (2) Deixar `cpp` e `c` fora do leitor é escolha de leitura, não medição — as 28
+citações do fonte do motor continuam sem confirmação nenhuma, e quem tiver a árvore do motor em outra
+máquina é que pode conferi-las. (3) Escrever o número «à época» nas duas tabelas perde o salto para a
+linha de hoje: ficou a coordenada do dia da medição, e isso é deliberado. (4) Os 106 ambíguos não
+foram revisados um por um; continuam na fila como dito na parte 11.

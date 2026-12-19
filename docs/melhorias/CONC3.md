@@ -16,15 +16,15 @@ primeiro e o último byte de uma rodada.
 - `lotes_de` (`ai/session.rs:1120`) recorta a rodada em `Lote::Serial(i)` e
   `Lote::Paralelo(indices)`. Corrida de uma chamada volta a ser serial — não há com
   quem se sobrepor, e o caminho dela é exatamente o de antes.
-- `roda_uma` (`:789`) é o que o laço já fazia, extraído: checa o `cancel` na entrada,
+- `roda_uma` (`:1148`) é o que o laço já fazia, extraído: checa o `cancel` na entrada,
   cronometra, e devolve `Execucao` com `ok`, `texto`, `vista`, `ms` e `cancelada`. Um
   `Err` é resultado, não fim de turno.
-- `roda_em_lote` (`:820`) usa `std::thread::scope`, o que é a garantia de que o lote
+- `roda_em_lote` (`:1179`) usa `std::thread::scope`, o que é a garantia de que o lote
   fecha com todas as threads mortas: sair daqui com uma thread solta seria escrever no
-  histórico por fora do turno. Pânico de uma chamada vira resultado errado (`:831-839`)
+  histórico por fora do turno. Pânico de uma chamada vira resultado errado (`:1190-1200`)
   em vez de levar os cartões das irmãs que já terminaram.
-- `run_turn` (`:870`) passou a receber `somente_leitura: &HashSet<String>` (`:877`) e o
-  executor virou `impl Fn(&ToolCall) -> Result<ToolOutcome> + Sync` (`:879`). O closure
+- `run_turn` (`:1287`) passou a receber `somente_leitura: &HashSet<String>` (`:1294`) e o
+  executor virou `impl Fn(&ToolCall) -> Result<ToolOutcome> + Sync` (`:1296`). O closure
   do chamador captura `Handle`, `&Arc<McpManager>` e `&CancellationToken` — os três
   `Sync`, e é isso que torna o `thread::scope` possível sem motor falso.
 
@@ -33,8 +33,10 @@ primeiro e o último byte de uma rodada.
 - **`Mutating` e `Destructive` seguem em série.** O modelo pôs as pedidas numa ordem, e
   "escreve X e depois lê X" é dependência real, não coincidência de lista.
 - **`buscar_na_web` não entra no lote.** Ela se declara `ToolEffect::Rede`
-  (`local/web.rs:314`, provado em `local/mod.rs:508`), e o conjunto paralelo só aceita
-  `ReadOnly` (`commands.rs:2315-2324`). O gate Ask suspende numa aprovação por vez
+  (`local/web.rs:320`, provado no teste
+  `a_ferramenta_de_rede_tem_o_efeito_que_o_gate_nao_deixa_passar` (`local/mod.rs:695`), e o
+  conjunto paralelo só aceita `ReadOnly` (`commands.rs:2322-2326`). O gate Ask suspende numa
+  aprovação por vez
   (`mcp/execucao.rs`), então paralelizar rede seria perguntar fora de ordem.
 - **Servidor de terceiros não entra.** `mcp/tool::classify_effect` dá teto `Mutating` a
   o que não é do laço interno: um servidor que se anuncia leitura não ganha lote.
@@ -44,12 +46,12 @@ primeiro e o último byte de uma rodada.
 
 ## 4. Ordem é contrato
 
-`ToolCall` sai inteiro **antes** do lote, na ordem pedida (`ai/session.rs:1175-1180`);
+`ToolCall` sai inteiro **antes** do lote, na ordem pedida (`ai/session.rs:1787-1795`);
 `ToolResult` e o `push` no histórico saem **depois do join**, indexados pela corrida
-(`:1196-1207`). Uma thread que termina antes não troca de lugar com a irmã. Lote
+(`:1811-1823`). Uma thread que termina antes não troca de lugar com a irmã. Lote
 cancelado não entra no histórico nem por metade: as execuções são descartadas juntas
-(`:1188-1195`), igual ao caminho serial. O `join` espera o corte do token, não o resto
-do lote — o executor corta por dentro (`mcp/execucao.rs:325-346`). Isso **não** é
+(`:1803-1810`), igual ao caminho serial. O `join` espera o corte do token, não o resto
+do lote — o executor corta por dentro (`mcp/execucao.rs:558-584`). Isso **não** é
 parada instantânea de um processo já começado; é o mesmo teto que a via serial sempre
 teve, e dizemos aqui em vez de prometer o que não medimos.
 
@@ -61,12 +63,12 @@ medida com teto pequeno **sem mudar o teto de produção** (`TETO_DE_FICHAS = 12
 
 | Teste | O que segura |
 |---|---|
-| `a_poda_corta_a_mais_velha_e_poupa_a_ultima_chegada` (`:1397`) | a vítima é o carimbo menor |
-| `o_cache_de_fichas_para_no_teto_de_producao` (`:1457`) | 130 GGUFs reais param em 128 |
-| `a_assinatura_manda_na_ficha_guardada` (`:1503`) | tamanho novo = ficha nova; arquivo sumido = `None` |
-| `a_ficha_tocada_depois_e_a_que_sobrevive_a_poda` (`:1561`) | acerto repõe o carimbo |
-| `o_cinto_do_ponto_de_escrita_...` (`:1611`) | a chave batida por `descartar_ficha` é a que o roteador lê |
-| `o_acerto_na_cache_nao_reabre_o_peso` (`:1661`, `#[cfg(windows)]`) | com `share_mode(0)` o `fichar` é impossível e a ficha ainda volta |
+| `a_poda_corta_a_mais_velha_e_poupa_a_ultima_chegada` (`:1741`) | a vítima é o carimbo menor |
+| `o_cache_de_fichas_para_no_teto_de_producao` (`:1801`) | 130 GGUFs reais param em 128 |
+| `a_assinatura_manda_na_ficha_guardada` (`:1847`) | tamanho novo = ficha nova; arquivo sumido = `None` |
+| `a_ficha_tocada_depois_e_a_que_sobrevive_a_poda` (`:1925`) | acerto repõe o carimbo |
+| `o_cinto_do_ponto_de_escrita_...` (`:1975`) | a chave batida por `descartar_ficha` é a que o roteador lê |
+| `o_acerto_na_cache_nao_reabre_o_peso` (`:2025`, `#[cfg(windows)]`) | com `share_mode(0)` o `fichar` é impossível e a ficha ainda volta |
 
 Invalidação se prova mudando **tamanho**, nunca só conteúdo: `Assinatura` é
 `(mtime, size)` e reescrita de mesmo tamanho dentro do tique do relógio devolve a mesma
@@ -106,7 +108,11 @@ como candidatos das duas falhas de um `cargo test --lib ficha` os testes
 `local::terminal::o_prazo_interrompe_o_comando_e_diz_que_interrompeu` e
 `ai::cabecalho::o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo`, e fechava o caso como
 "flake não explicado". Os dois são impossíveis naquela corrida: `cargo test --lib ficha -- --list`
-devolve **22** testes e nenhum dos dois nomes aparece — a substring `ficha` não
+devolveu **22** testes naquela lista — re-consultada nesta árvore em 2026-12-19 ela devolve **25**,
+e os três que entraram são `bancos::motor::mongo::tests::sem_a_parada_a_mesma_ficha_reclama_o_cadastro`,
+`conversas::testes::a_ficha_promete_ao_disco_as_chaves_que_a_tela_ler` e
+`registro::tests::um_veredicto_que_esta_ficha_nao_reconhece_mais_e_reportado`, nenhum deles um dos
+dois nomes citados — a substring `ficha` não
 ocorre neles, então foram filtrados fora. (Os nomes do doc também estavam trocados: as
 chaves reais levam o módulo `tests::`; `--exact` com o nome como ele foi escrito casa
 **0** testes — `test result: ok. 0 passed; 855 filtered out`.)
@@ -128,7 +134,7 @@ auditoria ativa dos 22 (cada teste lido junto da função que ele exercita) most
   `ai::router::tests::{candidato_sem_ficha_nao_afirma_que_cabe, sem_ficha_a_escolha_acontece_e_diz_que_nao_mediu}`,
   `ai::memoria::testes::a_nota_que_sai_da_pasta_sai_do_indice_e_da_ficha`,
   `ai::alojamento::testes::um_tipo_sem_conta_recusa_a_ficha_em_vez_de_pesar_meio_arquivo`,
-  `bancos::motor::postgres::tests::{a_ficha_leva_o_prazo_para_o_servidor, a_flag_de_tls_escolhe_o_modo_ssl_da_ficha, a_flag_nao_troca_o_que_a_ficha_aponta}`,
+  `bancos::motor::postgres::tests::{a_ficha_nao_leva_prazo_para_o_servidor, a_flag_de_tls_escolhe_o_modo_ssl_da_ficha, a_flag_nao_troca_o_que_a_ficha_aponta}`,
   `bancos::motor::mssql::tests::a_flag_nao_troca_o_endereco_da_ficha`. Apesar do nome,
   `a_ficha_nao_leva_prazo_para_o_servidor` (`bancos/motor/postgres.rs:779`) não abre socket nem
   lê relógio: confere que, sem prazo no cadastro, nenhuma `-c statement_timeout` entra na
@@ -148,14 +154,16 @@ auditoria ativa dos 22 (cada teste lido junto da função que ele exercita) most
   assinatura continuou igual: o teste não vale"`), que é o único modo de sobreviver ao tique
   cacheado de ~16 ms do NTFS.
 - **Ambiente — 0**: nenhum dos 22 pede `LOCALAPPDATA`, `AETHER_CASA`, rede ou servidor de
-  banco ouvindo. Os quatro que pedem ambiente no crate estão `#[ignore]`d e nomeados
-  (`ai/engine.rs:1223`, `ai/engine.rs:1237`, `bancos/motor/mssql.rs:775`).
+  banco ouvindo. À época eram quatro os que pediam ambiente e estavam `#[ignore]`d e
+  nomeados; hoje o crate tem 37 atributos `#[ignore]` — os mesmos três são
+  (`ai/engine.rs:1318`, `ai/engine.rs:1332`, `bancos/motor/mssql.rs:991`), e 19 dos 37
+  são os servidores vivos de `bancos/motor/vivo.rs`.
 - **Pulo silencioso — 0 nos 22**: nenhum tem `return` sem falha. Os que leem disco asserem
   sobre o disco (`o_cache_de_fichas_para_no_teto_de_producao` exige `is_some()` em cada um
   dos 130 pesos; `a_ficha_recusa_geometria_que_estoura_a_conta` usa `expect_err`), então
   fixture ilegível é vermelho, não verde mudo. O vício existe no crate, mas **fora** do
   filtro: `ai::cabecalho::tests::o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo`
-  (`ai/cabecalho.rs:1211`) sai com `return` quando `LOCALAPPDATA` não existe e faz `continue`
+  (`ai/cabecalho.rs:1219`) sai com `return` quando `LOCALAPPDATA` não existe e faz `continue`
   em cada arquivo cujo tamanho não bate com o publicado. Rodada 10× aqui, verde 10×, e a
   própria linha que ele imprime diz o alcance: **4 de 60** specs conferidos. O verde dele é
   evidência sobre 4 arquivos — com `LOCALAPPDATA` ausente, seria verde sobre zero, sem dizer
@@ -163,7 +171,8 @@ auditoria ativa dos 22 (cada teste lido junto da função que ele exercita) most
   tamanho nos outros 56.
 
 **O vermelho tem mecanismo, e ele está dentro dos 22.** `pasta_de_teste` em
-`ai/adaptadores.rs:514` montava a raiz como `temp/aether-adaptadores-<rotulo>` — **sem o
+`ai/adaptadores.rs:527` — número de hoje, porque a correção acrescentou linhas acima dela —
+montava a raiz como `temp/aether-adaptadores-<rotulo>` — **sem o
 pid**, ao contrário de `raiz_de_teste` (`ai/compactacao.rs:312`, `state.rs:1652`) e de
 `pasta_temporaria` (`mcp/instalador.rs:572`), que são por processo. Nove testes do módulo
 compartilhavam onze dessas pastas (`ficha`, `dora-alora`, `sem-tipo`, `descobrir`,
@@ -201,7 +210,7 @@ Repare na forma: **duas falhas, as duas fora de `state.rs`, as duas em `ai::adap
 — o retrato exato do que foi registrado sem explicação. Um processo isolado nunca acerta a
 janela; só o entrelaçamento de dois.
 
-**Corrigido na causa**, sem afrouxar nada: `ai/adaptadores.rs:514` passou a raiz a
+**Corrigido na causa**, sem afrouxar nada: `ai/adaptadores.rs:527-532` passou a raiz a
 `aether-adaptadores-<pid>-<rotulo>`, com `remove_dir_all` na **entrada** (resíduo de corrida
 abortada também não engana mais as contagens de `descobrir`), no padrão da casa; e o arquivo
 solto de `importar_recusa_o_que_nao_e_adaptador_e_apagar_recusa_o_que_nao_e_nosso`
@@ -216,7 +225,10 @@ $ cargo test --lib        # src-tauri, com ai/adaptadores.rs corrigido
 test result: ok. 843 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 6.97s
 ```
 
-Nenhum teste foi acrescentado nem retirado, então a régua da casa continua 843 / 0 / 12.
+Nenhum teste foi acrescentado nem retirado por aquela correção, então a régua dela continua
+843 / 0 / 12. Re-rodado nesta árvore em 2026-12-19, o `cargo test --lib` fecha em
+**1547 passed; 0 failed; 35 ignored** — os 304 a mais são de outros cantos do crate, e o filtro
+`ficha` dele devolve os 25 nomes ditos acima.
 
 O log daquela corrida de 2026-11-27 não existe mais, então a atribuição dos dois vermelhos
 históricos a este mecanismo é **reconstrução com o mecanismo demonstrado**, não registro. O
