@@ -3850,7 +3850,7 @@ contagens não são da mesma população.
 | `python scratch/_mede-distancia.py` | 128 → **111** fora da linha da promessa, **0** além da janela |
 | `python scratch/conserta-deriva.py` segunda passada | 0 a mover; 160 linhas lidas como já tocadas, 24 como já batentes |
 | `git status --porcelain` | 18 folhas de `docs/melhorias`, nenhum arquivo de fonte tocado |
-| `git diff --numstat` | 257 linhas acrescentadas, 125 cortadas nas dezoito folhas |
+| `git diff --numstat` | 267 linhas acrescentadas, 125 cortadas nas dezoito folhas — o numero do commit, relido depois de fechar o texto, porque a medicao anterior (257) envelheceu com as proprias linhas desta passagem |
 
 O censo de nomes sobrou de 1 094 para 1 099 porque esta passagem escreve ponteiros novos e o
 instrumento roda depois do texto entrar — é a mesma regra que a parte 15 registrou no item (7) dela.
