@@ -82,6 +82,11 @@ tem de vir de um log ou de uma medição desta máquina, com o comando que o pro
   erro imprime `arquivo:linha → fonte` para cada um, com a política a tomar. Uma
   trava que não pode recuperar sem deixar um payload pela metade tem de mudar de
   ordem ou de construção — não de regra; ver `docs/melhorias/CONTRATO.md`, C4.
+  A superfície de IPC tem uma travessa a mais: `commands.rs` não tem **nenhuma**
+  aquisição crua, então o guarda `contrato::testes::o_comando_nao_toca_em_trava_crua`
+  proíbe a agulha em si, e não só o panic depois dela — uma que engole o
+  envenenamento (`if let Ok(…) = …lock()`) responde vazio quando devia responder
+  quebrado, e a varredura de cima não a vê.
 - Ferramenta que o modelo pediu passa pelo gate. Não existe atalho de execução
   para o conector local: ele entra no mesmo cadastro que um servidor MCP.
 - Entrada nova no catálogo de modelos entra medida, não estimada: os bytes vêm do

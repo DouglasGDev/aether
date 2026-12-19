@@ -164,7 +164,7 @@ seguras que dereferenciam ponteiro viraram `unsafe`, a acusação subiu para **2
 
 A regra então mudou de instrumento em vez de ser calada:
 `contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito`
-(`contrato.rs:302`) varre todo `.rs` de `src`, recorta o bloco de teste com
+(`contrato.rs:376`) varre todo `.rs` de `src`, recorta o bloco de teste com
 `producao`, e para cada `pub unsafe fn` exige `# Segurança` no bloco contíguo de
 `///` acima da assinatura — subindo antes pelos atributos, porque um `#[inline]`
 entre o documento e a função é licença, não violação. O

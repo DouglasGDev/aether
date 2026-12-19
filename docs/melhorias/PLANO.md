@@ -1749,7 +1749,7 @@ subiu para **20** — as doze novas também têm a seção na linha de cima. A r
 de instrumento em vez de ser calada: o `#![allow(clippy::missing_safety_doc)]` fica nos
 dois arquivos de FFI (`ai/ggml/ffi.rs:24`, `voz/ffi.rs:14`) com o nome do substituto
 escrito no cabeçalho do módulo, e o substituto é o guarda
-`contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` (`contrato.rs:302`), que
+`contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` (`contrato.rs:376`), que
 recorta o bloco de teste com `producao` e exige `# Segurança` no bloco contíguo de `///`
 acima de cada `pub unsafe fn`, subindo antes pelos atributos. É a mesma forma do guarda de
 travas de `CONTRATO.md`, registrado lá como **C5**.
@@ -2676,15 +2676,15 @@ Os três EOF eram todos reais e nenhum era «mudou de número»: era **mudou de 
 
 | Folha | Citava | Real hoje |
 |---|---|---|
-| `PLANO.md:433` | `RichText.tsx:144-149` | `MarkdownParser.tsx:154-159` — os títulos `h1`…`h6` saíram do `RichText` num refactor anterior |
-| `PLANO.md:436` | `AppMenu.tsx:117`, `:142` | `AppMenu.tsx:63`, `:88` — o arquivo tem 115 linhas |
-| `I18N.md:96` | `BancadaDialog.tsx:141` | `BancadaDialog.tsx:84` — a chave `bancada.caso.{id}` na tela |
-| `I18N.md:95` | `bancada.rs:1043` | `bancada.rs:1063` — `:1043` hoje é o `#[cfg(test)]` do módulo |
-| `FRONT3.md:59` | `RuntimeDialog.tsx:20` | `RuntimeDialog.tsx:21` — `type Fase` |
-| `PLANO.md:223` | `mysql.rs:222` | `mysql.rs:227` — a função `ssl_do_dono` |
-| `KB.md:159-161` | `commands.rs:3402`, `:3430`, `:3448` | `:3407`, `:3435`, `:3453` — `base_escrever`, `base_apagar`, `base_fixar` |
-| `MCP.md:518`, `ROTA.md:814` | `commands.rs:776` | `commands.rs:781` — `opencode_perguntar` |
-| `ROTA.md:62` | `commands.rs:768` | `commands.rs:773` — `opencode_saida` |
+| `PLANO.md:433` | `RichText.tsx` (à época `:144-149`) | `MarkdownParser.tsx:154-159` — os títulos `h1`…`h6` saíram do `RichText` num refactor anterior |
+| `PLANO.md:436` | `AppMenu.tsx` (à época `:117`, `:142`) | `AppMenu.tsx:63`, `:88` — o arquivo tem 115 linhas |
+| `I18N.md:96` | `BancadaDialog.tsx` (à época `:141`) | `BancadaDialog.tsx:84` — a chave `bancada.caso.{id}` na tela |
+| `I18N.md:95` | `bancada.rs` (à época `:1043`) | `bancada.rs:1063` — `:1043` hoje é o `#[cfg(test)]` do módulo |
+| `FRONT3.md:59` | `RuntimeDialog.tsx` (à época `:20`) | `RuntimeDialog.tsx:21` — `type Fase` |
+| `PLANO.md:223` | `mysql.rs` (à época `:222`) | `mysql.rs:227` — a função `ssl_do_dono` |
+| `KB.md:159-161` | `commands.rs` (à época `:3402`, `:3430`, `:3448`) | `:3407`, `:3435`, `:3453` — `base_escrever`, `base_apagar`, `base_fixar` |
+| `MCP.md:518`, `ROTA.md:814` | `commands.rs` (à época `:776`) | `commands.rs:781` — `opencode_perguntar` |
+| `ROTA.md:62` | `commands.rs` (à época `:768`) | `commands.rs:773` — `opencode_saida` |
 
 Depois disso a classe EOF está **zerada** nas 26 folhas.
 
@@ -2715,8 +2715,8 @@ silêncio.
 
 Escrevi um proponente (`scratch/propoe-ponteiro.py`) que só sugere quando a âncora citada na frase
 aparece **uma vez** no alvo e a **±8 linhas** do número. De 141, propôs 8. Confrontei as 8 e **duas
-estavam erradas**: em `RuntimeDialog.tsx:20` a âncora achou a palavra `pesos` num comentário (`:23`),
-mas a frase fala das três fases (`:21`); em `mysql.rs:222` achou `with_root_certs` no comentário
+estavam erradas**: em `RuntimeDialog.tsx` (à época `:20`) a âncora achou a palavra `pesos` num comentário (`:23`),
+mas a frase fala das três fases (`:21`); em `mysql.rs` (à época `:222`) achou `with_root_certs` no comentário
 (`:230`), mas o rótulo do ponteiro é `ssl_do_dono`, a função (`:227`). Apliquei as outras seis — todas
 em definição de função conferida uma a uma — e corrigi as duas à mão.
 
@@ -2743,3 +2743,169 @@ existe e se a linha tem texto. Ponteiro que resolve para a linha errada do mesmo
 ainda são ambíguos (nomes escritos sem diretório com mais de um candidato no repo) seguem sem
 verificação nenhuma; a prefixação cobriu só `registro.rs`. (5) Não corrigi o estilo `../src-tauri/` de
 `CPU.md`: é quatro ponteiros e a escolha de como escrever o caminho é do dono da folha.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 8: o item que pedia decisão já tinha decidido (medido 2026-12-18)
+
+### Por que esta passada existe
+
+`CONC2.md:339` tinha um follow-up que dizia: «**`gate` envenenado** (6 sítios em
+`commands.rs`) — precisa de decisão de design: ou os comandos ganham `Result`
+(muda o shape lido pela interface), ou a trava passa a `parking_lot`/`Mutex` não
+envenenável. Não é escolha deste lote.» Fui tomar a decisão. A medição disse que
+ela não existe mais: as duas opções do item são escolhas *entre* formas de
+recuperar, e o código já recuperava por uma terceira.
+
+### O que a medição achou
+
+| Onde | O que está lá hoje |
+|---|---|
+| `src-tauri/src/commands.rs:223`, `:247`, `:252`, `:257`, `:262`, `:267` | os seis sítios, todos `crate::state::trava_estado(&state.gate)` |
+| `src-tauri/src/state.rs:32-34` | `memo.lock().unwrap_or_else(\|envenenado\| envenenado.into_inner())` — a «trava não envenenável» pedida, sem `parking_lot` no `Cargo.toml` |
+| `src-tauri/src/commands.rs` inteiro | **0** agulhas de `.lock()`, `.read()`, `.write()`, `.try_lock()` em 5 139 linhas; **44** aquisições pelos três helpers |
+| `CONTRIBUTING.md:71-82` | a política escrita, com a razão (comando síncrono na thread da janela: panic não devolve motivo à tela, fecha o aplicativo) |
+| `src-tauri/src/contrato.rs:264` | `trava_de_dado_puro_recupera_do_envenenamento` — varre todo `.rs` de `src` e falha em qualquer aquisição de produção que panicke |
+| `src-tauri/src/permissions/mod.rs:1080` | `lock_envenenado_nao_prende_a_chave_reservada` — envenena um `Mutex<PermissionGate>` de verdade com `catch_unwind` e exige que a chave em voo volte |
+
+Nenhuma das duas opções do item precisou ser escolhida. O shape lido pela
+interface não mudou, nenhum comando ganhou `Result`, e não entrou dependência
+nova: `into_inner` no helper da casa resolve o caso porque o payload do gate é
+escrito por atribuição inteira.
+
+### Por que o item viveu um mês, medido no git
+
+A folha não estava errada quando escreveu. `git log -S` das duas pontas:
+
+| Commit | Hora | O que fez |
+|---|---|---|
+| `a7d5f2d` (2026-11-20) | 15:51 | escreve `CONC2.md` com o follow-up «`gate` envenenado precisa de decisão de design» |
+| `1eadec8` (2026-11-20) | 17:51 | «A regra das travas vira teste: as 121 aquisições que panicam passam a recuperar» — é aqui que `trava_estado(&state.gate)` entra em `commands.rs` |
+
+Dois horas de diferença, cinco commits. A varredura que fechou o assunto tocou
+19 arquivos, incluindo 202 linhas novas em `docs/melhorias/CONTRATO.md` e 51 em
+`PLANO.md` — e **não abriu `CONC2.md`**. O defeito não foi ler errado: foi que
+follow-up mora na folha de quem o abriu, e quem resolve o assunto escreve na folha
+do próprio lote. Não existe índice de follow-up por assunto entre as 26 folhas,
+então uma frente que obedece a uma regra não passa pelas folhas que pediam a
+regra. Registro como achado para o dono; não inventei ferramenta para isto nesta
+passada — o preço de um índice é outra frente.
+
+### O que ainda não era conferido, e passou a ser
+
+A varredura de `contrato.rs:264` tem uma lacuna de forma: ela só marca a
+aquisição cujo `.lock()`/`.read()`/`.write()` é **seguido** de `expect`/`unwrap`.
+Isso é o que a política proíbe, mas não é o único jeito de errar. Uma forma que
+não panickeia e mente:
+
+```rust
+if let Ok(guarda) = state.gate.lock() { guarda.session_grants() } else { Vec::new() }
+```
+
+Com a trava envenenada isso devolve «nenhuma sessão liberada» — a tela recebe um
+vazio no lugar de um «não sei», que é exatamente a classe de defeito que estas
+folhas vêm nomeando. Contra essa forma não havia guarda nenhuma. Entrou
+`contrato::testes::o_comando_nao_toca_em_trava_crua` (`src-tauri/src/contrato.rs:332`):
+na produção de `commands.rs` não pode existir **nenhuma** das três agulhas, só as
+travessas pelos helpers, com piso de 40 usos medidos — sem o piso, um leitor que
+parou de ver o arquivo passa verde sobre o defeito que existe para impedir.
+
+### Gates
+
+Bateria H, corrida de `src-tauri/` com `python -u ../scratch/mut-gate.py`. O
+painel é o que `cargo test --lib contrato::testes::` cuspiu em cada caso — não o
+que o mutante «deveria» derrubar:
+
+| Caso | Mutação | Vermelhos | A varredura de cima? |
+|---|---|---|---|
+| H1 | `state.gate.lock().unwrap()` em `permission_mode` | `o_comando_nao_toca_em_trava_crua` + `trava_de_dado_puro_recupera_do_envenenamento` | vermelha também — as duas se sobrepõem onde devem |
+| H2 | `state.gate.lock().map(…).unwrap_or_default()` | `o_comando_nao_toca_em_trava_crua` **sozinho** | verde — é o caso que motivou o guarda |
+| H3 | aquisição em quatro linhas, `into_inner` embutido no comando | `o_comando_nao_toca_em_trava_crua` **sozinho** | verde — sem `expect`/`unwrap` depois da agulha |
+| H4 | caminho lido → `src/comandos.rs` | `o_comando_nao_toca_em_trava_crua` com «não li» | n/a |
+| H5 | contar só `trava_leitura`/`trava_escrita` | `o_comando_nao_toca_em_trava_crua` no piso de 40 | n/a |
+| H6 | `match state.gate.lock() { Ok(g) => g.mode(), Err(_) => AgentMode::Default }` | `o_comando_nao_toca_em_trava_crua` **sozinho** | verde — e aqui a trava quebrada devolve «modo Seguro»: um degrau de permissão que some calado |
+
+Saída 101 nos seis, `restaurado=True` em cada caso e `integridade final: True`;
+`git status` confirma que `commands.rs` não aparece modificado, que é a prova
+externa do byte por byte.
+
+Um caso precisou de refação: H3 saiu `ERRO DE COMPILAÇÃO` na primeira corrida
+porque `grant_session` pede `&mut self` e eu escrevi `let guardado` sem `mut`. Não
+registrei como vermelho — mutante que não compila não testa guarda nenhum — e a
+corrida foi refeita com o `mut`. É a mesma lição da parte 6: se o log diz «sem
+resultado», a corrida não aconteceu. H6 só existiu porque essa conta voltou: a primeira bateria tinha cinco casos e o
+comentário do guarda citava `if let Ok(…) = state.gate.lock()` enquanto a mutação
+que eu rodei foi `.map(…).unwrap_or_default()`. A forma descrita e a forma provada
+não eram a mesma, e faltava justamente o `match` com ramo `Err` — engolir sem
+nenhum encadeamento depois da agulha — que entrou como H6.
+
+`node scripts/chaves.mjs`: 664 chaves em 78 arquivos, 14 famílias em runtime, dois
+idiomas, tudo presente. `npx tsc --noEmit`: exit 0. `cargo test --lib`: **1546
+passaram, 0 falharam, 35 ignoradas** (1545 → 1546: o guarda novo).
+`cargo check --all-targets` com `touch src/contrato.rs` antes, para não sair do
+cache: **zero warnings**, com `Checking aether v0.1.0` impresso e 14,79 s.
+`npm run build`: ok em 919 ms, chunk de entrada **121 580 B** contra o teto de
+160 000 B. `python scratch/audita-ponteiros.py`: classe **EOF 0** nas 26 folhas.
+Nenhum `.rs` de produção mudou além de comentário de teste: o comportamento do
+aplicativo é o medido na parte 6.
+
+### A folha que descreve o apodrecimento apodreceu ao descrevê-lo
+
+Escrever esta frente é o experimento que a parte 7 pedia. Inserir 63 linhas em
+`contrato.rs` moveu para baixo tudo que estava depois de `:292`, e três folhas
+citavam `contrato.rs:302`: `CONTRATO.md:167`, `FFI.md:294`, `PLANO.md:1752`. Os
+três apontavam para `todo_unsafe_publico_tem_o_invariante_escrito`, que hoje está
+em `:376` — re-derivados pelo conteúdo, e a conta bate em duas etapas: 302 + 63 =
+365 quando o guarda entrou, 365 + 11 = 376 quando eu aumentei o comentário dele para
+caber a sexta mutação. A frente que re-derivou ponteiros quebrou ponteiros dela duas
+vezes, e só a varredura no fim avisa: re-derivar não é etapa de meio, é de fim.
+
+A parte 7, que termina afirmando «EOF no auditor: 0», criou **três EOF na própria
+tabela** ao listá-los: a coluna «Citava» escreve `RichText.tsx` com `:144-149`, e esse
+número não resolve mais — ele é o artefato descrito, não um ponteiro. Um número
+histórico dentro de uma tabela de antes-e-depois não tem de resolver, e o auditor
+não tem como saber disso. Ficou `` `RichText.tsx` (à época `:144-149`) `` nas três
+linhas, forma que quebra a adjacência `arquivo:NNN` e mantém o número legível.
+Depois disto a classe EOF voltou a zero — medida, não prometida.
+
+E a mesma folha que nomeia o defeito tinha ponteiro velho em outro lugar:
+`CONC2.md:118` citava `state.rs:30/36/42` para os três helpers, que hoje são
+`:32`, `:38`, `:44`. As linhas de 30 e 36 não estavam em branco nem além do fim —
+eram comentário de documento —, então o auditor não as vê; só a leitura da frase
+(«os três helpers») mostra que o alvo é a assinatura.
+
+Os 14 a mais tinham outra causa, e ela é a mais chata: **a seção que a parte 7
+escreveu para registrar o zero criou 14 defeitos**. A conta que a própria parte 7
+fechou em «144 em branco, 13 ausentes, 0 além do fim» tinha subido para 168 + 3 + 0
+quando cheguei aqui. O acréscimo estava todo nas linhas que a parte 7 acrescentou ao
+`PLANO.md`: a coluna «Citava» das suas tabelas e duas frases da prosa do proponente
+escrevem o nome do arquivo colado no número velho — números que a
+frente corrigiu *noutra folha* e deixou escritos aqui como testemunho. Não são
+ponteiros, são a peça de acusação, e o auditor não distingue os dois. Passei os oito
+lugares para a forma «arquivo» (à época «número»), que quebra a adjacência
+sem esconder o número, e a conta voltou exatamente a **157 (144 em branco + 13
+ausentes), com EOF 0**: o round-trip é a prova de que nada no resto da casa tinha
+apodrecido desde ontem — o que tinha apodrecido era o texto que media o apodrecimento.
+
+### ALEGADO, não medido
+
+(1) O guarda novo é de agulha textual: `Mutex::lock(&state.gate)`, um wrapper
+`fn gateDo(state) -> MutexGuard` definido noutro arquivo, ou um `.lock` escrito
+com espaço entre o ponto e o método não são vistos. A trava principal continua
+sendo a varredura de `contrato.rs:264` em todo o crate, que pega o panic inclusive
+quando o `.expect` cai na linha de baixo; esta é a guarda do arquivo superficial,
+e o que ela acrescenta é justamente a forma sem panic.
+(2) `.try_lock()` ficou fora das agulhas de propósito — `CONTRIBUTING.md:66-70`
+recomenda `try_lock` para o motor na thread da janela, e responder «o motor está
+ocupado» é resposta honesta. O piso de 40 usos também é escolha: medido 44, o piso
+deixa três de folga para uma frente adicionar um comando e ainda acusar um leitor
+que parou de ver o arquivo.
+(3) Não abri o aplicativo nativo nesta parte. Nada mudou em comportamento de
+runtime — entrou um teste de forma de fonte — e a janela continua coberta pelas
+medições da parte 6 (zero exceções, zero erros de log), não por esta.
+(4) O item da folha dizia «6 sítios»: conferi os seis que existem hoje em
+`commands.rs` e que a folha descrevia, por conteúdo de linha. Se a folha contava
+outros seis (de antes de algum refactor), isto não os cobre.
+(5) A cronologia do item vem de `git log -S` em dois commitos de 2026-11-20
+medidos acima, não de memória: a folha foi escrita duas horas antes da varredura
+que a resolvia. O que isso **não** prova é que nenhum outro sítio do crate ficou
+de fora da varredura por engano — conferi `commands.rs` e o `PermissionGate`, não
+as outras 25 folhas contra o fonte de hoje.

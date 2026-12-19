@@ -291,6 +291,80 @@ mod testes {
         );
     }
 
+    /// `CONC2.md` abriu um item que pedia «decisão de design» para o `gate`
+    /// envenenado: os comandos IPC travam `state.gate` e nenhum devolve `Result`,
+    /// então uma trava que panicava não respondia à tela — fechava a janela no
+    /// meio do clique. A decisão foi tomada, e é a de `CONTRIBUTING.md`:
+    /// `state::trava_estado` (`src/state.rs:32`) recupera o payload com
+    /// `into_inner`, os seis sítios do gate passam por ela, e a varredura de cima
+    /// proíbe aquisição que panicke em qualquer arquivo do crate. O que a
+    /// varredura de cima NÃO vê é a forma que engole o envenenamento em vez de
+    /// panicar: `if let Ok(guarda) = state.gate.lock()` responde «nenhuma sessão
+    /// liberada» com a trava quebrada, e isso é a mesma mentira com outra roupa —
+    /// a tela recebe um vazio em vez de um «não sei». Este guarda corta a raiz do
+    /// arquivo superficial: na produção de `commands.rs` não existe aquisição
+    /// crua de trava, nem no `gate` nem em outro estado; toda travessa passa por
+    /// um dos três helpers, e o piso de usos medidos prova que o leitor viu o
+    /// arquivo em vez de varrer o nada. A agulha é a lista `AQUISIÇÕES` da
+    /// varredura de cima: `.try_lock()` fica fora dela de propósito, porque um
+    /// comando pode perguntar sem bloquear e responder «está ocupado» — isso é
+    /// resposta honesta, não travas engolidas.
+    ///
+    /// Mutação provada (bateria H, seis casos, corrida de `src-tauri/`):
+    /// (1) `state.gate.lock().unwrap()` no comando `permission_mode` → vermelho
+    /// aqui **e** na varredura de cima, o que mostra que as duas se sobrepõem onde
+    /// têm de se sobrepor; (2) `state.gate.lock().map(…).unwrap_or_default()` →
+    /// vermelho só aqui: a varredura de cima procura panic depois da agulha e este
+    /// não panica, é a forma que ela deixa passar; (3) a aquisição aberta em quatro
+    /// linhas, com `.lock()` sozinho na de cima e `into_inner` embutido no comando
+    /// em vez de no helper → vermelho só aqui, que prova as duas afirmações do
+    /// guarda — a agulha não depende da linha vizinha, e a política mora num lugar
+    /// só; (4) o caminho lido trocado por `src/comandos.rs` → vermelho com «não
+    /// li», porque um leitor que não vê o arquivo não pode afirmar ausência de
+    /// defeito; (5) contar apenas `trava_leitura`/`trava_escrita` → vermelho no piso
+    /// de 40, que é o que impede (4) de virar verde por omissão; (6)
+    /// `match state.gate.lock() { Ok(g) => g.mode(), Err(_) => AgentMode::Default }`
+    /// → vermelho só aqui, e este é o pior dos casos: com a trava quebrada o comando
+    /// responde «modo Seguro» — um degrau de permissão que some calado, invisível à
+    /// varredura de cima porque não há panic nenhum. Nos seis o arquivo volta byte
+    /// por byte (sha256 antes e depois).
+    #[test]
+    fn o_comando_nao_toca_em_trava_crua() {
+        let alvo = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands.rs");
+        let Ok(texto) = fs::read_to_string(&alvo) else {
+            panic!("não li {alvo:?}: um guarda que não vê o arquivo passa verde sobre o defeito");
+        };
+        let mut crus = Vec::new();
+        let mut travessas = 0usize;
+        for (numero, linha) in producao(&texto) {
+            for agulha in AQUISIÇÕES {
+                if linha.contains(agulha) {
+                    crus.push(format!("commands.rs:{numero} → {}", linha.trim()));
+                }
+            }
+            if linha.contains("trava_estado(")
+                || linha.contains("trava_leitura(")
+                || linha.contains("trava_escrita(")
+            {
+                travessas += 1;
+            }
+        }
+        assert!(
+            travessas >= 40,
+            "o leitor achou só {travessas} aquisições pelos helpers em commands.rs, e a varredura \
+             de 2026-12-18 mediu 44: se ele parou de ver o arquivo, a ausência de trava crua \
+             não prova nada"
+        );
+        assert!(
+            crus.is_empty(),
+            "{} linhas de commands.rs adquirem trava por conta própria, contra a política de \
+             `state::trava_estado`. Uma que engole o envenenamento — `if let Ok(…) = …lock()` — \
+             responde vazio quando devia responder quebrado:\n{}",
+            crus.len(),
+            crus.join("\n")
+        );
+    }
+
     /// O `clippy::missing_safety_doc` só reconhece o cabeçalho `# Safety` em
     /// inglês, e este crate escreve o invariante do chamador em português, sob
     /// `# Segurança`: as vinte funções `pub unsafe` do FFI (`ai/ggml/ffi.rs`,

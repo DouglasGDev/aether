@@ -115,7 +115,9 @@ ela que impede o deadlock clássico e estava só em comentário de `acquire`.
   panic. `push` (`275`) e a leitura da conversa viva em `run_turn` (`582`) passam
   por elas, e os 10 sítios de `histórico envenenado` / 6 de `resumo envenenado`
   em `commands.rs` também.
-- `state::trava_estado` / `trava_leitura` / `trava_escrita` (`state.rs:30/36/42`):
+- `state::trava_estado` / `trava_leitura` / `trava_escrita` (`state.rs:32`, `:38`,
+  `:44` — a folha dizia `30/36/42`, que caiu em comentário de documento e linha
+  em branco: re-derivado em 2026-12-18):
   a mesma política para os dados de estado puro (`janela`, `acelerador`,
   `loaded_id`, `aplicados`, `geracao`, `adaptadores`, `downloads`, `fichas`,
   `config`, `pastas`, `runtime_job`).
@@ -334,9 +336,34 @@ só por `state.rs`), e o comando que o envolve já devolvia `Result<…, String>
    — que aparece no filtro `envenen` deste doc. Registro aqui porque a lista de
    A8 em `PLANO.md:206` cobria os dois lugares, e um deles saiu da minha mão por
    posse, não por decisão.
-2. **`gate` envenenado** (6 sítios em `commands.rs`) — precisa de decisão de
-   design: ou os comandos ganham `Result` (muda o shape lido pela interface), ou
-   a trava passa a `parking_lot`/`Mutex` não envenenável. Não é escolha deste lote.
+2. **`gate` envenenado** (6 sítios em `commands.rs`) — **fechado em 2026-12-18,
+   por medição e não por decisão nova: as duas opções do item já não eram as
+   únicas.** O código recuperava a trava desde antes deste doc: os seis sítios
+   (`commands.rs:223`, `:247`, `:252`, `:257`, `:262`, `:267`) chamam todos
+   `crate::state::trava_estado(&state.gate)`, e a função
+   (`state.rs:32-34`) é
+   `memo.lock().unwrap_or_else(|envenenado| envenenado.into_inner())` — a «trava
+   não envenenável» pedida, realizada no helper da casa, sem `parking_lot` no
+   `Cargo.toml` e sem `Result` novo na assinatura lida pela interface. Medido no
+   arquivo inteiro: **0** ocorrências de `.lock()`, `.read()`, `.write()` ou
+   `.try_lock()` em 5 139 linhas de `commands.rs`, contra **44** aquisições pelos
+   três helpers. A política está em `CONTRIBUTING.md:71-82`, é conferida em todo o
+   crate por `contrato::testes::trava_de_dado_puro_recupera_do_envenenamento`
+   (`contrato.rs:264`), e o `PermissionGate` já tinha teste próprio de
+   envenenamento — `permissions::tests::lock_envenenado_nao_prende_a_chave_reservada`
+   (`permissions/mod.rs:1080`), que quebra a trava de propósito com `catch_unwind`
+   e exige que a chave em voo volte. Ou seja: o item sobreviveu à decisão que o
+   resolvia, e nada aqui foi escolhido de novo.
+   - O que **não** havia era instrumento contra a forma que engole o
+     envenenamento em vez de panicar: `if let Ok(guarda) = state.gate.lock()`
+     responde «nenhuma sessão liberada» com a trava quebrada, e a varredura de cima
+     é cega a isso porque procura `expect`/`unwrap` depois da agulha. Entrou
+     `contrato::testes::o_comando_nao_toca_em_trava_crua` (`contrato.rs:332`), que
+     proíbe toda aquisição crua na produção de `commands.rs` e exige o piso de 40
+     aquisições pelos helpers para o leitor não passar verde sem ver o arquivo.
+     Bateria H, seis mutações, todas vermelhas, restauração byte a byte (sha256):
+     o painel da corrida está em `PLANO.md`, parte 8 — incluindo o caso em que só
+     este guarda falha e a varredura geral fica verde, que é a razão de ele existir.
 3. **Janela nova com turno em curso continua esperando o próximo carregamento**
    (`liberar_motor_para_janela` devolve `Ok(false)` e `ajustar` grava). É o
    comportamento de antes, tornado visível: `ai_status.janela` mostra a que o
