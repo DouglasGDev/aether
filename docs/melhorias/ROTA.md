@@ -59,7 +59,7 @@ anel de 40 linhas (`LINHAS_DA_SAIDA`, `opencode.rs:120`) que pertence à **máqu
 servidor: a pergunta «por que caiu» chega depois de o filho sair, quando o slot já está
 vazio. Ler não é opcional — tubo cheio trava o processo do outro lado.
 
-Sai pela tela por `opencode_saida` (`commands.rs:768`) → `api.opencodeSaida()` → o bloco
+Sai pela tela por `opencode_saida` (`commands.rs:773`) → `api.opencodeSaida()` → o bloco
 `.server-eco` da linha da rota (`ServerDialog.tsx:797`), com o rótulo `opencode.eco`.
 
 Medido no aplicativo real (CDP na janela, sem input sintético e sem captura): anel em **0** linhas
@@ -697,7 +697,7 @@ exceção medida: um `escrever_arquivo` de 47 s. Ou seja, o turno lento é soma 
 de app.
 
 **Não medido.** A rodada específica que ele perdeu: nada no registro guarda o motivo de parada de um
-turno que falhou — `acoes` é de chamada de ferramenta e de conclusão (`registro.rs:624`–`:643`,
+turno que falhou — `acoes` é de chamada de ferramenta e de conclusão (`src-tauri/src/registro.rs:624`–`:643`,
 `ponte.rs:1240`–`:1278`), e a `Medicao` só é emitida no `Done`, nunca na saída de erro. As cinco frases
 cobrem as formas que o fonte consegue distinguir; qual delas foi a daquele turno não tem como saber
 depois. Se acontecer de novo, a tela agora diz qual história foi.
@@ -811,7 +811,7 @@ poder ser impresso num panic sem perder o caso.
 
 O gateway do braço grátis escolhe o modelo ele mesmo, e oscila: na mesma máquina, no mesmo minuto, a
 pergunta direta à rota respondeu em **3 275 ms** com um parecer de três linhas
-(`opencode_perguntar`, `commands.rs:776`), e a volta do turno tinha morrido em **5 496 ms** com 404.
+(`opencode_perguntar`, `commands.rs:781`), e a volta do turno tinha morrido em **5 496 ms** com 404.
 Uma tentativa por turno é certa; **uma volta por tentativa** não era.
 
 **Correção.** `reserva_perguntada` (`commands.rs:2172`) com `TENTATIVAS_RESERVA = 2` (`:2158`) e
@@ -870,7 +870,7 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
 ### 14.7 O que fica aberto, dito com o número
 
 - **Nenhuma linha nova no ledger para a escalada.** Ela vive no cartão e no evento. Acrescentar uma
-  família de linha pediria mudança de esquema (`registro.rs:624-641`) e a folha de hoje não teria com
+  família de linha pediria mudança de esquema (`src-tauri/src/registro.rs:624-641`) e a folha de hoje não teria com
   que calibrar nada novo. Decisão, não esquecimento — o rastro de 3 recusas em fila (§14.2) já é
   suficiente para reconstruir a volta.
 - **A escada é de um turno, e a escada bate na porta uma vez.** `Atolar` (`ai/session.rs:425`)

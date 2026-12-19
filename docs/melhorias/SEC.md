@@ -300,7 +300,7 @@ O aplicativo não é dono do transporte, então a guarda fica no ponto onde o ef
   trava, para que duas entregas simultâneas não passem ambas pelo «não tem».
 - `mcp/execucao.rs:257-283` — o ramo `Ask` pendura por ela. Cópia não ganha cartão, não
   dispara evento, desamarra o `waiter` que ela mesma registrou (`:276`) e sai com o veredicto
-  novo `duplicada` (`registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
+  novo `duplicada` (`src-tauri/src/registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
 - Front acompanhou a palavra: `src/lib/types.ts:976`, `src/lib/display.ts:117`,
   `src/components/AcoesDialog.tsx:47`. A união fechada em TS é justamente o que fazia a
   compilação reclamar quando o núcleo acrescenta um veredicto — reclamou, e os três lugares

@@ -56,7 +56,7 @@ aplicar, limparFalta }`. O evento normalizado (`EventoJob`,
 | `terminou` | tira o trabalho da tela; com `erro`, escreve a falta |
 
 `F` é o vocabulário de quem chama, não uma enumeração global: `runtime` sabe de
-três fases (`RuntimeDialog.tsx:20`), `voz` de duas (`VozDialog.tsx:19`), o
+três fases (`RuntimeDialog.tsx:21`), `voz` de duas (`VozDialog.tsx:19`), o
 gerenciador tem a sua e ainda registra o nome do arquivo
 (`ModelManager.tsx:18`), a memória só tem `pesos` (`MemoriaDialog.tsx:68`).
 Juntar as quatro num enum só mentiria para duas delas; apagar o tipo deixaria

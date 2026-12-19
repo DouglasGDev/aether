@@ -515,7 +515,7 @@ objetivo do agente, ordem do canal, ordem da sessão (`canais/registro.rs:467-48
 
 **O portão que a app de pé corrigiu.** O botão do turno nasceu ligado a
 `rota?.situacao === "pronto"`. Premido com a rota assim, o comando recusou:
-`opencode_perguntar` (`commands.rs:776`, rota montada em `:800`) monta a rota com `state.opencode.rota`,
+`opencode_perguntar` (`commands.rs:781`, rota montada em `:800`) monta a rota com `state.opencode.rota`,
 e `rota()` → `rota_para()` exige o filho de pé (`ai/opencode.rs:2471-2494`).
 «Pronto» só diz que a cadeia foi conferida. O portão passou a
 `servindo === null` (`ServerDialog.tsx:900`), que é o que `recarregarRota`
@@ -1282,7 +1282,7 @@ guarda fica onde o efeito é decidido:
   para duas entregas simultâneas não passarem ambas pelo «não tem».
 - `mcp/execucao.rs:257-283` — o ramo `Ask` pendura por ela; a cópia não ganha cartão, não dispara
   evento, desamarra o próprio `waiter` e sai recusada com o veredicto novo `duplicada`
-  (`registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
+  (`src-tauri/src/registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
 
 `a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1066`) segura
 os dois lados da moeda: a cópia é recusada sem abrir ficha nem escrever duas vezes, **e** repetir

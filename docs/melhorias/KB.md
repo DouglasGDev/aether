@@ -156,9 +156,9 @@ Não há ferramenta de leitura na base de propósito: `buscar_memoria` já respo
 por nota desde o item 2, e duas portas para a mesma busca são duas políticas que
 um dia divergem. O que só esta porta faz é escrever.
 
-`base_escrever` (`commands.rs:3402`) calcula `nova` lendo os ids ANTES da escrita
-e sincroniza a pasta inteira depois; `base_apagar` (`commands.rs:3430`) sincroniza
-pela diferença; `base_fixar` (`commands.rs:3448`) recebe `fixada: bool` e escreve
+`base_escrever` (`commands.rs:3407`) calcula `nova` lendo os ids ANTES da escrita
+e sincroniza a pasta inteira depois; `base_apagar` (`commands.rs:3435`) sincroniza
+pela diferença; `base_fixar` (`commands.rs:3453`) recebe `fixada: bool` e escreve
 o marcador. Os censos: `o_catalogo_cobre_arquivos_memoria_base_resultados_terminal_sistema_aviso_e_painel`
 (`local/mod.rs:616`) e `escrever_na_base_e_o_dispatch_que_a_executa`
 (`local/mod.rs:975`).

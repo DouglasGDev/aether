@@ -220,7 +220,7 @@ o derrotam:
   `default-rustls-ring`, o mesmo `rustls` dos outros motores. A diferença que
   ficou e está escrita no código: as raízes do mysql são as embutidas do driver
   (pacote Mozilla), não as do Windows, porque `with_root_certs` não é público
-  (`ssl_do_dono`, `mysql.rs:222`) — e a tela diz isso (`bancos.dicaTlsMysql`,
+  (`ssl_do_dono`, `mysql.rs:227`) — e a tela diz isso (`bancos.dicaTlsMysql`,
   `pt-BR.json:1312`).
 - **A8** recovery de mutex envenenado — **fechado na produção, e é instrumento
   que diz isso, não conta de `grep`**: a regra passou a ser conferida crate a
@@ -430,10 +430,10 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   `<details>` já aberto de um turno para o outro — o resumo de um aparecia
   desenrolado dentro do de outro. Cada desenho nasce com a sua e a leva enquanto
   existir.
-- **Títulos reais** (`RichText.tsx:144-149`): `h1`…`h6` saíam todos com o mesmo
+- **Títulos reais** (`MarkdownParser.tsx:154-159`): `h1`…`h6` saíam todos com o mesmo
   visual. Agora cada nível tem a sua classe (`rich-titulo-1`…`rich-titulo-6`), e
   o que o modelo escreve como cabeçalho aparece como cabeçalho.
-- **Menu acessível** (`AppMenu.tsx:117`, `:142`): os botões de ícone só ganharam
+- **Menu acessível** (`AppMenu.tsx:63`, `:88`): os botões de ícone só ganharam
   `aria-label` — sem ele, leitor de tela anuncia botão vazio num menu que é a
   porta de onze telas de ajuste.
 - **Bancada sem estado próprio** (`BancadaDialog.tsx:6-13`): a folha era dona da
@@ -2651,3 +2651,95 @@ erro de console**, não que o dono viu o chip rubro. (2) As vistas conferidas po
 marca visual na aba do WebView importar, é outro trabalho. (4) Não rodei `npm ci` completo nem build
 de release; nada foi verificado em macOS/Linux, e `dist/` é gerado local. (5) A varredura de
 ponteiros cobriu só os dois arquivos que esta frente tocou; as demais folhas seguem sem auditoria.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 7: a varredura de ponteiros achou mais do que esta frente quebrou (medido 2026-12-18)
+
+### Por que esta passada existe
+
+A parte 6 teve de re-derivar 16 ponteiros porque inseriu linhas em `ToolCard.tsx` e
+`Conversation.tsx`. Cinco dos dezesseis já estavam errados **antes** da inserção. Isso não é azar de
+uma frente: é estado silencioso das folhas. Escrevi um auditor (`scratch/audita-ponteiros.py`) que lê
+cada `` `arquivo:NNN` `` das 26 folhas de `docs/melhorias`, resolve o alvo e classifica em **EOF**
+(linha além do fim), **VAZIO** (linha em branco), **AUSENTE** (nenhum arquivo do repo termina
+daquele caminho) e **AMBIGUO** (mais de um arquivo termina igual — o auditor *não escolhe*, ignora).
+
+### O auditor mentiu primeiro, e a amostra pegou
+
+A primeira versão resolvia `motor/mod.rs` pelo **nome do arquivo**, caía no primeiro `mod.rs` do walk
+e devolvia «o alvo tem 27 linhas» para ponteiros que estavam certos: 299 defeitos falsos, 24 só em
+`BANCOS.md`. Reescrevi por **sufixo de caminho**, com ambiguidade declarada em vez de chute. Contagem
+de ferramenta sem amostra a olho é rumor, e foi exatamente isso que aconteceu aqui.
+
+### O que foi corrigido nesta parte
+
+Os três EOF eram todos reais e nenhum era «mudou de número»: era **mudou de arquivo**.
+
+| Folha | Citava | Real hoje |
+|---|---|---|
+| `PLANO.md:433` | `RichText.tsx:144-149` | `MarkdownParser.tsx:154-159` — os títulos `h1`…`h6` saíram do `RichText` num refactor anterior |
+| `PLANO.md:436` | `AppMenu.tsx:117`, `:142` | `AppMenu.tsx:63`, `:88` — o arquivo tem 115 linhas |
+| `I18N.md:96` | `BancadaDialog.tsx:141` | `BancadaDialog.tsx:84` — a chave `bancada.caso.{id}` na tela |
+| `I18N.md:95` | `bancada.rs:1043` | `bancada.rs:1063` — `:1043` hoje é o `#[cfg(test)]` do módulo |
+| `FRONT3.md:59` | `RuntimeDialog.tsx:20` | `RuntimeDialog.tsx:21` — `type Fase` |
+| `PLANO.md:223` | `mysql.rs:222` | `mysql.rs:227` — a função `ssl_do_dono` |
+| `KB.md:159-161` | `commands.rs:3402`, `:3430`, `:3448` | `:3407`, `:3435`, `:3453` — `base_escrever`, `base_apagar`, `base_fixar` |
+| `MCP.md:518`, `ROTA.md:814` | `commands.rs:776` | `commands.rs:781` — `opencode_perguntar` |
+| `ROTA.md:62` | `commands.rs:768` | `commands.rs:773` — `opencode_saida` |
+
+Depois disso a classe EOF está **zerada** nas 26 folhas.
+
+### A ambiguidade que era esconderijo
+
+`FOLHA.md`, `ROTA.md`, `SEC.md` e `MCP.md` citavam `registro.rs` **sem diretório**, e existem dois:
+`src-tauri/src/registro.rs` (2205 linhas) e `src-tauri/src/canais/registro.rs` (605). O auditor não
+escolhe, então 46 ponteiros ficavam fora de qualquer verificação. Confrontei o conteúdo citado com os
+dois arquivos — `RAIZ` em `:81`, `pedaco` em `:488-491`, `LINHAS_SQL` em `:623-644`, `Veredicto` em
+`:124-140`, `TETO_LINHAS` em `:86` só existem no ledger raiz — e prefixei os 46 com o caminho certo.
+
+O efeito é o oposto de «melhorei os docs»: a conta de defeitos **subiu** de 145 para 157, porque 12
+ponteiros que estavam abrigados na ambiguidade apareceram em branco. Ambiguidade não é inocência, é
+silêncio.
+
+### Os AUSENTE são, quase todos, de fora do repo — e um é estilo
+
+| Caminho citado | Folha | Situação |
+|---|---|---|
+| `tauri-2.12.5/src/app.rs` | `MCP.md:141`, `PLANO.md:479` | fonte do upstream, citada de propósito |
+| `codemirror/state/dist/index.d.ts` | `IDE.md:634` | dependência |
+| `tds/codec/header.rs`, `client.rs`, `conn/mod.rs` | `BANCOS.md:1295,1280,1289` | internos de driver, citados de propósito |
+| `audit.py` (6 ponteiros) | `FOLHA.md:103,293-298` | o **ancestral** com que a folha compara o ledger; nunca foi arquivo do repo |
+| `intent.rs` | `MCP.md:408` | não verifiquei — pode ser upstream ou nome antigo |
+| `../src-tauri/src/ai/alojamento.rs`, `ai/engine.rs`, `ai/ggml/ffi.rs`, `bin/engine_probe.rs` | `CPU.md:601` e vizinhas | **só o prefixo está errado**: `../src-tauri/...` não resolve de `docs/melhorias` nem de `docs`, mas os quatro alvos existem (2114, 1405, 1398, 2328 linhas) |
+
+### As 144 linhas em branco, e por que não mexi nelas em lote
+
+Escrevi um proponente (`scratch/propoe-ponteiro.py`) que só sugere quando a âncora citada na frase
+aparece **uma vez** no alvo e a **±8 linhas** do número. De 141, propôs 8. Confrontei as 8 e **duas
+estavam erradas**: em `RuntimeDialog.tsx:20` a âncora achou a palavra `pesos` num comentário (`:23`),
+mas a frase fala das três fases (`:21`); em `mysql.rs:222` achou `with_root_certs` no comentário
+(`:230`), mas o rótulo do ponteiro é `ssl_do_dono`, a função (`:227`). Apliquei as outras seis — todas
+em definição de função conferida uma a uma — e corrigi as duas à mão.
+
+Reescrever 131 ponteiros por lote é o erro que a casa evita: o ponteiro tem de cair na linha que a
+frase descreve, e só quem lê a frase sabe disso. **Fica aberto, medido e listável**:
+`python scratch/audita-ponteiros.py -v` imprime a conta por folha; hoje são `PLANO.md` (26),
+`REDE.md` (20), `FOLHA.md` (19, dos quais 6 são o `audit.py` externo), `ROTA.md` (13),
+`MCP.md` (11). Por classe: **144 em branco, 13 ausentes, 0 além do fim**.
+
+### Gates
+
+Nada de código mudou nesta parte: só `docs/melhorias/*`. Depois dela, `cargo test --lib` **1545 / 0 /
+35**, `npx tsc --noEmit` exit 0, `cargo check --all-targets` zero warnings (compilação forçada, com
+`Checking aether` impresso), `npm run build` chunk de entrada 121 580 B ≤ 160 000 B,
+`scripts/chaves.mjs` ok. EOF no auditor: 0.
+
+### ALEGADO, não medido
+
+(1) Restam **144 ponteiros em branco** e eles continuam errados hoje; não inventei número sem ler a
+frase. (2) O auditor não julga se a linha apontada *descreve* o que o doc afirma — só se o alvo
+existe e se a linha tem texto. Ponteiro que resolve para a linha errada do mesmo arquivo passa nele.
+(3) `intent.rs` (`MCP.md:408`) e o `audit.py` de `FOLHA.md` **não tiveram histórico de git consultado**
+— a afirmação de que são externos é leitura do contexto da frase, não prova. (4) Os 159 ponteiros que
+ainda são ambíguos (nomes escritos sem diretório com mais de um candidato no repo) seguem sem
+verificação nenhuma; a prefixação cobriu só `registro.rs`. (5) Não corrigi o estilo `../src-tauri/` de
+`CPU.md`: é quatro ponteiros e a escolha de como escrever o caminho é do dono da folha.
