@@ -673,6 +673,48 @@ fn erro(e: tokio_postgres::Error) -> anyhow::Error {
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Tipo};
+    use crate::bancos::motor::Condicao;
+    use serde_json::json;
+
+    /// O valor do filtro é parâmetro ligado, nunca texto do WHERE. Um objeto com
+    /// chave `$` é a gramática do Mongo — o `filtro_de` deixa ele passar de
+    /// propósito porque a forma não é o perigo, o destino é — e a aspa com
+    /// `OR 1=1` é o clássico. Os dois têm de sair do texto e entrar em `params`.
+    ///
+    /// Esta é a defesa em profundidade que `docs/melhorias/SEC.md` pedia no
+    /// `filtro_de`. Medir mostrou que ela já mora na borda de cada motor: os
+    /// cinco SQL ligam o valor (`$n` aqui) e o Mongo recusa chave `$` em qualquer
+    /// profundidade em `json_para_bson`. Um corte genérico no `filtro_de` só
+    /// tiraria do usuário a busca por uma coluna JSON cujo conteúdo literal
+    /// começa com `$` — os DBRefs `{"$ref": …}`, por exemplo.
+    #[test]
+    fn o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql() {
+        let colunas = vec![("c".to_string(), "text".to_string())];
+        let filtro = vec![
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Igual,
+                valor: json!({ "$ne": null }),
+            },
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Contendo,
+                valor: json!("x' OR 1=1 --"),
+            },
+        ];
+        let mut params: Vec<String> = Vec::new();
+        let onde = onde_sql(&filtro, &colunas, &mut params, &mut 1)
+            .expect("as duas condições traduzem");
+        assert!(!onde.contains("$ne"), "o operador virou texto do WHERE: {onde}");
+        assert!(!onde.contains("OR 1=1"), "a aspa do modelo apareceu no texto: {onde}");
+        assert!(
+            onde.contains("$1") && onde.contains("$2"),
+            "sem as duas marcas não há parâmetro ligado: {onde}"
+        );
+        assert_eq!(params.len(), 2, "uma condição, um parâmetro");
+        assert_eq!(params[0], r#"{"$ne":null}"#, "o JSON tinha de chegar inteiro ao parâmetro");
+        assert_eq!(params[1], "%x' OR 1=1 --%", "o LIKE escapado tinha de vir no parâmetro");
+    }
 
     /// A escolha do canal sai da flag. O estado da ficha é legível de verdade
     /// (`Config::get_ssl_mode`), então isto mede o que o driver vai fazer, não

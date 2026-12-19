@@ -638,6 +638,40 @@ fn erro(e: mysql_async::Error) -> anyhow::Error {
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Tipo};
+    use crate::bancos::motor::Condicao;
+    use serde_json::json;
+
+    /// Mesma invariant do Postgres, na marca deste motor: o valor do filtro sai
+    /// por `?`, nunca pelo texto do WHERE. Objeto com chave `$` e aspa com
+    /// `OR 1=1` são as duas formas que um modelo improvisa; as duas têm de
+    /// chegar intactas a `params` e ausentes da statement.
+    #[test]
+    fn o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql() {
+        let colunas = vec![("c".to_string(), "json".to_string())];
+        let filtro = vec![
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Igual,
+                valor: json!({ "$ne": null }),
+            },
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Contendo,
+                valor: json!("x' OR 1=1 --"),
+            },
+        ];
+        let mut params: Vec<mysql_async::Value> = Vec::new();
+        let onde = onde_sql(&filtro, &colunas, &mut params).expect("as duas condições traduzem");
+        assert!(!onde.contains("$ne"), "o operador virou texto do WHERE: {onde}");
+        assert!(!onde.contains("OR 1=1"), "a aspa do modelo apareceu no texto: {onde}");
+        assert_eq!(onde.matches('?').count(), 2, "cada condição deixa uma marca: {onde}");
+        let ligado = |i: usize| match &params[i] {
+            mysql_async::Value::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            outro => panic!("o filtro tinha de ligar texto, veio {outro:?}"),
+        };
+        assert_eq!(ligado(0), r#"{"$ne":null}"#, "o JSON tinha de chegar inteiro ao parâmetro");
+        assert_eq!(ligado(1), "%x' OR 1=1 --%", "o LIKE escapado tinha de vir no parâmetro");
+    }
 
     /// O agendador é um só no processo, e nenhum motor pode montar o seu: a
     /// régua é o texto dos próprios arquivos, porque um runtime por chamada é

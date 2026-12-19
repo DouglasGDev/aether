@@ -711,7 +711,7 @@ pub fn mover(args: &Map<String, Value>, pastas: &Pastas) -> Result<Saida> {
     // destino fora da concessão mascararia o verdadeiro motivo.
     if pastas.raizes.contains(&origem) {
         bail!(tr(
-            "erros.raizProtegida",
+            "erros.raizProtegidaMover",
             &[("caminho", &origem.display().to_string())]
         ));
     }
@@ -1302,7 +1302,12 @@ mod tests {
             .join(format!("aether-arq-raiz-renomeada-{}", std::process::id()));
         let erro = mover(&args(json!({"origem": raiz, "destino": destino})), &pastas)
             .expect_err("a raiz concedida não se renomeia");
-        assert!(erro.to_string().contains("pasta concedida"), "{erro}");
+        // A palavra importa: herdar o texto de `apagar` diria à pessoa que o
+        // aplicativo se recusou a apagar algo que ninguém pediu para apagar.
+        let texto = erro.to_string();
+        assert!(texto.contains("pasta concedida"), "{erro}");
+        assert!(texto.contains("renomeada"), "{erro}");
+        assert!(!texto.contains("apagada"), "o mover vestiu a mensagem do apagar: {erro}");
         assert!(raiz.exists());
         assert!(!destino.exists());
         limpar(&raiz);

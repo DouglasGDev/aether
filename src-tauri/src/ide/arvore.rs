@@ -334,7 +334,7 @@ pub fn renomear(pastas: &Pastas, de: &str, para_nome: &str) -> Result<Gravado> {
     // A raiz concedida é a permissão, não um arquivo nela: renomeá-la pela
     // árvore revogaria o acesso por dentro, sem o dono ter dito.
     if pastas.raizes.contains(&origem) {
-        bail!(tr("erros.raizProtegida", &[("caminho", &origem.display().to_string())]));
+        bail!(tr("erros.raizProtegidaMover", &[("caminho", &origem.display().to_string())]));
     }
     // Trocar de nome é escrever na pasta: o nome novo nasce ao lado do velho,
     // então guardar um lado guarda os dois.
@@ -727,12 +727,23 @@ mod testes {
         std::fs::remove_dir_all(&raiz).ok();
     }
 
+    /// A raiz concedida é a permissão, não conteúdo: nem muda de nome, nem sai
+    /// da árvore. Cada recusa fala o verbo da própria operação — um `renomear`
+    /// que responde "não pode ser apagada" manda a pessoa procurar um botão de
+    /// apagar que ela nunca apertou.
     #[test]
     fn a_raiz_do_projeto_nao_sai_nem_muda_de_nome_pela_arvore() {
         let (raiz, pastas) = cenario("raiz");
         let pedido = raiz.display().to_string();
-        assert!(renomear(&pastas, &pedido, "outra-coisa").is_err(), "renomear a raiz revogaria a permissão por dentro");
-        assert!(apagar(&pastas, &pedido, true).is_err());
+        let nome = renomear(&pastas, &pedido, "outra-coisa")
+            .expect_err("renomear a raiz revogaria a permissão por dentro")
+            .to_string();
+        assert!(nome.contains("renomeada"), "{nome}");
+        assert!(!nome.contains("apagada"), "o renomear vestiu a mensagem do apagar: {nome}");
+        let apaga = apagar(&pastas, &pedido, true)
+            .expect_err("apagar a raiz revogaria a permissão por dentro")
+            .to_string();
+        assert!(apaga.contains("apagada"), "{apaga}");
         assert!(raiz.is_dir());
         std::fs::remove_dir_all(&raiz).ok();
     }

@@ -562,6 +562,7 @@ mod tests {
     use super::*;
     use crate::bancos::config::{Tipo, conexao_de_teste};
     use crate::bancos::motor::Condicao;
+    use serde_json::json;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -838,6 +839,39 @@ mod tests {
         );
         drop(motor);
         std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    /// O mesmo par de payloads dos outros motores, para a regra não ficar
+    /// incompleta: com SQLite o objeto com `$` nem precisa virar texto aqui —
+    /// vai clonado para `params` e `json_para_sqlite` é que o serializa JSON
+    /// depois. O WHERE vê duas marcas `?` e nada do que o modelo escreveu.
+    #[test]
+    fn o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql() {
+        let colunas = vec![("c".to_string(), "text".to_string())];
+        let filtro = vec![
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Igual,
+                valor: json!({ "$ne": null }),
+            },
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Contendo,
+                valor: json!("x' OR 1=1 --"),
+            },
+        ];
+        let mut params: Vec<Value> = Vec::new();
+        let onde = Sqlite::where_sql(&filtro, &colunas, &mut params)
+            .expect("as duas condições traduzem");
+        assert!(!onde.contains("$ne"), "o operador virou texto do WHERE: {onde}");
+        assert!(!onde.contains("OR 1=1"), "a aspa do modelo apareceu no texto: {onde}");
+        assert_eq!(onde.matches('?').count(), 2, "cada condição deixa uma marca: {onde}");
+        assert_eq!(params[0], json!({ "$ne": null }), "o objeto tinha de chegar inteiro ao parâmetro");
+        assert_eq!(
+            params[1],
+            Value::String("%x' OR 1=1 --%".into()),
+            "o LIKE escapado tinha de vir no parâmetro"
+        );
     }
 
     /// Filtro e ordem cabem na mesma viagem, com o valor ligado como parâmetro:

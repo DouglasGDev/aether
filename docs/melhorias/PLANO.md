@@ -2423,3 +2423,93 @@ caminho com barra normal — não se provou que ele passa num checkout em outro 
 
 
 
+
+---
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 5: a defesa em profundidade já morava na borda (medido 2026-12-18)
+
+### O pedido
+
+Continuar a fila. A entrada era o follow-up 1 de `SEC.md`: pôr uma recusa genérica de chave
+`$` no `filtro_de` (`bancos/motor/mod.rs:432`), "defesa em profundidade para todos os motores".
+A frente foi aberta com o reconhecimento já feito — `filtro_de` deixa `{"$ne": null}` passar pelo
+ramo `outro => (Comparacao::Igual, …)` (`mod.rs:476`) e `mongo.rs:1046`/`:1048` provam que isso é
+contrato, não descuido.
+
+### O que a leitura decidiu
+
+Antes de escrever a recusa, mediu-se o destino do valor em cada motor. Os cinco SQL ligam o valor
+por marcador e nunca o interpolam: Postgres `$n` (`postgres.rs:437-439`), MySQL `?`
+(`mysql.rs:172-173`, `:185-186`), TDS `@Pn` (`mssql.rs:189-191`, `:203-205`), Oracle `:n`
+(`oracle.rs:391-397` com `marca_com_valor:331`), SQLite `?` (`sqlite.rs:204-205`, `:215-216`). O
+Mongo, único onde `$` tem gramática, recusa chave `$` em qualquer profundidade em `json_para_bson`
+(`mongo.rs:212-221`, o `bail` em `:216`). Os nomes de coluna não são escapados: são conferidos no
+schema que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:171-178`, `oracle.rs:320-326`),
+o que também fecha a porta do byte nulo no identificador — porta que eu suspeito sem ter medido antes.
+
+A recusa genérica, então, não fecharia nada e custaria capacidade: buscar uma coluna JSON cujo
+conteúdo literal começa com `$` (DBRefs `{"$ref": …}`) deixaria de funcionar, e `mongo.rs:1046` e
+`:1048` teriam de ser invertidas. Foi rejeitada com essa razão escrita, não silenciada.
+
+### O que entrou no lugar
+
+Cinco testes de mesmo nome, `o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql`, um por motor, que
+mandam `{"$ne": null}` como valor de igualdade e `x' OR 1=1 --` no `LIKE` e exigem os dois payloads
+em `params` e ausentes do WHERE. A invariant fica presa onde ela vale — na borda de cada motor —,
+e um motor novo que interpolar o valor cai no próprio teste quando for escrito.
+
+**Prova de mutação, dez casos, todos vermelhos e todos restaurados byte-idênticos (sha256):**
+interolar o valor no texto do `igual` de cada motor (M1 postgres `:439`, M3 mysql `:186`, M5 mssql
+`:205`, M7 oracle `:385`) e no do `like` (M2 postgres `:425`, M4 mysql `:173`, M6 mssql `:191`,
+M8 oracle `:397`, M9/M10 sqlite `:204`/`:215`). Cada mutação derrubou exatamente um teste — o do
+motor mexido —, o que também prova que os cinco não estão se cobrindo por tabela.
+
+### O achado que virou entrega
+
+Procurando a chave de erro do follow-up 2, mediu-se que a recusa do `$` grafa
+`erros.bancoCampoInvalido` (`mongo.rs:216`) e não `bancoColunaInexistente`, como a `SEC.md` dizia em
+dois lugares; `bancoColunaInexistente` não aparece uma vez sequer em `mongo.rs`. A sugestão de criar
+`erros.bancoOperadorProibido` foi retirada — a redação existente já é a certa, e a chave sugerida tem
+0 ocorrências no fonte e nos catálogos.
+
+A outra metade era verdadeira e estava errada na tela: `erros.raizProtegida` diz "não pode ser
+**apagada** por dentro" e servia também ao `mover` (`local/arquivos.rs:714`) e ao `renomear`
+(`ide/arvore.rs:337`) — o modelo recebia uma frase sobre apagamento para uma operação que ninguém
+pediu. Entrou `erros.raizProtegidaMover` nos dois catálogos, os dois sites acima passaram a usá-la,
+e as duas recusas de apagar ficaram como estavam (`local/arquivos.rs:760`, `ide/arvore.rs:387`). Os
+testes agora cobram o verbo: `mover_a_propria_raiz_concedida_e_recusado` e
+`a_raiz_do_projeto_nao_sai_nem_muda_de_nome_pela_arvore`. Mutações R1 (mover volta à chave velha) e
+R2 (renomear volta) ficaram vermelhas; R3, a chave só num catálogo, derrubou três testes do `idiomas`
+("en-US não traduz", "chaves pedidas pelo código sem texto em algum idioma", "no entry found for
+key") — a paridade está guardada por teste, não por costume.
+
+### O acidente próprio, registrado
+
+A primeira bateria de mutações foi lançada em segundo plano com `| tail -60`, que segura o buffer:
+o arquivo de saída veio vazio e eu lancei uma segunda cópia. As duas disputaram o lock do cargo e os
+mesmos arquivos. A segunda terminou com `restaurado identico: False` em dois casos — foi isso que me
+fez olhar o tree em vez de confiar no log — e havia de fato **um mutante vivo** em `mysql.rs:173`
+(`LIKE '%{escapado}%'` no lugar de `LIKE ?`). Restaurei a linha, conferi com `git diff -U0` que os
+quatro motores só têm adições dentro de `mod tests`, e refiz a bateria com instância única e saída
+sem filtro. Os números deste documento são da reza limpa. A regra que aprendi: bateria de mutação
+não vai para segundo plano com saída em `tail`, e nenhuma segunda cópia antes de a primeira morrer.
+
+### Gates
+
+`cargo test --lib` **1544 passaram, 0 falharam, 35 ignoradas** (1539 → 1544: os cinco testes novos);
+`cargo check --all-targets` **zero warnings**; `npm run build` **ok em 990 ms**, chunk de entrada
+121 487 B contra o teto de 160 000 B, com o `scripts/chaves.mjs` rodando primeiro e aceitando a chave
+nova nos dois catálogos.
+
+### ALEGADO, não medido
+
+(1) **Nenhuma conexão real de banco.** Os cinco testes provem que o *construtor de texto* do WHERE
+não interpola o valor; não provem que `mysql_async`, `tiberius` ou `oracledb` liguem aquilo como
+parâmetro no fio — isso é contrato do driver, e um driver que formatsse o marcador no cliente
+continuaria invisível aqui. (2) A nova frase do `mover` não foi vista na tela: a suíte compara o
+texto, e o aplicativo real com um `mover` recusado não foi rodado nesta passada. (3) O texto em
+inglês ("can't be renamed or moved from within") não foi revisado por ninguém além de mim. (4) A
+recusa genérica do `$` continua **aberta como decisão do dono**, não como dever técnico: se um dia
+um motor concatenar valor, os cinco testes novos caem primeiro, e aí a régua do `filtro_de` passa a
+ser desejável. (5) O follow-up 3 (TLS opt-in de mssql/postgres) e o 4 (symlink em `listar`) não
+foram tocados nesta frente.

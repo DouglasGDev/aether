@@ -1539,6 +1539,7 @@
     "semPastas": "no folder was granted; grant a folder before touching files",
     "foraDasPastas": "{caminho} is outside the granted folders",
     "raizProtegida": "{caminho} is a granted folder and can't be deleted from within",
+    "raizProtegidaMover": "{caminho} is a granted folder and can't be renamed or moved from within",
     "raizDoAplicativo": "{caminho} is Aether's own project: the app doesn't edit the code it runs from",
     "caminhoVazio": "enter a path",
     "caminhoInvalido": "this path can't be opened by the engine: {caminho}",

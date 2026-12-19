@@ -721,7 +721,41 @@ impl Motor for Oracle {
 mod tests {
     use super::*;
     use crate::bancos::config::{conexao_de_teste, Tipo};
+    use crate::bancos::motor::Condicao;
     use serde_json::json;
+
+    /// Mesma invariant dos outros motores, na marca deste: `:n` no texto e o
+    /// valor em `params`. O payload entra como texto porque `valor_texto` recusa
+    /// objeto neste motor — outra porta, não esta. O que se prova é que nem o
+    /// `$` nem a aspa chegam à statement.
+    #[test]
+    fn o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql() {
+        let schema = vec![("C".to_string(), "VARCHAR2".to_string())];
+        let filtro = vec![
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Igual,
+                valor: json!(r#"{"$ne":null}"#),
+            },
+            Condicao {
+                coluna: "c".into(),
+                comparacao: Comparacao::Contendo,
+                valor: json!("x' OR 1=1 --"),
+            },
+        ];
+        let mut params: Vec<String> = Vec::new();
+        let onde = Oracle::onde_sql(&filtro, &schema, &mut params)
+            .expect("as duas condições traduzem");
+        assert!(!onde.contains("$ne"), "o operador virou texto do WHERE: {onde}");
+        assert!(!onde.contains("OR 1=1"), "a aspa do modelo apareceu no texto: {onde}");
+        assert!(
+            onde.contains(":1") && onde.contains(":2"),
+            "sem as duas marcas não há parâmetro ligado: {onde}"
+        );
+        assert_eq!(params.len(), 2, "uma condição, um parâmetro");
+        assert_eq!(params[0], r#"{"$ne":null}"#, "o valor tinha de chegar inteiro ao parâmetro");
+        assert_eq!(params[1], r"%x' OR 1=1 --%", "o LIKE escapado tinha de vir no parâmetro");
+    }
 
     /// O nome da ordem continua sendo conferido no schema real; texto de SQL
     /// não vira coluna, e o erro ajuda o modelo a corrigir a chamada.

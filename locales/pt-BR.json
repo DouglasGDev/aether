@@ -1539,6 +1539,7 @@
     "semPastas": "nenhuma pasta foi concedida; conceda uma pasta antes de mexer em arquivos",
     "foraDasPastas": "{caminho} está fora das pastas concedidas",
     "raizProtegida": "{caminho} é uma pasta concedida e não pode ser apagada por dentro",
+    "raizProtegidaMover": "{caminho} é uma pasta concedida e não pode ser renomeada nem movida por dentro",
     "raizDoAplicativo": "{caminho} é o projeto do próprio Aether: o aplicativo não edita o código de onde ele roda",
     "caminhoVazio": "informe um caminho",
     "caminhoInvalido": "este caminho não pode ser aberto no motor: {caminho}",

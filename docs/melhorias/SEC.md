@@ -146,20 +146,24 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
 - `sqlite.rs:418` (lido): os demais motores ligam objeto como texto JSON
   parametrizado (`outro.to_string()`), sem semântica de operador — o defeito é
   específico do Mongo; nada a fazer nos outros motores.
-- `conferir_campo` (`mongo.rs:36-42`) já recusava `$` no NÍVEL DE CIMA com
-  `erros.bancoColunaInexistente`; a recusa nova segue o mesmo padrão de erro.
+- `conferir_campo` (`mongo.rs:46-52`) já recusava `$` no NÍVEL DE CIMA, e com
+  `erros.bancoCampoInvalido` — não com `bancoColunaInexistente`, como este
+  documento dizia antes da recontagem de 2026-12-18; as três réguas mongo
+  (`conferir_campo:49`, `conferir_caminho:68`, `conferir_caminho_de_campo:83`)
+  grafam a mesma chave, e a recusa nova seguiu o mesmo padrão.
 
 ### O que mudou
 
-- `mongo.rs:120-150` — `json_para_bson` agora devolve `Result<Bson>` e recusa
+- `mongo.rs:193-223` — `json_para_bson` agora devolve `Result<Bson>` e recusa
   chave com `$` inicial em QUALQUER profundidade (objetos aninhados e dentro de
-  arrays), com erro real nomeando a chave (`erros.bancoColunaInexistente`,
-  mesma chave que `conferir_campo` já usa para `$`). Operadores legítimos que o
+  arrays), com erro real nomeando a chave (`erros.bancoCampoInvalido`, a mesma
+  chave que as três réguas de nome já usam). Operadores legítimos que o
   próprio motor constrói (`$ne`, `$gt`, `$regex` em `filtro_bson`) não passam
   por `json_para_bson` — continuam funcionando.
-- Propagação do `?` em todos os call sites: `filtro_bson` (`:85,:92,:111`),
-  ramo Array (`:131`, `collect::<Result<Vec<_>>>()?`), `documento_de` (`:171`)
-  e `atualizar` (`:440`). Grep conferiu que não sobrou chamada sem `?`.
+- Propagação do `?` em todos os call sites, recontados em 2026-12-18:
+  `filtro_bson` (`:158`, `:165`, `:184`), ramo Array (`:204`,
+  `collect::<Result<Vec<_>>>()?`), `documento_de` (`:244`) e `atualizar`
+  (`:616`). Grep conferiu que não sobrou chamada sem `?`.
 
 ### Testes vermelho-primeiro (módulo `tests` novo — o arquivo não tinha)
 
@@ -180,9 +184,13 @@ Nenhuma chave nova (o detector não emite string; o re-prompt usa o fluxo existe
 
 ### i18n
 
-Nenhuma chave nova. Reuso: `erros.bancoColunaInexistente` ("a tabela não tem a
-coluna {coluna}"), o mesmo padrão que `conferir_campo` já aplica a nomes `$`.
-A redação não é perfeita para um valor aninhado (ver follow-up opcional abaixo).
+Nenhuma chave nova — e a reuso correta é `erros.bancoCampoInvalido`
+("o campo {coluna} não é um identificador válido neste banco"), grafada em
+`mongo.rs:216` e já usada por `conferir_campo` (`:49`), `conferir_caminho`
+(`:68`) e `conferir_caminho_de_campo` (`:83`). O texto estava errado aqui antes
+da recontagem de 2026-12-18, que apontava `bancoColunaInexistente`; essa chave não
+aparece uma vez sequer em `mongo.rs`. A redação serve o valor aninhado, então o
+follow-up opcional abaixo foi retirado.
 
 ---
 
@@ -431,23 +439,64 @@ para outro contexto —
   chave `erros.raizProtegidaMover`,
   pt-BR: `"{caminho} é uma pasta concedida e não pode ser renomeada por dentro"`,
   en-US: `"{caminho} is a granted folder and can't be renamed from within"`.
-- `erros.bancoColunaInexistente` diz "a tabela não tem a coluna {coluna}";
-  agora também nomeia chave `$` recusada em valor. Se quiser texto próprio:
-  chave `erros.bancoOperadorProibido`,
-  pt-BR: `"chave iniciada por $ é operador do banco e não entra como valor: {coluna}"`,
-  en-US: `"a key starting with $ is a database operator and is not accepted as a value: {coluna}"`.
+- ~~`erros.bancoColunaInexistente` diz "a tabela não tem a coluna {coluna}";
+  agora também nomeia chave `$` recusada em valor.~~ **Medido em 2026-12-18:
+  isso não acontece.** A recusa do `$` grafa `erros.bancoCampoInvalido`
+  (`mongo.rs:216`), cujo texto já é "o campo {coluna} não é um identificador
+  válido neste banco" — calibrado para o caso desde o princípio. A chave
+  sugerida tem **0 ocorrências** no fonte e nos dois catálogos; criá-la enterraria
+  duas linhas mortas em `locales/` para resolver um problema que o fonte não tem.
+  Sugestão retirada.
 Sem essas chaves o comportamento já é correto e a recusa é real; ficam como
 sugestão de clareza, não como dependência.
 
 ## Follow-ups deixados
 
-1. **`motor/mod.rs` `filtro_de`** (arquivo fora desta frente): objeto de uma
-   chave sem `"op"` já é recusado lá; o de 2+ chaves chega como igualdade e
-   agora é contido pelo `json_para_bson`. Uma recusa genérica de chave `$` no
-   `filtro_de` daria defesa em profundidade para todos os motores, mas não é
-   necessária para fechar este defeito (os outros motores parametrizam objeto
-   como texto — `sqlite.rs:418` lido). Registrado como recomendação.
-2. **Redação das chaves reusadas** (opcional, acima).
+1. **`motor/mod.rs` `filtro_de`** — **medido e encerrado em 2026-12-18 sem
+   mudar o `filtro_de`.** A recomendação era uma recusa genérica de chave `$`
+   ali, "defesa em profundidade para todos os motores". Ler os cinco motores
+   mostrou o porquê de ela não dever existir:
+   - o valor do filtro nunca entra no texto da statement em motor nenhum —
+     Postgres `$n` (`postgres.rs:437-439`), MySQL `?` (`mysql.rs:172-173`,
+     `:185-186`), TDS `@Pn` (`mssql.rs:189-191`, `:203-205`), Oracle `:n`
+     (`oracle.rs:391-397`, `marca_com_valor:331`), SQLite `?`
+     (`sqlite.rs:204-205`, `:215-216`);
+   - o Mongo, o único onde `$` tem gramática, recusa chave `$` em QUALQUER
+     profundidade em `json_para_bson` (`mongo.rs:212-221`, o `bail` em `:216`),
+     testado em `mongo.rs:1033-1036` e `:1045`;
+   - os nomes de coluna não são citados e escapados: são **conferidos no schema
+     real** que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:171-178`,
+     `oracle.rs:320-326`), então identificador malformado — inclusive com byte
+     nulo — morre antes de virar texto.
+   Recusar `$` no `filtro_de` não fecharia porta nenhuma e custaria capacidade
+   real: filtrar uma coluna JSON cujo conteúdo literal começa com `$` (DBRefs
+   `{"$ref": …}`) deixaria de funcionar, e duas assertivas que já existem teriam
+   de ser invertidas — `mongo.rs:1046` e `:1048` provem que o transportador
+   transporta e o motor decide; a terceira do mesmo teste (`:1060`) usa objeto
+   sem `$` e sobreviveria.
+   **No lugar da recusa, a invariant ficou presa por teste**: cinco testes de
+   mesmo nome, `o_valor_do_filtro_e_parametro_e_nunca_texto_da_sql`, um por motor,
+   que mandam `{"$ne": null}` como valor e `x' OR 1=1 --` no `LIKE` e exigem que
+   os dois payloads apareçam em `params` e nenhum no WHERE. Prova de mutação:
+   dez mutações (interolar o valor no texto dos cinco `igual` + dos cinco `like`)
+   ficaram vermelhas uma a uma, cada uma só no motor que se mexeu, e o fonte foi
+   restaurado byte-idêntico (sha256) em todas. Números do gate desta medição:
+   `cargo test --lib` 1544/0/35, `cargo check --all-targets` zero warnings,
+   `npm run build` ok.
+2. **Redação das chaves reusadas** — resolvido em 2026-12-18, metade ao contrário
+   do que esta seção dizia. (a) A do banco não existia: a recusa do `$` grafa
+   `erros.bancoCampoInvalido`, não `bancoColunaInexistente`, e o texto dela já é
+   o certo; a chave sugerida `bancoOperadorProibido` foi retirada, não criada.
+   (b) A do arquivo era verdadeira e foi corrigida: `erros.raizProtegida` diz
+   "não pode ser **apagada** por dentro" e estava servindo também ao `mover` e ao
+   `renomear`, que nunca pediram apagamento. Entrou `erros.raizProtegidaMover`
+   ("… não pode ser renomeada nem movida por dentro") nos dois catálogos, usada em
+   `local/arquivos.rs:714` e `ide/arvore.rs:337`, com as duas recusas de apagar
+   intactas em `local/arquivos.rs:760` e `ide/arvore.rs:387`. Os testes agora
+   cobram o verbo: `mover_a_propria_raiz_concedida_e_recusado` e
+   `a_raiz_do_projeto_nao_sai_nem_muda_de_nome_pela_arvore` falham se a mensagem
+   antiga voltar (mutações R1 e R2, vermelhas), e o catálogo desbalanceado cai
+   nos três testes do `idiomas` (mutação R3).
 3. **TLS de mssql/postgres**: fica como recomendação do PLANO (flag opt-in por
    conexão + UI); nada mudado nesta frente.
 4. `listar` continua exibindo entradas symlink como itens (metadata do link,
