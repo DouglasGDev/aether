@@ -977,6 +977,13 @@ textarea {
   gap: 10px;
 }
 
+/* A lista veio da folha da conversa para o menu. A janela é mais larga que as
+   560px padrão para que duas colunas de cartão caibam sem apertar; o rolo é o do
+   `.modal-card` (86vh), como em toda outra tela do menu. */
+.ferramentas-card {
+  width: min(720px, 100%);
+}
+
 /* A lista de ferramentas é agrupada por servidor: quem decide o que chamar
    precisa ver de onde vem cada capacidade, e o servidor de terceiros é o que
    fala inglês. Uma coluna de grupos, cada um com a sua grade. */

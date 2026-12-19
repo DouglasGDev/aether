@@ -7,7 +7,6 @@ import { FaixaOpencode } from "./components/FaixaOpencode";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { ArgumentForm } from "./components/ArgumentForm";
-import { CapabilityCards } from "./components/CapabilityCards";
 import { Chats } from "./components/Chats";
 import { ConnectorNodes } from "./components/ConnectorNodes";
 import { Conversation, emptyTurn, turnsDe, type Turn } from "./components/Conversation";
@@ -82,6 +81,11 @@ const BaseDialog = lazy(() =>
 );
 const CanaisDialog = lazy(() =>
   import("./components/CanaisDialog").then((m) => ({ default: m.CanaisDialog })),
+);
+/// Como toda tela do menu: a janela se baixa quando alguém a pede. A lista de
+/// ferramentas vive só aqui, então não paga o peso do chunk de entrada.
+const FerramentasDialog = lazy(() =>
+  import("./components/FerramentasDialog").then((m) => ({ default: m.FerramentasDialog })),
 );
 const GeracaoDialog = lazy(() =>
   import("./components/GeracaoDialog").then((m) => ({ default: m.GeracaoDialog })),
@@ -215,6 +219,9 @@ export default function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showServers, setShowServers] = useState(false);
+  /// A lista de ferramentas que antes abria a folha da conversa. Ela saiu de lá: no
+  /// começo dela a tela é do que se diz, e o que se pode chamar vem pelo menu.
+  const [showFerramentas, setShowFerramentas] = useState(false);
   const [showGeracao, setShowGeracao] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [showPastas, setShowPastas] = useState(false);
@@ -1602,6 +1609,7 @@ export default function App() {
       ajuste: () => setShowAjuste(true),
       canais: () => setShowCanais(true),
       servidores: () => setShowServers(true),
+      ferramentas: () => setShowFerramentas(true),
       bancos: () => setShowBancos(true),
       rede: () => setShowRede(true),
       pastas: () => setShowPastas(true),
@@ -2381,19 +2389,13 @@ export default function App() {
                 onDispensarRodada={aoDispensarRodada}
               />
             </AbrirNaIde.Provider>
-          ) : capabilities.length > 0 ? (
-            <CapabilityCards
-              tools={capabilities}
-              connectors={connectors}
-              onPick={pick}
-            />
-          ) : (
+          ) : capabilities.length === 0 ? (
             <p className="sheet-note">
               {connectors.length === 0
                 ? t("app.semServidor")
                 : t("app.semFerramenta")}
             </p>
-          )}
+          ) : null}
         </div>
 
         <FaixaOpencode />
@@ -2611,6 +2613,15 @@ export default function App() {
                   setShowCanais(false);
                   void abrirConversa(id);
                 }}
+              />
+            )}
+
+            {showFerramentas && (
+              <FerramentasDialog
+                tools={capabilities}
+                connectors={connectors}
+                onPick={pick}
+                onClose={() => setShowFerramentas(false)}
               />
             )}
 

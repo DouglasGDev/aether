@@ -7,6 +7,7 @@ export type TelaAjuste =
   | "ajuste"
   | "canais"
   | "servidores"
+  | "ferramentas"
   | "bancos"
   | "rede"
   | "pastas"
@@ -44,6 +45,7 @@ export const SECOES: { chave: string; itens: Tela[] }[] = [
     itens: [
       { tela: "canais", chave: "canais.titulo", icon: "porta" },
       { tela: "servidores", chave: "servidores.titulo", icon: "plug" },
+      { tela: "ferramentas", chave: "ferramentas.titulo", icon: "ferramenta" },
       { tela: "bancos", chave: "bancos.titulo", icon: "banco" },
       { tela: "rede", chave: "rede.titulo", icon: "globe" },
     ],

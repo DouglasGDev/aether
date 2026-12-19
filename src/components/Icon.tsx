@@ -55,6 +55,10 @@ const PATHS: Record<string, string> = {
     "M3 8.5h4l1.6-2.5h6.8L17 8.5h4v11H3v-11Zm9 3.2a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6Z",
   /// A moldura aberta com a flecha que entra: um canal é a ligação, não um processo.
   porta: "M14 3H6v18h8M21 12h-9m3-3-3 3 3 3",
+  /// Dois cursores com manípulo: o painel do que se pode chamar. Sem ele, o
+  /// `Icon name="ferramenta"` caía no `spark` por trás do desenho.
+  ferramenta:
+    "M4 7.5h8.5M17.5 7.5H20M4 16.5h1.5M10.5 16.5H20M15.5 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM8.5 16.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z",
 };
 
 interface Props {

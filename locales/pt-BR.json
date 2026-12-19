@@ -638,6 +638,7 @@
     "telaTexto": "Texto lido na tela"
   },
   "ferramentas": {
+    "titulo": "Ferramentas",
     "buscarNaWeb": {
       "titulo": "Pesquisar na internet",
       "descricao": "Procura em html.duckduckgo.com e pt.wikipedia.org e devolve título, endereço e resumo. Fica ativa por padrão no primeiro início e pode ser desligada em Configurações › Rede. Cada busca pede aprovação; o texto da consulta é o único dado da conversa que sai da máquina."

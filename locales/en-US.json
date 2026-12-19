@@ -638,6 +638,7 @@
     "telaTexto": "Text read from the screen"
   },
   "ferramentas": {
+    "titulo": "Tools",
     "buscarNaWeb": {
       "titulo": "Search the web",
       "descricao": "Searches html.duckduckgo.com and pt.wikipedia.org and returns title, url and snippet. It is enabled by default on first startup and can be turned off in Settings › Network. Each search needs approval; the query is the only conversation content sent off-device."
