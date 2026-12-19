@@ -49,7 +49,7 @@ toda recusa nova devolve erro real com chave de i18n existente.
   concessão resolve para o alvo contido e segue legítimo. Como `alvo` já vem
   canonicalizado do resolver/`raiz_de_trabalho`, o caminho exibido nos achados
   não muda para arquivos normais.
-- `arquivos.rs:508-516` — `mover` recusa `origem` que seja raiz concedida
+- `arquivos.rs:708-716` — `mover` recusa `origem` que seja raiz concedida
   (`pastas.raizes.contains(&origem)`), com a mesma chave `erros.raizProtegida`
   de `apagar`. O destino já não pode existir (`:518`), então raiz como destino
   já era recusada.
@@ -110,12 +110,12 @@ existente no caminho) e `erros.raizProtegida` no `mover`.
 
 ### Testes vermelho-primeiro
 
-- `separadores_do_cmd_tambem_tornam_composto` (`execucao.rs:706`): para cada um
+- `separadores_do_cmd_tambem_tornam_composto` (`execucao.rs:779-793`): para cada um
   de `"echo ok & payload"`, `"echo ok\npayload"`, `"echo ok\rpayload"`,
   `"type saida < entrada.txt"`, `"echo ^escapado"`, `"echo %PATH%"`, assertiva
   `argumentos_contem_composto(...) == true`. Vermelho antes: todos passavam
   como simples.
-- `comando_unico_sem_separadores_continua_simples` (`execucao.rs:723`):
+- `comando_unico_sem_separadores_continua_simples` (`execucao.rs:796-799`):
   `"git status --short"` continua não-composto (não quebra comando legítimo).
 - Os testes antigos do arquivo (`pipe_...`, `substituicao_...`,
   `a_deteccao_..._listas_e_objetos`, `argumentos_simples_...`) foram relidos e
@@ -247,15 +247,15 @@ Nenhuma chave nova. Reuso: `erros.bancoOperacaoNegada` (via `fonte_pedida`).
 - `permissions/mod.rs:168` + `:175` — `argumentos_mascarados`/`varre_valor`: `•` por nome de
   chave, `[redigido]` por forma de valor, descendo objeto e array (o token dentro de
   `auth.bearer` e de `extra[0].senha` também).
-- `permissions/mod.rs:147` — `pedaco_da_valor` rubrica antes de cortar; sem isso um segredo
+- `permissions/mod.rs:148` — `pedaco_da_valor` rubrica antes de cortar; sem isso um segredo
   cortado ao meio perdia a forma e passava inteiro pela régua de forma.
 
 ### Testes
 
 - `o_resumo_do_pedido_mascara_quem_fala_de_credencial`, `o_resumo_rubrica_o_que_nao_tem_nome_de_segredo`,
   `a_janela_recebe_os_argumentos_sem_segredo_em_cada_andar` (`permissions/mod.rs`),
-  `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo` e
-  `a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto` (`mcp/execucao.rs:1004` — este último
+  `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo` (`mcp/execucao.rs:997`) e
+  `a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto` (`mcp/execucao.rs:1059`) — este último
   escreve um arquivo de verdade com a linha crua, para provar que mascarar a janela não
   mascara a execução).
 - Régua viva: `scratch/cdp-resumo.mjs` (porta do evento) e `scratch/cdp-resumo-recarga.mjs`
@@ -300,7 +300,8 @@ O aplicativo não é dono do transporte, então a guarda fica no ponto onde o ef
   trava, para que duas entregas simultâneas não passem ambas pelo «não tem».
 - `mcp/execucao.rs:257-283` — o ramo `Ask` pendura por ela. Cópia não ganha cartão, não
   dispara evento, desamarra o `waiter` que ela mesma registrou (`:276`) e sai com o veredicto
-  novo `duplicada` (`src-tauri/src/registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
+  novo `Veredicto::Duplicada` (`src-tauri/src/registro.rs:139`), cuja palavra da folha e do filtro
+  e `duplicada` (`:161`).
 - Front acompanhou a palavra: `src/lib/types.ts:976`, `src/lib/display.ts:117`,
   `src/components/AcoesDialog.tsx:47`. A união fechada em TS é justamente o que fazia a
   compilação reclamar quando o núcleo acrescenta um veredicto — reclamou, e os três lugares
@@ -308,7 +309,7 @@ O aplicativo não é dono do transporte, então a guarda fica no ponto onde o ef
 
 ### Testes
 
-- `a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1066`):
+- `a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1121-1126`):
   a cópia é recusada nomeando o cartão que espera, nenhum evento extra sai, uma ficha fica
   pendurada, a folha ganha uma linha `duplicada`, o arquivo é escrito uma vez, `cancel_turn`
   não acha espera órfã, e — o limite da guarda — repetir **depois** de resolvido volta a abrir
@@ -358,8 +359,9 @@ reservava para o dono saiu de ler o código, não de medir.
 
 O que fecha não é estender a digital: é uma **reserva em voo**
 (`permissions/mod.rs:391 reservar_em_voo`, com o `ReservaEmVoo` de `permissions/mod.rs:476`
-que devolve a chave no `Drop`), tomada em `mcp/execucao.rs:455` logo depois da decisão do
-gate e antes de qualquer efeito. Diferente da ficha pendurada, ela não é permanente — a
+que devolve a chave no `Drop` de `permissions/mod.rs:487`). A tomada é a chamada
+`reserva_em_voo` em `mcp/execucao.rs:455`, logo depois da decisão do gate e antes de
+qualquer efeito. Diferente da ficha pendurada, ela não é permanente — a
 chave volta embora quando a chamada acaba, então a mesma escrita repetida depois rola de
 novo. `Decision::Allow` (`mcp/execucao.rs:260`) é exatamente o ramo que não abre cartão, e
 por isso a reserva é a única defesa que resta nele.
@@ -465,7 +467,7 @@ sugestão de clareza, não como dependência.
      profundidade em `json_para_bson` (`mongo.rs:212-221`, o `bail` em `:216`),
      testado em `mongo.rs:1033-1036` e `:1045`;
    - os nomes de coluna não são citados e escapados: são **conferidos no schema
-     real** que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:171-178`,
+     real** que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:172-178`,
      `oracle.rs:320-326`), então identificador malformado — inclusive com byte
      nulo — morre antes de virar texto.
    Recusar `$` no `filtro_de` não fecharia porta nenhuma e custaria capacidade

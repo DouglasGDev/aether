@@ -54,19 +54,19 @@ seria a regra mentindo de outra forma.
 
 Lido em `state.rs`, `commands.rs`, `bancada.rs` na revisão deste lote (linha atual
 do arquivo, não a do `CONC.md` — as linhas driftaram quando o lote anterior entrou).
-`loaded` é `state.rs:144`.
+`loaded` é `state.rs:253`.
 
 | # | Tomador | Arquivo:fção:linha | O que espera | Thread |
 |---|---------|--------------------|--------------|--------|
-| 1 | Turno de conversa, guard da geração | `commands.rs:run_chat_turn:1129` → `session::run_turn` em `1189` | Do `acquire` ao último token, **incluindo** `runtime.block_on(manager.call_tool(…))` de `commands.rs:1180` — o card de aprovação | `spawn_blocking` (`chat_send` é `async`, `commands.rs:901`) |
-| 2 | Roteador, carga do modelo inicial | `commands.rs:run_chat_turn:1085` | `count_tokens` + `router::hardware_agora` + `ai.candidatos` (lê cabeçalho GGUF de cada candidato em disco) + `choose`. Guard **largado no fim do bloco** (`1109`), antes do `acquire` de 1129 | `spawn_blocking` |
-| 3 | Bancada | `bancada.rs:rodar:990`, usado em `1002` | A suíte inteira: `placa`, `esquecer`, `prefixo`, `parada`, `fluxo`, `dobrar` — várias gerações sob um só guard | `spawn_blocking` (`commands.rs:1760`) |
-| 4 | `preload` ("Usar" do gerenciador) | `state.rs:preload:594` → `acquire` | `Engine::load` com os pesos na mão: segundos a minutos (mapeamento GGUF + reserva de KV) | `spawn_blocking` (`commands.rs:755`) |
-| 5 | Aplicação de adaptadores | `state.rs:aplicar_adaptadores:313` (trava em `315`) | `usar_adaptadores` somando deltas nos pesos | `spawn_blocking`, recusando antes por `is_busy()` (`332`, `346`, `366`) |
-| 6 | `unload` (apagar modelo / trocar janela) | `state.rs:unload:601` → `solta_motor:617` | **Antes deste lote:** `loaded.lock()` bloqueante — o turno inteiro ou uma carga inteira. **Agora:** `try_lock`, recusa imediata | `model_delete` é `async`; **`ai_ajustar` (`commands.rs:639`) e `model_solto` (`767`) são síncronos** |
-| 7 | `esquecer` (troca de conversa) | `state.rs:esquecer:497` | `try_lock`, nunca espera (consertado no lote anterior, `CONC.md`) | comandos síncronos `conversa_nova`/`abrir`/`apagar` |
-| 8 | `ai_status` | `commands.rs:ai_status:621` | Nada do motor: lê `loaded_id`, `acelerador`, `janela`, `ajustes`, `aplicados`, `is_busy` — caches gravados em `acquire` (`state.rs:573`, `582`, `586`, `589`) | síncrona |
-| 9 | Interface que desenha o card | `chat_history` (`commands.rs:773`), `chat_reset` (`778`), `conversa_*` | Só a trava do histórico, tomada e largada por operação (`session::trava_historico`) | síncrona |
+| 1 | Turno de conversa, guard da geração | `run_chat_turn` em `commands.rs:2214` → `session::run_turn` na linha 2713 | Do `acquire` ao último token, **incluindo** a `call_tool_cancellable` de `commands.rs:2558` — o card de aprovação | `spawn_blocking` (é `async` a `chat_send` de `commands.rs:1631`) |
+| 2 | Roteador, carga do modelo inicial | `run_chat_turn` em `commands.rs:2214` | `count_tokens` + `router::hardware_agora` + `ai.candidatos` (lê cabeçalho GGUF de cada candidato em disco) + `choose`. Guard **largado no fim do bloco**, antes do `acquire` da linha 2427 | `spawn_blocking` |
+| 3 | Bancada | `rodar` em `bancada.rs:960`, chamado de `commands.rs:3652` | A suíte inteira: `placa`, `esquecer`, `prefixo`, `parada`, `fluxo`, `dobrar` — várias gerações sob um só guard | `spawn_blocking` (`bancada_rodar` é `async`, `commands.rs:3637`) |
+| 4 | `preload` ("Usar" do gerenciador) | `preload` em `state.rs:1121` → `acquire` | `Engine::load` com os pesos na mão: segundos a minutos (mapeamento GGUF + reserva de KV) | `spawn_blocking` (`commands.rs:1435`) |
+| 5 | Aplicação de adaptadores | `aplicar_adaptadores` em `state.rs:608` (trava na linha 610) | `usar_adaptadores` somando deltas nos pesos | `spawn_blocking`, recusando antes quando `is_busy` diz true (`state.rs:627`, `641`, `661`) |
+| 6 | `unload` (apagar modelo / trocar janela) | `unload` em `state.rs:1128` → `solta_motor` na linha 1144 | **Antes deste lote:** `loaded.lock()` bloqueante — o turno inteiro ou uma carga inteira. **Agora:** `try_lock`, recusa imediata | `model_delete` é `async`; **`ai_ajustar` (`commands.rs:1276`) e `model_solto` (`1447`) são síncronos** |
+| 7 | `esquecer` (troca de conversa) | `esquecer` em `state.rs:953` | `try_lock`, nunca espera (consertado no lote anterior, `CONC.md`) | `conversa_nova` (linha 1502) e `conversa_abrir` (1539) síncronos; `conversa_apagar` é `async` (`commands.rs:1581`) |
+| 8 | `ai_status` | `ai_status` em `commands.rs:1182` | Nada do motor: lê `loaded_id`, `acelerador`, `janela`, `ajustes`, `aplicados`, `is_busy` — os caches que o `acquire` de `state.rs:1068` grava (linhas 1087, 1109, 1113 e 1116) | síncrona |
+| 9 | Interface que desenha o card | `chat_reset` (`commands.rs:1453`), `conversa_*` — o `chat_history` saiu do núcleo, a linha 4719 é o comentário que lembra dele | Só a trava do histórico, tomada e largada por operação (`trava_historico` de `ai/session.rs:668`) | `chat_reset` é `async`; `conversa_nova`/`abrir`/`ler` são síncronos |
 
 Leitura que decide: **os oito primeiros itens esperam o motor fora da thread da
 janela, exceto o item 6 antes deste lote.** O único caminho síncrono que ainda
@@ -115,8 +115,8 @@ ela que impede o deadlock clássico e estava só em comentário de `acquire`.
   panic. `push` (`275`) e a leitura da conversa viva em `run_turn` (`582`) passam
   por elas, e os 10 sítios de `histórico envenenado` / 6 de `resumo envenenado`
   em `commands.rs` também.
-- `state::trava_estado` / `trava_leitura` / `trava_escrita` (`state.rs:32`, `:38`,
-  `:44` — a folha dizia `30/36/42`, que caiu em comentário de documento e linha
+- `state::trava_estado` (`state.rs:32`), `trava_leitura` (`state.rs:38`) e `trava_escrita`
+  (`state.rs:44`) — a folha dizia `30/36/42`, que caiu em comentário de documento e linha
   em branco: re-derivado em 2026-12-18):
   a mesma política para os dados de estado puro (`janela`, `acelerador`,
   `loaded_id`, `aplicados`, `geracao`, `adaptadores`, `downloads`, `fichas`,
@@ -202,7 +202,7 @@ histórico envenenado: PoisonError { .. }
 
 ### R3 — `state::tests::o_motor_envenenado_devolve_o_motivo_real_e_descarta_o_motor`
 
-Vermelho medido **antes** da correção (o `expect` do `acquire`, `state.rs:442` do
+Vermelho medido **antes** da correção (o `expect` do `acquire`, na linha 442 do
 arquivo de antes deste lote):
 
 ```
@@ -379,8 +379,8 @@ só por `state.rs`), e o comando que o envolve já devolvia `Result<…, String>
 `cd "/c/Aether AI/src-tauri" && cargo test --lib`
 
 O agente parou no limite de turnos sem rodar esta conta. Rodou o maintainer, na
-árvore que já tem os arquivos desta frente (`state.rs:266` chama a
-`liberar_motor_para_janela` definida em `state.rs:645`), na quarta passagem:
+árvore que já tem os arquivos desta frente (`state.rs:561` chama a
+`liberar_motor_para_janela`, definida em `state.rs:1168`), na quarta passagem:
 
 ```
 test result: ok. 558 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 4.98s

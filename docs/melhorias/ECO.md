@@ -41,7 +41,7 @@ saber trabalhar — é ele ter entrado num atrator de repetição, e o app ter
 empurrado cada elo para dentro do histórico que volta a ele.
 
 O que o app já tinha contra repetição é contra **chamada de ferramenta**:
-`Repeticoes` (`session.rs:364-403`), `CHAMADAS_IGUAIS_TETO = 3` (`:329`), o
+`Repeticoes` (`session.rs:371-378`), `CHAMADAS_IGUAIS_TETO` = 3 (`:336`), o
 veredito em `veredito_da_rodada` (`:419`) e a frase `erros.lacoRepetido`. Nada
 disso olha a resposta em prosa: ela ia direto para o histórico e para o disco.
 
@@ -50,10 +50,10 @@ disso olha a resposta em prosa: ela ia direto para o histórico e para o disco.
 Três hipóteses foram conferidas contra o código antes de escrever qualquer linha.
 
 1. **A penalidade de repetição não estava sendo aplicada.** Estava. O motor
-   constrói `all_tokens` com o prompt inteiro (`engine.rs:867`) e aplica
+   constrói `all_tokens` com o prompt inteiro (`engine.rs:875`) e aplica
    `apply_repeat_penalty` sobre a cauda de `repeat_last_n` tokens a cada passo
    (`engine.rs:930-936`); `amostragem()` manda `penalidade` → `repeat_penalty` e
-   `janela_repeticao` → `repeat_last_n` (`geracao.rs:146-156`). Com 1,1 sobre 128
+   `janela_repeticao` → `repeat_last_n` (`geracao.rs:149-158`). Com 1,1 sobre 128
    tokens o atrator vence — é ajuste, não bug.
 2. **A ponte descartava o parâmetro.** Não. `ponte.rs:753-771` mantém
    `repeat_penalty`, `repeat_last_n` e `seed` do dono da placa; o que um pedido de
@@ -124,7 +124,7 @@ de ferramenta, que não é o que houve.
 
 | # | Mutante | Caiu | O que ele disse |
 | --- | --- | --- | --- |
-| M-P1 | `ECO_PREFIXO * 125` no lugar de `ECO_PREFIXO` (`session.rs:479`) | `a_cadeia_que_trava_o_modelo_e_um_eco` (`:2653`) **e** `o_turno_para_na_resposta_eco_e_nao_a_grava` (`:2833`) | `assertion failed: eco("ROTAGRATIS4", &anteriores)`; e `o turno tinha de parar no eco` |
+| M-P1 | `ECO_PREFIXO * 125` no lugar de `ECO_PREFIXO` (`session.rs:572`) | `a_cadeia_que_trava_o_modelo_e_um_eco` (`:3060`) **e** `o_turno_para_na_resposta_eco_e_nao_a_grava` (`:3223`) | `assertion failed: eco("ROTAGRATIS4", &anteriores)`; e `o turno tinha de parar no eco` |
 | M-P2 | a fiação filtrando `role == "system"` no lugar de `"assistant"` (`:1385`) | só `o_turno_para_na_resposta_eco_e_nao_a_grava` (`:2833`) | `o turno tinha de parar no eco` — os dois unitários seguem verdes, porque eles chamam `eco` direto e não a fiação |
 
 Os dois mutantes são substituições de uma linha, sem mudar a contagem de linhas:

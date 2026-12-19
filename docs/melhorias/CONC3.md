@@ -13,7 +13,7 @@ primeiro e o último byte de uma rodada.
 
 ## 2. A forma do lote
 
-- `lotes_de` (`ai/session.rs:761`) recorta a rodada em `Lote::Serial(i)` e
+- `lotes_de` (`ai/session.rs:1120`) recorta a rodada em `Lote::Serial(i)` e
   `Lote::Paralelo(indices)`. Corrida de uma chamada volta a ser serial — não há com
   quem se sobrepor, e o caminho dela é exatamente o de antes.
 - `roda_uma` (`:789`) é o que o laço já fazia, extraído: checa o `cancel` na entrada,
@@ -34,7 +34,7 @@ primeiro e o último byte de uma rodada.
   "escreve X e depois lê X" é dependência real, não coincidência de lista.
 - **`buscar_na_web` não entra no lote.** Ela se declara `ToolEffect::Rede`
   (`local/web.rs:314`, provado em `local/mod.rs:508`), e o conjunto paralelo só aceita
-  `ReadOnly` (`commands.rs:1081-1085`). O gate Ask suspende numa aprovação por vez
+  `ReadOnly` (`commands.rs:2315-2324`). O gate Ask suspende numa aprovação por vez
   (`mcp/execucao.rs`), então paralelizar rede seria perguntar fora de ordem.
 - **Servidor de terceiros não entra.** `mcp/tool::classify_effect` dá teto `Mutating` a
   o que não é do laço interno: um servidor que se anuncia leitura não ganha lote.
@@ -55,8 +55,8 @@ teve, e dizemos aqui em vez de prometer o que não medimos.
 
 ## 5. Cache de fichas: as provas, uma por uma
 
-`ficha_do_caminho` (`state.rs:699`) existe desde o lote de 2026-11-27 sem teste próprio.
-A política de poda saiu para uma função pura — `poda` (`state.rs:172`) — para poder ser
+`ficha_do_caminho` (`state.rs:989`) existe desde o lote de 2026-11-27 sem teste próprio.
+A política de poda saiu para uma função pura — `poda` (`state.rs:200`) — para poder ser
 medida com teto pequeno **sem mudar o teto de produção** (`TETO_DE_FICHAS = 128`):
 
 | Teste | O que segura |
@@ -74,10 +74,10 @@ assinatura — o número que `ai/catalog.rs` publica e que proíbe cache de cabe
 `ai/cabecalho.rs`.
 
 **Removido:** `descartar_fichas` (o cinto largo, "a raiz inteira mudou"). Não tinha
-escritor — `models_root` é fixado uma vez em `lib.rs:54` e nenhum comando o troca. Um
+escritor — `models_root` é fixado uma vez em `lib.rs:85` e nenhum comando o troca. Um
 `pub fn` que só teste chama é API que promete uma coisa que o app não faz. Os cintos que
 valem são os de `descartar_ficha` nos dois pontos de escrita reais: após
-`download::fetch` (`commands.rs:688`) e após `remove_weights` (`commands.rs:733`).
+`download::fetch` (`commands.rs:1324`) e após `download::remove_weights` (`commands.rs:1379`).
 
 ## 6. Latência: o que a fixture mede e o que ela não mede
 
@@ -130,9 +130,10 @@ auditoria ativa dos 22 (cada teste lido junto da função que ele exercita) most
   `ai::alojamento::testes::um_tipo_sem_conta_recusa_a_ficha_em_vez_de_pesar_meio_arquivo`,
   `bancos::motor::postgres::tests::{a_ficha_leva_o_prazo_para_o_servidor, a_flag_de_tls_escolhe_o_modo_ssl_da_ficha, a_flag_nao_troca_o_que_a_ficha_aponta}`,
   `bancos::motor::mssql::tests::a_flag_nao_troca_o_endereco_da_ficha`. Apesar do nome,
-  `a_ficha_leva_o_prazo_para_o_servidor` não abre socket nem lê relógio: confere a string
-  `-c statement_timeout=15000` escrita num `tokio_postgres::Config` em memória, e o número
-  vem de `PRAZO_DE_LEITURA`, que é `const` (`bancos/motor/mod.rs:23`).
+  `a_ficha_nao_leva_prazo_para_o_servidor` (`bancos/motor/postgres.rs:779`) não abre socket nem
+  lê relógio: confere que, sem prazo no cadastro, nenhuma `-c statement_timeout` entra na
+  abertura. Quem escreve o prazo é `ficha_de` (`bancos/motor/postgres.rs:172`, a string na
+  linha 191) com o número que o dono digitou — não há `const` de quinze segundos no motor.
 - **Disco de fixture próprio — 13**: os dois de `ai::adaptadores::tests` que o filtro pega,
   os cinco de disco de `ai::alojamento::testes`, os quatro de `state::tests`,
   `ai::memoria::testes::a_ficha_da_conversa_volta_do_disco_com_a_prova` e
@@ -141,7 +142,7 @@ auditoria ativa dos 22 (cada teste lido junto da função que ele exercita) most
   `%LOCALAPPDATA%\ai.aether.core\models`.
 - **Wall-clock — 0**: nenhum dos 22 decide asserção por hora. As idades que
   `a_ficha_tocada_depois_e_a_que_sobrevive_a_poda` compara com `<` estrito são o contador
-  monótono `FICHA_CARIMBO` (`state.rs:147`), não `SystemTime` — empate é impossível por
+  monótono `FICHA_CARIMBO` (`state.rs:175`), não `SystemTime` — empate é impossível por
   construção. `a_assinatura_manda_na_ficha_guardada` usa `mtime`, mas muda o **tamanho** de
   propósito e asserção explícita de que a assinatura mudou (`"o fixture mudou de tamanho e a
   assinatura continuou igual: o teste não vale"`), que é o único modo de sobreviver ao tique
@@ -163,8 +164,8 @@ auditoria ativa dos 22 (cada teste lido junto da função que ele exercita) most
 
 **O vermelho tem mecanismo, e ele está dentro dos 22.** `pasta_de_teste` em
 `ai/adaptadores.rs:514` montava a raiz como `temp/aether-adaptadores-<rotulo>` — **sem o
-pid**, ao contrário de `raiz_de_teste` (`ai/compactacao.rs:315`, `state.rs:1308`) e de
-`pasta_temporaria` (`mcp/instalador.rs:562`), que são por processo. Nove testes do módulo
+pid**, ao contrário de `raiz_de_teste` (`ai/compactacao.rs:312`, `state.rs:1652`) e de
+`pasta_temporaria` (`mcp/instalador.rs:572`), que são por processo. Nove testes do módulo
 compartilhavam onze dessas pastas (`ficha`, `dora-alora`, `sem-tipo`, `descobrir`,
 `importar-origem`, `importar-destino`, `recusas`, `recusas-origem`, `itens`, `dora-montagem`,
 `config`) e cada um as apagava no teardown — duas delas, `ficha` e `dora-alora`, estão entre
@@ -204,7 +205,7 @@ janela; só o entrelaçamento de dois.
 `aether-adaptadores-<pid>-<rotulo>`, com `remove_dir_all` na **entrada** (resíduo de corrida
 abortada também não engana mais as contagens de `descobrir`), no padrão da casa; e o arquivo
 solto de `importar_recusa_o_que_nao_e_adaptador_e_apagar_recusa_o_que_nao_e_nosso`
-(`ai/adaptadores.rs:701`) era o mesmo perigo com nome fixo — agora `aether-adaptadores-<pid>-fora.gguf`.
+(`ai/adaptadores.rs:708`) era o mesmo perigo com nome fixo — agora `aether-adaptadores-<pid>-fora.gguf`.
 Nenhum `sleep` foi acrescentado, nenhuma régua de tempo ou de tamanho foi tocada, nenhum
 `#[ignore]` foi posto, nenhum erro foi engolido, nenhuma asserção saiu: os 22 continuam os
 22 e os pontos que panicavam continuam asserindo a mesma coisa, só que contra uma pasta que

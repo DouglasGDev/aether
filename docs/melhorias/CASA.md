@@ -91,7 +91,7 @@ aberto. A ordem dentro dela é deliberada:
 
 `ide_fechar` (`:3481`) fecha o projeto e deixa as pastas concedidas onde o dono as
 deixou — fechar a janela não é revogar a permissão que ele deu. A poda do
-`proprio` no arranque ([`lib.rs:59`](file:///C:/Aether%20AI/src-tauri/src/lib.rs#L59),
+a raiz do app sai da lista em `podar_proprio` no arranque ([`lib.rs:60`](file:///C:/Aether%20AI/src-tauri/src/lib.rs#L60),
 `ide::podar_proprio` em [`ide/mod.rs:73`](file:///C:/Aether%20AI/src-tauri/src/ide/mod.rs#L73))
 tira do estado salvo o projeto que é o checkout, porque um `ide.json` de versão
 antiga acordaria a IDE na própria casa do Aether.
@@ -145,9 +145,9 @@ a barra de status e a lista de recentes mostram — `@Documentos` no pedido e
 
 ## 6. Ports
 
-`src/lib/types.ts:526-536` (`FichaConversa.pasta: string | null`),
-`src/lib/api.ts:166-168` (`ideEstado` / `ideAbrir` / `ideSeguir`) e
-`lib.rs:315-318` no registro dos quatro comandos.
+`src/lib/types.ts:618-624` (`FichaConversa.pasta: string | null`),
+`src/lib/api.ts:188-190` (`ideEstado` / `ideAbrir` / `ideSeguir`) e
+`lib.rs:333-336` no registro dos quatro comandos.
 
 ## 7. Provas
 
@@ -162,12 +162,12 @@ deletar linhas desloca o `assert`, e o nome do teste é o que não muda.
 | M-P1 | `ficha()` com `pasta: None` no lugar de `self.pasta.clone()` | `a_pasta_da_conversa_volta_do_disco_e_vai_para_o_indice` (conversas.rs:685) | `assertion 'left == right' failed — left: None, right: Some("C:\\projetos\\landing")` |
 | M-P2 | Guarda do "sem mudança não há escrita" fora (conversas.rs:424-429) | `reapontar_a_mesma_pasta_nao_reescreve_a_conversa` :711✱ (pristine :717) | `a mesma pasta apontada de novo não pode regravar a conversa` — com os dois `SystemTime` impressos |
 | M-P3 | `id_valido` fora de `definir_pasta` | **sobreviveu** na primeira série (31/31 verdes) | o índice recusava o id antes da guarda; a série fechou o buraco com `um_id_forasteiro_no_indice_nao_escreve_fora_da_pasta_das_conversas` (conversas.rs:778) e o `definir_pasta` no laço de ids de `um_id_com_caminho_e_recusado` — re-medido: :802✱ (pristine :805), **31 passed; 1 failed** |
-| M-P4 | Cerca do `Abertura::Seguindo` fora (commands.rs:3401-3406) | `a_ide_que_segue_a_conversa_nao_reconcede_nada` :4067✱ | só essa linha vermelha, 8/9 |
+| M-P4 | Cerca do `Abertura::Seguindo` fora (commands.rs:3875-3880) | `a_ide_que_segue_a_conversa_nao_reconcede_nada` :4067✱ | só essa linha vermelha, 8/9 |
 | M-P5 | Cerca do fonte fora (commands.rs:3393-3398) | `abrir_pasta_nunca_e_o_fonte_do_aplicativo` :4035✱ | `o próprio fonte não vira projeto, nem pedido` (scratch/m-p5.log) |
 | M-P6 | `.filter(starts_with)` do diretório de trabalho fora (commands.rs:336-338) | `a_pasta_revogada_nao_vira_diretorio_de_trabalho` :3982✱ **e** `sem_pasta_liberada_nao_ha_bloco_de_disco` :3993✱ | **7 passed; 2 failed** — a revogada voltava para o prompt |
 | M-P7 | Ordem invertida no bloco (lista antes do trabalho) | `a_pasta_da_conversa_abre_o_bloco_e_a_lista_vem_depois` :3962✱ | `o diretório de trabalho não abriu o bloco: {bloco}` |
 | M-P8 | `pasta_nomendada` devolvendo só o caminho | `a_barra_e_o_prompt_chamam_a_pasta_pelo_mesmo_nome` :3924✱ | a barra diz "docs", o prompt diria "C:…" |
-| M-P9 | `#[serde(rename = "pastaDaConversa")]` na ficha | `a_ficha_promete_ao_disco_as_chaves_que_a_tela_ler` (conversas.rs:829) | `a ficha mudou de chave: {"id":…,"pastaDaConversa":"C:\\projetos\\landing",…} — left: Null, right: "C:\\projetos\\landing"` (scratch/m-p9.log) |
+| M-P9 | `#[serde(rename = "pastaDaConversa")]` na ficha | `a_ficha_promete_ao_disco_as_chaves_que_a_tela_ler` (conversas.rs:820) | `a ficha mudou de chave: {"id":…,"pastaDaConversa":"C:\\projetos\\landing",…} — left: Null, right: "C:\\projetos\\landing"` (scratch/m-p9.log) |
 
 M-P3 e M-P9 não são decoração: o primeiro mostrou um teste que não chegava à
 guarda que devia provar, e o segundo é a cerca contra a tela ler `pasta` e o disco

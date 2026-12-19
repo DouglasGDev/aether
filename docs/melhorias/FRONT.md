@@ -38,8 +38,8 @@ copiada desta página.
   (`App.tsx:646`); trocar no meio do turno faria o handler escrever na história de
   OUTRA conversa. O núcleo já recusa a troca com o motor ocupado.
 - **Verificação:** leitura do fluxo `ocupado={talking || calling}` (`App.tsx:863`) →
-  Chats; `talking` ligado em `submitQuery` (`App.tsx:570`) e desligado no `finally`
-  (`App.tsx:602`). A guarda usa `talking` (não `calling`): só o turno de chat emite
+  Chats; `talking` ligado no topo de `submitQuery` (`App.tsx:1773-1803`) e desligado no
+  `finally` (`App.tsx:1826`). A guarda usa `talking` (não `calling`): só o turno de chat emite
   deltas para `turns`; uma chamada direta de ferramenta (`calling`) não anexa ao
   histórico, então a troca nesse caso é honrada pelo núcleo. tsc OK.
 
@@ -62,8 +62,8 @@ copiada desta página.
   estável. tsc OK.
 
 ### F3 [MED] `refresh()` sem guarda de ordem atropela estado mais novo
-- `src/App.tsx:182` — novo `const refreshPedido = useRef(0)`.
-- `refresh` (`:184-249`) recebe `const token = ++refreshPedido.current`; depois do
+- `src/App.tsx:380` — novo `const refreshPedido = useRef(0)`.
+- `refresh` (`src/App.tsx:382-454`) recebe `const token = ++refreshPedido.current`; depois do
   `Promise.all` (`:198`) e no catch (`:246`) só aplica o snapshot se o token ainda é
   o último.
 - **Por quê:** todo evento MCP (`App.tsx:526`), todo lagged (`:532`) e todo fim de
@@ -101,7 +101,7 @@ copiada desta página.
   VozDialog. Nenhuma string nova; o caminho de erro já existe. tsc OK.
 
 ### F6 [MED] Cancelar instalação mapeava falha real para "nada para cancelar"
-- `src/components/ServerDialog.tsx:147-158` — `cancelar` troca
+- `src/components/ServerDialog.tsx:267-278` — `cancelar` troca
   `await api.mcpInstallCancel(...).catch(() => false)` por try/catch: `false` legítimo
   do núcleo → `t("servidores.nadaParaCancelar", { nome })`; rejeição →
   `setErro(message(cause))`.
@@ -115,7 +115,7 @@ copiada desta página.
 
 **Nenhuma chave nova.** Todas as correções reutilizam o caminho de erro existente
 (`message(cause)` → faixa de erro) e chaves já presentes:
-`servidores.nadaParaCancelar` (`locales/pt-BR.json:197`), `conversas.abrir`,
+`servidores.nadaParaCancelar` (`locales/pt-BR.json:278`), `conversas.abrir`,
 `memoria.parar`, `voz.pararFala`. Nenhum locale foi editado (arquivo compartilhado).
 
 ## Follow-ups: o que esta passagem deixou, e onde cada um está hoje (lido 2026-11-20)
@@ -128,8 +128,8 @@ copiada desta página.
   `grep -rn catalogoNota src src-tauri/src` devolvia zero linhas. Paridade
   conferida depois: `idiomas.rs:150 todos_os_idiomas_tem_exatamente_as_mesmas_chaves`
   verde, e o total achatado passou de 1007 para **1006 chaves de cada lado**. Os
-  `sheet-note` de estado vazio continuam legítimos e intocados: `App.tsx:920` é
-  "carregando" e `App.tsx:973-977` escolhe entre `app.semServidor` e
+  `sheet-note` de estado vazio continuam legítimos e intocados: `App.tsx:2316` é
+  "carregando" e `App.tsx:2391-2395` escolhe entre `app.semServidor` e
   `app.semFerramenta` — estado, não explicação.
 - **Marca hardcoded — fechado.** `App.tsx:874-879` renderiza `{t("ligacoes.aether")}`
   (`:878`), pela mesma chave que o hub do grafo usa (`GrafoNeural.tsx:983`).
@@ -139,16 +139,18 @@ copiada desta página.
 - **ResizeObserver ausente — fechado.** `GrafoNeural.tsx:799`
   (`new ResizeObserver(reenquadrar)`) reenquadra a lente quando a caixa muda; os
   `clientWidth` de `:790` e `:811` deixaram de ser a única fonte do enquadramento.
-- **Poda do mapa `requests` — fechado.** A declaração é `App.tsx:117` e a poda
-  mora no próprio `refresh` (`App.tsx:223-233`): recorta quem não voltou no
+- **Poda do mapa `requests` — fechado.** A declaração é `App.tsx:189` e a poda
+  mora no próprio `refresh` (`App.tsx:382`), no recorte de `setRequests` (`App.tsx:421-431`):
+  recorta quem não voltou no
   snapshot e devolve o objeto atual quando nenhuma chave saiu, para não reacender
   render. No `refresh` e não no clique porque só ele conhece todas as formas de
   morrer de um pedido (resolvido, expirado, conector derrubado).
 - **Exports mortos de `api.ts` — auditado, e resta um caso com dono.** O objeto
   `api` tem 78 métodos e os quatro candidatos desta página saíram: `toolCatalog`,
   `resolveIntent`, `chatHistory` e `connectorTools` não ocorrem em `src` nem em
-  `src-tauri/src`. `bancosDescobrir` tem consumidor real
-  (`BancosDialog.tsx:160`). Um ficou: `vozFalar` (`api.ts:114`) não é chamado pela
+  `src-tauri/src`. `bancosDescobrir` tem consumidor real: a chamada
+  `bancosDescobrir` em `BancosDialog.tsx:197`. Um ficou: `vozFalar` (`api.ts:327`) não é
+  chamado pela
   interface, e o comando existe do outro lado (`commands.rs:1374`, registrado em
   `lib.rs:204`). Cortar o wrapper sem cortar o `pub fn` deixa um comando da
   interface pública sem dono; é frente Rust, com o `commands.rs` sob um único

@@ -5,7 +5,7 @@ transforme o nosso numa ide de fato, pegue como base, pegue tudo que precisa pra
 coloque no nosso https://github.com/vastsa/pi-desktop, enfim adapte tanto que nosso
 assitente seja completo...». A palavra que manda é **adaptar**: a conversa não foi para
 dentro de uma aba da IDE, a IDE é que entrou como um palco do aplicativo e deixou a barra
-de pedido e o histórico ao lado ([`App.tsx:269`](file:///C:/Aether%20AI/src/App.tsx#L269),
+de pedido e o histórico ao lado ([`App.tsx:287`](file:///C:/Aether%20AI/src/App.tsx#L287),
 `:2273-2277`).
 
 O segundo pedido da mesma frente apertou o critério: «o editor tem que ser editor... se
@@ -88,10 +88,10 @@ núcleo, porque o nosso núcleo é o que já continha o disco, o segredo e o gat
 ## 2. Uma porta de disco, a mesma do agente
 
 Nenhum comando da IDE fala com `std::fs` por conta própria: todo caminho passa por
-[`Pastas::resolver`](file:///C:/Aether%20AI/src-tauri/src/local/pastas.rs#L146)
-(`pastas.rs:146`), o mesmo portão das ferramentas do assistente, e a pasta só entra na
-lista quando alguém a concede por [`Pastas::conceder`](file:///C:/Aether%20AI/src-tauri/src/local/pastas.rs#L95)
-(`pastas.rs:95`) — que é o que `ide_abrir` faz (`commands.rs:3821`). Abrir um projeto na
+[`Pastas::resolver`](file:///C:/Aether%20AI/src-tauri/src/local/pastas.rs#L149)
+(`pastas.rs:149`), o mesmo portão das ferramentas do assistente, e a pasta só entra na
+lista quando alguém a concede por [`Pastas::conceder`](file:///C:/Aether%20AI/src-tauri/src/local/pastas.rs#L98)
+(`pastas.rs:98`) — que é o que `ide_abrir` faz (`commands.rs:3931`). Abrir um projeto na
 IDE é o ato de conceder aquela pasta; nada mais na máquina fica alcançável pela tela.
 
 Toda escrita vai por [`arquivos::escrever_atomico`](file:///C:/Aether%20AI/src-tauri/src/local/arquivos.rs#L540)
@@ -147,7 +147,7 @@ números de honestidade ficam no payload e o `varridos` é segurado por
 por M-I2. `substituir` (`busca.rs:291`) escreve pelo `escrever_atomico` da §2 e devolve
 `Troca` com arquivos tocados e estouros de limite, nunca um «feito» seco.
 
-`procurar_nomes` (`arvore.rs:484`) é o que o `Ctrl+P` usa (`SeletorDeArquivos.tsx:35`,
+`procurar_nomes` (`arvore.rs:484`) é o que o `Ctrl+P` usa — o `arquivosPorNome` de `SeletorDeArquivos.tsx:35`,
 montado em `Ide.tsx:856`, atalho em `Ide.tsx:471`). Busca por nome é outra pergunta que
 busca por conteúdo, e as duas têm tetos próprios.
 
@@ -167,7 +167,7 @@ evento de saída da janela (`lib.rs:473`): fechar o aplicativo não deixa cascas
 máquina do dono.
 
 Os bytes andam **em base64** nos dois sentidos — `paraB64`/`deB64` em
-`PainelDeTerminal.tsx:15-26`, sobre o evento `ide-terminal` (`api.ts:198-199`):
+`PainelDeTerminal.tsx:16-27`, sobre o evento `ide-terminal` (`api.ts:228-230`):
 uma sequência ANSI ou um UTF-8 de três bytes cortado no meio do chunk é o terminal
 desenhando lixo, e não há sanitização na tela que conserte isso depois.
 
@@ -209,7 +209,7 @@ razão de existir da coluna da esquerda:
 | encenada (`origem I`) | `git diff --cached` — cabeça contra índice | a cabeça (`"HEAD:caminho"`) | o índice |
 | nova (`origem ?`) | `git diff` não diz nada: `novo_como_diff` (`git.rs:372`, chamado em `git.rs:297`) fabrica o `@@ -0,0 +1,n @@` | vazia, e dito | o disco |
 
-`Base` está em `git.rs:351`, `Original { presente, binario }` em `git.rs:317`, e `ler_show`
+`Base` está em `git.rs:351`, o `Original` em `git.rs:317`, e `ler_show`
 (`git.rs:329`) separa as três respostas de um `git show`: saiu texto, não havia nada, ou
 saíram bytes com `\0`. Inverter os dois prefixos é o erro que nenhum par de contagem denuncia
 — a coluna da esquerda continuaria plausível —, por isso ele está segurado por asserção
@@ -240,7 +240,7 @@ filete de região igualada ler «40 linhas iguais» em vez de «40 unchanged lin
 Fora da aba, o mesmo código do git pinta na árvore de arquivos: `ArvoreDeArquivos.tsx:207`
 lê o `codigo` de `gitEstado` e escreve `ide-tree-git ide-git-codigo c-<letra>` com o
 significado no `title` (`ide.codigo.*` nos dois locales); o painel repete a classe em
-`PainelGit.tsx:113`. As cores estão em `styles.css:8509-8543` — amarelo para modificado,
+`PainelGit.tsx:113`. As cores estão em `styles.css:8544-8578` — amarelo para modificado,
 verde para somado e não rastreado, rosa para apagado e conflito, violeta para renomeado e
 copiado.
 
@@ -268,14 +268,14 @@ linha clicável que levasse a posição errada custaria uma edição no lugar er
 
 ## 8. A tela, ao lado da conversa
 
-O palco é `"orbe" | "grafo" | "ide"` (`App.tsx:269`) — e não um nome novo de folha: a IDE é
+O palco é `"orbe" | "grafo" | "ide"` (`App.tsx:287`) — e não um nome novo de folha: a IDE é
 mais uma das coisas que a janela mostra, com a barra de pedido sempre visível ao lado.
-`const Ide = lazy(...)` (`App.tsx:56`) mantém o CodeMirror fora do chunk de entrada
-(§12). O botão do cabeçalho (`App.tsx:2271-2280`) tem `aria-pressed` e o título troca entre
-`app.ide` e `app.orbe`; a classe `stage stage--ide` (`App.tsx:2239`) é o que libera a
-grade larga (`styles.css:4643-4645`, `max-width: none`). A segunda linha dessa grade é o que
+`const Ide = lazy(...)` (`App.tsx:59`) mantém o CodeMirror fora do chunk de entrada
+(§12). O botão do cabeçalho (`App.tsx:2287-2293`) tem `aria-pressed` e o título troca entre
+`app.ide` e `app.orbe`; o `palco` ide veste a classe `stage stage--ide` (`App.tsx:2255`), e é ela que libera a
+grade larga (`styles.css:4678-4683`, `max-width: none`). A segunda linha dessa grade é o que
 dá altura ao editor: `grid-template-rows: auto minmax(0,1fr) minmax(96px,26vh) auto`
-(`styles.css:4644`). Sem ela o `.stage-core` caía na linha `auto` do `.stage` (`:210`) e
+(`styles.css:4679`). Sem ela o `.stage-core` caía na linha `auto` do `.stage` (`:210`) e
 encolhia para a altura mínima do conteúdo: media **198 px** de alto, `.ide` incluso, numa
 janela de 800 px. Com a regra no lugar o par `.stage-core`/`.ide` mede **358 px** lidos no DOM
 (§11). Não é a mesma régua repetida por acaso: os 198 px de hoje são o que sobra para a merge
@@ -299,7 +299,7 @@ por ele que a conversa entende de qual arquivo a pessoa fala. Não é um prompt 
 texto no campo, editável antes de enviar.
 
 O projeto e as abas são persistidos (`lib.rs:53-55` carrega `ide::Projeto::carregar`,
-`commands.rs:3863` grava dentro de `ide_abas`; `projeto.rs:89` limpa as abas quando a raiz
+o comando `ide_abas` (`commands.rs:3973`) grava a sessão; o `abrir` de `projeto.rs:92` limpa as abas quando a raiz
 muda, `projeto.rs:108` mantém no máximo 10 recentes com `TETO_RECENTES`): reabrir a janela
 devolve onde a pessoa estava. As abas de diff ficam fora dessa lista, de caso pensado
 (`Ide.tsx:273-277`): o que elas mostram é uma leitura do git de agora, e reabrir uma janela com
@@ -537,7 +537,7 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
   `EditorState.readOnly.of(true)` (`DiffDeCodigo.tsx:121`) — o cursor anda, seleciona e copia, o
   que não existe é a tecla que escreve, porque aplicar uma mudança de diff é decisão de `git`,
   não arrastar texto — e a persistência grava só as abas `tipo === "arquivo"`
-  (`Ide.tsx:187-194`), porque reabrir a janela com um diff de anteontem mostraria um estado que
+  (`Ide.tsx:275-282`), porque reabrir a janela com um diff de anteontem mostraria um estado que
   já morreu. O botão «Editar o arquivo» (`DiffDeCodigo.tsx:246-249`) é a saída prevista.
 - **Sem visualizador de binário**: imagem, PDF e `.glb` abrem como recusa legível, não como
   preview.
@@ -571,7 +571,7 @@ só. O `.php` — um dos stacks da casa — não tinha chave nenhuma: abria sem 
 existe quatro vezes neste repositório, também não.
 
 **A cerca de código.** Um ` ```rs ` dentro de um `.md` saía cinzento porque `markdown()` era chamado
-sem `codeLanguages`. A tabela de **33 descrições** (`gramaticas.ts:238-366`) monta cada linha com
+sem `codeLanguages`. A tabela `LINHAS_DE_CERCA`, com suas 33 linhas (`gramaticas.ts:238`), monta cada descrição com
 `LanguageDescription.of` e o `load` de cada uma é o mesmo `import()` da tabela principal: um
 documento com duas cercas de shell não baixa os parsers de Java e PHP junto.
 
@@ -631,7 +631,7 @@ recuo da linha que acabou de nascer — que é o caminho do `EnterOperation.line
 (`editor.action.insertLineBefore`, o mesmo `CtrlCmd+Shift+Enter` da documentação dele). A segunda só
 aparece com dois cursores: os `from` de um array de mudanças do CodeMirror são coordenadas do
 documento **de antes** — o docstring de `changeByRange`
-(`@codemirror/state/dist/index.d.ts:1131-1135`) — e a função somava o deslocamento no `from` de
+(as linhas 1131 a 1135 de `index.d.ts` de `@codemirror/state`, em `node_modules` — fora da árvore que o registro desta casa aponta) — e a função somava o deslocamento no `from` de
 novo, então o segundo cursor inseria cinco caracteres dentro do recuo da linha seguinte e partia o
 espaço em dois (`"             "` em cima de `"   amostra * 2"`). O deslocamento agora entra só no
 ponteiro, que é a coordenada do documento de depois.
@@ -655,7 +655,7 @@ escrevia `src-tauri/src/ide/vigia.rs` (§14, tarefa 34), manter um `aether.exe` 
 `os error 32` na compilação dele. Nada neste lote depende de Rust — o que se mede é React e
 CodeMirror — então o `EditorDeCodigo` de verdade foi montado num DOM (`scratch/sonda-editor.html`,
 importando o mesmo componente e o mesmo `styles.css`), o texto veio do disco pelo `?raw` do servidor
-de desenvolvimento, e a `linguagem` foi derivada como `local/vista.rs:429` deriva: o sufixo depois do
+de desenvolvimento, e a `linguagem` foi derivada como `local/vista.rs:449` deriva: o sufixo depois do
 último ponto, vazio quando não há ponto. Doze arquivos reais — `.sh`, `.php`, `.h`, `Dockerfile` sem
 sufixo, `.toml`, `.ini`, `.xml`, `.cs`, `.go`, `.md`, `.rs`, `.ts` —, código de verdade em cada um, e
 a régua são as classes `cm-*` que o `HighlightStyle` escreveu. Todos os doze saem com realce; a
@@ -804,7 +804,7 @@ repositório, ou sem mudança, abre o arquivo.
 | M-C1 | a contenção: `PathBuf::from(&contexto.arquivo)` no lugar de `pastas.resolver(...)` (`contexto.rs:51`) | só `arquivo_fora_das_pastas_nao_entra_no_prompt` |
 | M-C2 | a rubrica: `selecao.texto.clone()` no lugar de `segredo::redigir` (`:85`) | só `a_selecao_entra_rubricada_cercada_e_com_teto` |
 | M-C3 | o aviso de aba suja: `if false && contexto.sujo` (`:75`) | só `a_aba_suja_avisa_que_o_disco_esta_atras` |
-| M-C4 | a ordem: memória antes da IDE em `colado_no_pedido` (`commands.rs:347`) | `a_ide_vai_colada_no_pedido_antes_da_memoria`, `left: Some("MEMORIA\n\nIDE")` |
+| M-C4 | a ordem: memória antes da IDE em `colado_no_pedido` (`commands.rs:337`) | `a_ide_vai_colada_no_pedido_antes_da_memoria`, `left: Some("MEMORIA\n\nIDE")` |
 
 Os quatro foram revertidos e o md5 de `contexto.rs` e `commands.rs` conferido contra a cópia de antes.
 A primeira tentativa da M-C4 não aplicou (o `sed` não casou, contagem 0) e aquela rodada verde não foi
@@ -925,7 +925,8 @@ Nada disso apareceu no `tsc`: as duas linhas compilam e passam. Foram medidas na
 estavam erradas.
 
 **A junção.** `Problema.arquivo` vem relativo à raiz (`problemas.rs:23` — «src/ondulina.ts») e a
-`chave` da aba é o caminho absoluto que o núcleo respondeu ao `arquivo_abrir` (`Ide.tsx:297`).
+`chave` da aba é o caminho absoluto que o núcleo respondeu ao `arquivo_abrir`, como o comentário de `arquivo_abrir` em `Ide.tsx:231` avisa: o
+`lido.caminho` é o que vira a chave, na linha 297 do mesmo arquivo.
 Comparar as duas strings direto, como a primeira versão fazia, deixa o painel cheio e o editor em
 branco: **medido 0 ondulinas com 2 problemas na fila**. A correção é o truque que o vigia já usa
 para achar a aba de um arquivo modificado (`Ide.tsx:588`): `absolutoDaRaiz` + `chaveDeCaminho`
@@ -959,9 +960,9 @@ nenhuma captura de tela.
 `npx.cmd tsc` do portador não acha o compilador e cai no pacote-brincadeira chamado `tsc`, que
 imprime «this is not the tsc command you are looking for», sai com código **0** e não compila nada.
 O painel mostrou «Nenhum problema relatado». Isso era um buraco de honestidade aberto naquela data:
-`rodar` manda o stdout direto para o parser (`problemas.rs:278`) e guarda só o stderr como `saida`
-(`:263`, `:305`), então o que a ferramenta falsificada grita nunca chega à tela, e um código de saída
-0 parece um laudo limpo. Não foi consertado aqui porque a escolha não é de linha de código — é
+`rodar` mandava o stdout direto para o parser — linha 278 da forma antiga do arquivo — e guardava só
+o stderr como `saida` (linhas 263 e 305 daquela forma), então o que a ferramenta falsificada gritava
+nunca chegava à tela, e um código de saída 0 parecia um laudo limpo. Não foi consertado aqui porque a escolha não é de linha de código — é
 quanto do que a ferramenta falou vale mostrar. Está na lista do §14.
 **Fecho e correção de ponteiro (2026-12-15, re-derivado no fim da passada da pintura):** os três
 números acima são da forma antiga do
@@ -1063,7 +1064,7 @@ depois: o que vem do stderr é falha do portador, o que vem do stdout é eco del
 leitor?»: é verdade quando há fala crua **ou** quando o código de saída não é zero. A cláusula do
 código não é decoração — o impostor de hoje sai com 1 e o do §18.2 saiu com 0; as duas máscaras
 existem, e só a primeira seria pega sem ela. O campo sobe no `pronto` (`:503`, `Corrida.sem_laudo`
-`:123`), chega ao front como `semLaudo` (`types.ts:1764`), é guardado no estado do painel
+`:123`), chega ao front como `semLaudo` (`types.ts:1837`), é guardado no estado do painel
 (`PainelDeProblemas.tsx:52`) e decide a placa de vazio (`:189`): «a corrida terminou e nada do que o
 portador falou foi entendido como diagnóstico» em vez de «Nenhum problema relatado»
 (`locales/pt-BR.json:2029`, espelhado em `en-US.json`). A frase é a mesma para as duas causas porque
@@ -1203,8 +1204,9 @@ lib de teste — e cada diagnóstico sai duas vezes. Nada deduplicava: o `colher
 `#L64`). Na janela real, com um erro único na fila, a contagem era **fila=2, chips `2`/`0`** —
 medido antes do conserto, com o rodapé de 11.978 B de progresso do cargo.
 
-**O conserto.** Dedup por corrida dentro do `colher` (`problemas.rs:414` e `:428`): um
-`HashSet<Problema>` local à colheita, e `Problema` ganhou `Eq, Hash` (`:20`). O lugar é depois da
+**O conserto.** Dedup por corrida dentro do `colher`, e ela cabe num `HashSet<Problema>` local: o
+`vistos` (`problemas.rs:414`) guarda o que já colhido, o `insert` da linha 428 só deixa passar a
+primeira vez, e o derive `Eq, Hash` está na linha 20. O lugar é depois da
 régua da fala crua (`:421`) de propósito: aquela classificação olha a linha crua antes de ela virar
 problema, e uma cópia repetida não pode virar eco sem tradução. É por corrida, não global — o
 painel esvazia no primeiro `rodando` de cada corrida (`problemas.rs:471-481`,

@@ -22,7 +22,7 @@ especiais (Granite e Qwen publicam o marcador de turno como token adicionado), a
 busca nunca casava: um modelo preso repetindo turnos ia até max_tokens em vez de
 parar.
 
-- engine.rs:131 bruto() abre um fluxo que decodifica com os especiais à vista, só
+- engine.rs:222 `bruto()` abre um fluxo que decodifica com os especiais à vista, só
   para a vigia de parada enxergar o marcador. O que a pessoa lê continua saindo
   de new() (engine.rs:122), que pula os especiais.
 - engine.rs:608 a vigia usa bruto(); a parada é procurada no texto bruto, não no
@@ -32,7 +32,7 @@ parar.
   que precede a parada sem vazar o token especial.
 
 Vermelho-primeiro (testes em engine.rs):
-- marcador_especial_e_invisivel_no_stream_mas_nao_na_vigia (engine.rs:946): o
+- marcador_especial_e_invisivel_no_stream_mas_nao_na_vigia (engine.rs:1235): o
   marcador não aparece no stream da pessoa e aparece na vigia.
 
 ## FEITO — A5 [MED] motivo da sonda de VRAM é retido, não descartado

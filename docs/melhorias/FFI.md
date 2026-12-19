@@ -104,7 +104,7 @@ que é o outro lado do par. `llama_version` aparecia só no registro do símbolo
 lê a versão da biblioteca; a interface (`src/`) não chama Rust diretamente.
 
 Liguei a um consumidor? Não, e o motivo é de posse, não de gosto: o lugar onde o
-usuário vê a carga do motor é `Acelerador` (`engine.rs:258-281`) no caminho de
+usuário vê a carga do motor é `Acelerador` (`engine.rs:372-401`) no caminho de
 conversa e `InfoMotor` → `Estado` (`memoria.rs:1537-1543`, `memoria.rs:1483-1516`)
 no caminho de memória. Os três arquivos estão fora da minha posse neste lote, e a
 regra do task é não tocar neles. Sem um consumidor dentro de `ai/ggml/`, a
@@ -201,13 +201,13 @@ novo:
 - `Estado` ganha `despacho: Option<Despacho>` (`memoria.rs:1514`), lido do
   espelho (`memoria.rs:2112`) e nunca do lock do motor — a lição de #40 continua
   valendo: `estado()` não espera a varredura;
-- a frente espelha o contrato: `Despacho` em `types.ts:240`, `despacho` em
-  `EstadoMemoria` (`types.ts:888`);
+- a frente espelha o contrato: `Despacho` em `types.ts:430`, `despacho` em
+  `EstadoMemoria` (`types.ts:1342`);
 - a **formulação** do veredito sai de dentro do `ModelManager` e vira
   `previsao()` em `display.ts:147`. Era uma função local com as três frases
   (`modelos.placaInteira` / `placaDividida` / `placaSistema`); duplicá-la na tela
   de memória seria ter duas versões para a mesma conta — o mesmo motivo pelo qual
-  `useJobs` e `Regua` existem. `ModelManager.tsx:24-33` agora só acrescenta a
+  `useJobs` e `Regua` existem. O `alojamento` de `ModelManager.tsx:27-38` só acrescenta a
   `medida` (o `vramCedida`, que é do LLM e não do codificador);
 - `MemoriaDialog.tsx:296-300` mostra o chip ao lado do de dispositivo: veredito
   lido → a frase de sempre; veredito ausente → o motivo do núcleo, com o ícone de
@@ -352,12 +352,14 @@ pointer but is not marked `unsafe`
   `tarefas.rs:149`). `State` é referência, não trava — a chamada não libera nada,
   e o que ela marca é o fim do empréstimo antes do `spawn`. Remover seria mudança
   de estilo sem efeito.
-- **`neg_cmp_op_on_partial_ord`**, os dois: `ai/memoria.rs:1314` e `:1568`
-  escrevem `!(norma > 1e-9)`, que está **certo** para NaN — `!(NaN > x)` é
+- **`neg_cmp_op_on_partial_ord`**, os dois: `norma` em `ai/memoria.rs:1314` compara
+  `!(norma > 1e-9)` e `tamanho` em `ai/memoria.rs:1568` compara `!(tamanho > 1e-9)` — os
+  dois estão **certos** para NaN, porque `!(NaN > x)` é
   verdadeiro, então norma não-finita é recusada — e a linha de baixo diz o porquê.
   Trocar por `<= || is_nan()` seria mais longo dizendo o mesmo.
-- **`too_many_arguments`** com 13 e 16 parâmetros (`agentes.rs:1266`,
-  `commands.rs:2214`) é cheiro de design de verdade, mas agrupar parâmetros é
+- **`too_many_arguments`** com 13 e 16 parâmetros: `avisar_o_pai` em `agentes.rs:1266`,
+  `run_chat_turn` em `commands.rs:2214` — cheiro de design de verdade, mas agrupar
+  parâmetros é
   refatorar a superfície de IPC, não corrigir: é passagem própria.
 
 ### O que não foi medido
@@ -418,7 +420,7 @@ motivo do pino; o motivo do codificador sem ficha é o texto que o próprio
    campo próprio, e o `erro` da tela de memória continua sendo só o da varredura.
    Misturar os dois faria uma recusa de placa parecer falha de índice.
 3. **Versão da biblioteca na tela** — se a opção ligada do A9 for desejada, o
-   lugar é `Acelerador` (engine.rs:258) e `InfoMotor` (memoria.rs:1537), com o
+   lugar é `Acelerador` (engine.rs:372) e `InfoMotor` (memoria.rs:1537), com o
    `llama_version` voltando como campo de `Ggml`. Eu removi porque, sem esses dois
    edits, ele seria dead code de novo.
 4. **`engine.rs:391-394`** — o caminho do LLM continua escolhendo o device com

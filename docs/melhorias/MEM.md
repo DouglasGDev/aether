@@ -161,7 +161,7 @@ um save de turno lia o mesmo estado que o save e escrevia o arquivo inteiro por
 cima — o último a escrever apagava o título escrito à mão ou as mensagens do
 turno.
 
-- conversas.rs:320 `renomear` (lock em :334) e conversas.rs:355 `gravar` (lock em :372) tomam
+- `renomear` (conversas.rs:378, lock em :392) e `gravar` (conversas.rs:454, lock em :471) tomam
   `trava_estado(&self.indice)` antes de ler o arquivo e só soltam depois de
   `gravar_json` + update da ficha + `salvar_indice`. (A frente CONTRATO trocou o
   `.lock()` daquela hora por `trava_estado`, que recupera de lock envenenado.)
@@ -225,7 +225,7 @@ durante a pendura.
   fechar. É o corpo que para depois que o `connect_timeout` já passou.
 
 Vermelho-primeiro medido (os dois verdes acima, cada um com o guard retirado):
-- `parar_responde_durante_um_corpo_que_silenciou` (download.rs:1370): sem o
+- `parar_responde_durante_um_corpo_que_silenciou` (download.rs:1453): sem o
   `select!`, o download ficou pendurado e o veredito de 5 s do próprio teste
   disparou — "o *Parar* não respondeu durante o silêncio".
 - `um_corpo_que_silencia_vira_falha_retentavel_pelo_read_timeout`

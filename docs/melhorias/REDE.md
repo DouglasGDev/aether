@@ -27,7 +27,7 @@ item 11 lista o que ficou de fora.
 
 ## 1. O efeito novo e como `evaluate` o recusa
 
-`ToolEffect::Rede` (`permissions/mod.rs:19-30`) não é um degrau acima de
+`ToolEffect::Rede` (`permissions/mod.rs:24-30`) não é um degrau acima de
 `Destructive`: é outro eixo. O que um `Destructive` faz no disco admite
 arrependimento; o texto que sai pela rede já está do outro lado antes de o
 cartão aparecer, e não tem volta. Por isso ele não se graduou com os três de
@@ -125,11 +125,11 @@ escolhe para onde ir, escolhe só o que procurar.
 | a consulta nunca abre rota | — | `a_consulta_nao_abre_rota` | montar a query por concatenação crua, sem o codificador |
 | o nome conferido é o nome conectado | `Motivo::SemEndereco` | `um_nome_que_s6_resolve_em_endereco_proibido_e_recusado` | tirar o filtro de `escolher_enderecos` |
 
-Escolha defendível, e ela está no doc-comment de `validar` (`web.rs:456-463`): o
+Escolha defendível, e ela está no doc-comment de `validar` (`web.rs:465-469`): o
 cliente roda com `redirect::Policy::none()` (`web.rs:1217`) e **este laço** segue
 cada pulo, conferindo antes de conectar; e a resolução é feita à mão
 (`enderecos_usaveis`, `web.rs:519`) e amarrada ao cliente com
-`resolve_to_addrs` (`web.rs:1220`). Conferir só o nome deixaria um `/etc/hosts`
+`resolve_to_addrs` (`web.rs:1232`). Conferir só o nome deixaria um `/etc/hosts`
 hostil apontar `pt.wikipedia.org` para `127.0.0.1`; conferir só o endereço
 deixaria o resolvedor responder outra coisa na hora da conexão. As duas metades
 juntas fecham o vão do rebinding.
@@ -152,11 +152,11 @@ juntas fecham o vão do rebinding.
 
 ## 6. `rede.json`: ativa por padrão, falha fechada ao quebrar
 
-O struct é uma chave só (`Rede { ativa }`, `web.rs:192-197`) e o arquivo vive no
-mesmo diretório de `pastas.json` (`lib.rs:38`), `geracao.json` e
-`adaptadores.json` (`lib.rs:59-60`); o `rede_path` nasce em `lib.rs:44-45`, na
-mesma folha. `de()` (`web.rs:204`) lê;
-`gravar()` (`web.rs:217`) escreve em `.json.tmp` e troca no fim, a política de
+O struct é uma chave só (`Rede { ativa }`, `web.rs:190-194`) e o arquivo vive no
+mesmo diretório de `pastas.json` (`lib.rs:49`), de `geracao.json` (`lib.rs:91`) e de
+`adaptadores.json`: o `adaptadores_path` nasce em `lib.rs:92` e o `rede_path`, em `lib.rs:73-74`, na
+mesma folha. `de()` (`web.rs:203`) lê;
+`gravar()` (`web.rs:220`) escreve em `.json.tmp` e troca no fim, a política de
 todos os outros arquivos do aplicativo.
 
 - Arquivo ausente ou sem a chave `ativa` → `ativa: true`. É a capacidade web
@@ -175,7 +175,7 @@ todos os outros arquivos do aplicativo.
   arquivo que o catálogo leu.
 - Três travas independentes: o arquivo, o catálogo (`catalogo()` →
   `catalogo_com_rede`, `local/mod.rs:117`) e a execução (`buscar_com` cai em
-  `buscar_na`, que recusa antes de ler argumento — `web.rs:929`, `:958-960`).
+  `buscar_na`, que recusa antes de ler argumento — chamada em `web.rs:941`, a recusa nas `:958-960`).
   `a_rede_explicitamente_desligada_recusa_a_ferramenta` (`web.rs:2055`) e
   `chamar_a_rede_pelo_nome_com_a_porta_desligada_devolve_a_recusa`
   (`local/mod.rs:529`) conferem as duas últimas;
@@ -341,8 +341,8 @@ censo por outro caminho: 11 + 1 + 685 = 697 casos anunciados, o número do item
 11, obtido sem contar linhas. A injeção foi retirada antes das três portas
 verdes, e nada dela sobrou no fonte.
 
-Todos os parsedores foram conferidos contra corpo congelado — `FIXTURE_DDG` e
-`FIXTURE_WIKIPEDIA` são `const &str` no módulo de teste (`web.rs:1624`, `:1643`),
+Todos os parsedores foram conferidos contra corpo congelado — o `FIXTURE_DDG` de `web.rs:1636` e
+o `FIXTURE_WIKIPEDIA` de `web.rs:1655` são `const &str` no módulo de teste,
 com o involucro `l/?uddg=`, o `<b>` em volta do termo, a entidade escapada, o
 `javascript:` no `uddg` e as páginas da Wikipédia fora de ordem de propósito.
 
@@ -460,8 +460,8 @@ que mudou, com o arquivo lido:
 - **O charset foi lido, não suposto.** `JANELA_CHARSET = 2048` (`:128`),
   `corpo_para_texto` (`:1311`) e `rotulo_charset` (`:1332`): a página sem etiqueta em
   latin-1 chega com os acentos inteiros, e o UTF-8 válido continua UTF-8.
-- **Existe interruptor.** `rede_estado` e `rede_ajustar` (`commands.rs:3697`,
-  `:3709`) gravam no mesmo `state.rede_path` que `web::carregar` lê na abertura —
+- **Existe interruptor.** `rede_estado` (`commands.rs:3702`) e `rede_ajustar` (`commands.rs:3714`)
+  gravam no mesmo `state.rede_path` que `web::carregar` lê na abertura —
   não há segunda cópia da escolha — e `rede_ajustar` chama
   `manager.recarregar_embutido()` porque a ferramenta `buscar_na_web` entra ou sai
   do catálogo que o modelo lê. A folha é `src/components/RedeDialog.tsx`, aberta
@@ -495,11 +495,11 @@ estava velho:
 
 | ponteiro à época | hoje | o que havia na linha velha |
 | --- | --- | --- |
-| `web.rs:460-497` (`validar`) | `web.rs:460-501` | o `Ok(())` e a chave do `Caminho` tinham ficado de fora do recorte |
-| `web.rs:448-459` (doc-comment de `validar`) | `web.rs:452-459` | 448-450 é o corpo de `fornecedor_do_host` |
-| `web.rs:1484-1539` (`saida()`) | `web.rs:1484-1536` | 1538-1540 é o doc-comment de `linha_proveniencia` |
-| `commands.rs:2192`, `:2204` | `commands.rs:2249`, `:2261` | 2192 cai dentro do comando da bancada |
-| `mcp/servidor.rs:373-379` | `mcp/servidor.rs:375-383` | o `match` de `ferramenta.efeito` |
+| `web.rs:460-497` (`validar`) | `web.rs:470-511` | o `Ok(())` e a chave do `Caminho` tinham ficado de fora do recorte |
+| `web.rs:448-459` (doc-comment de `validar`) | `web.rs:462-469` | 448-450 caía no corpo de `endereco_proibido` |
+| `web.rs:1484-1539` (`saida()`) | `web.rs:1564-1616` | 1618-1620 é o doc-comment de `linha_proveniencia` |
+| `commands.rs:2192`, `:2204` | `commands.rs:2249`, `:2261` | 2192 caía dentro do comando da bancada daquela árvore |
+| `mcp/servidor.rs:373-379` | `mcp/servidor.rs:380-388` | o `match` de `ferramenta.efeito` |
 | `permissions/mod.rs:273-303` | `permissions/mod.rs:318-353` | `nenhum_modo_aprova_a_rede` |
 | `permissions/mod.rs:305-323` | `permissions/mod.rs:356-376` | `a_confianca_da_sessao_nao_compra_a_porta_de_saida` |
 | `permissions/mod.rs:325-333` | `permissions/mod.rs:379-386` | `o_efeito_da_rede_serdeja_como_a_palavra_rede` |
@@ -589,7 +589,7 @@ parseada e ranqueada, é uma resposta. Continua sem medição o resto do §10.
 - `ColetorReal::coletar` (`web.rs:859`) passa a parada para dentro do
   `block_on` (`web.rs:875`), e o ramo sem runtime devolve `Ok` em vez de `Err` — a
   recusa por fonte é o caminho de sempre, não um erro da chamada.
-- `buscar_na` confere a parada **antes** da escolha do disco (`web.rs:958`): um
+- `buscar_na` confere a `parada` **antes** da escolha do disco (`web.rs:958`): um
   turno morto não precisa saber se a rede estava ligada, e a ordem dá o fio por
   onde o teste da porta entra sem mexer no estado global.
 - A porta pública ganhou a forma com parada: `buscar` (`web.rs:922`) recebe
@@ -619,8 +619,8 @@ sozinho.
 
 | mutante | a linha trocada | onde morreu |
 | --- | --- | --- |
-| A | `ate_parada` lê depois do primeiro tick | `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`: `a parada estava ligada: "chegou"` (`web.rs:2902`), e `a_parada_baixa_deixa_a_viagem_chegar`: «a parada nem foi olhada» (`web.rs:2923`) |
-| B | `buscar_na` chama `coletar(&alvos, maximo, None)` | `a_parada_do_turno_chega_ato_o_coletor` (`web.rs:2941`) e a de porta (`web.rs:2907`), com a rede respondendo em 1,16 s |
+| A | `ate_parada` lê depois do primeiro tick | `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`: o `expect_err` de `web.rs:2902` devolvia "chegou"; `a_parada_baixa_deixa_a_viagem_chegar`: o `leu_a_parada` de `web.rs:2923` gritou «a parada nem foi olhada» |
+| B | `buscar_na` chama `coletar(&alvos, maximo, None)` | `a_parada_do_turno_chega_ato_o_coletor` (`web.rs:2941`); hoje a chamada leva a `parada` (`web.rs:997`), com a rede respondendo em 1,16 s |
 | C | `ColetorReal` sem `correndo_com_parada` | `a_parada_acendida_depois_da_entrada_corta_antes_do_soquete` — o transcript do defeito acima |
 | D | `local/mod.rs:454` passa `None` | `o_parar_do_turno_chega_a_busca_web`: `left: "A busca na web está desligada: ligue em Configurações › Rede"`, `right: "pedido cancelado"` (`local/mod.rs:778-789`) |
 | E | `ate_parada` lê uma vez e dorme para sempre | `a_parada_acendida_no_meio_da_viagem_corta_a_viagem`, depois de `finished in 60.01s` — o sono de 60 s inteiro, que é a medida de «não cortou» |
@@ -645,7 +645,7 @@ manhã. Re-derivados um a um contra a árvore desta roda, e de novo na roda de 2
 | `:1053` (`escolher_resultados`) | `web.rs:1133` |
 | `:1484-1536` (`saida()`) | `web.rs:1564-1616` |
 | `:460-501` (`validar`) | `web.rs:470-511` |
-| `:797` (`Coletor`) / `:759` (`PortaCache`) | `web.rs:807` / `:769` |
+| `:797` / `:759` | o `Coletor` em `web.rs:807`, a `PortaCache` em `web.rs:769` |
 | `:2005-2037` (`CHAVES`) | `web.rs:2081-2113` |
 | `web.rs` com 2688 linhas | 2 991 linhas nesta roda |
 | `mcp/execucao.rs:319` / `:758` (BANCOS, CONC3) | `:325` / `:764` — derivação da M6, já corrigida lá |

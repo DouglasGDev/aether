@@ -16,7 +16,7 @@ Os arquivos que este doc descreve, com o censo de cada um medido nesta árvore
 | `src-tauri/src/ai/memoria.rs` | 4094 | a terceira fonte, a ficha, o bloco do turno |
 | `src-tauri/src/commands.rs` | 1936 | cinco comandos + o ponto de injeção do turno |
 | `src-tauri/src/local/mod.rs` | — | entrada de catálogo, despacho, censo do catálogo |
-| `src-tauri/src/local/vista.rs` | — | `Vista::Base` (`vista.rs:169`) |
+| `src-tauri/src/local/vista.rs` | — | `Vista::Base` (`vista.rs:240`) |
 | `src-tauri/src/local/memoria.rs`, `ai/mod.rs`, `mcp/execucao.rs`, `mcp/servidor.rs`, `state.rs`, `lib.rs` | — | registro, estado, o braço que o `match` exaustivo obrigou |
 | `src/App.tsx`, `components/AppMenu.tsx`, `components/ToolCard.tsx`, `components/ResultCard.tsx`, `lib/api.ts`, `lib/atalhos.ts`, `lib/display.ts`, `lib/types.ts`, `styles.css` | 5180 (css) | a cara do efeito |
 | `locales/pt-BR.json`, `locales/en-US.json` | 1117 chaves cada | as 52 chaves da família |
@@ -144,7 +144,7 @@ abrir um dos dois ainda deixa o bloco vazio. O item 6 tem a transcrição.
 
 ## 4. A ferramenta e o catálogo: 13 desligada, 14 ligada
 
-Uma porta só: `escrever_na_base` (`local/mod.rs:243`, `Mutating`), despacho em
+Uma porta só: `escrever_na_base` (`local/mod.rs:262-265`, `Mutating`), despacho em
 `local/mod.rs:360`, execução em `local/base.rs:23`. O efeito é `Mutating` e não
 `Destructive` porque a nota nova não tira nada do que estava lá; reescrever pelo
 id que o pedido diz é decisão do dono. O esquema tem quatro propriedades
@@ -172,19 +172,20 @@ com o eco dos dois lados (o que a pessoa pediu e o que o disco respondeu) em vez
 de um "pronto". Enquanto o índice está varrendo, a tela relê a cada segundo em
 vez de fingir que o número parou.
 
-Os chips separam as três contas que o `EstadoBase` (`commands.rs:1592`) devolve
+Os chips separam as três contas que o `EstadoBase` (`commands.rs:3351`) devolve
 separadas — `base.naPasta` (o disco), `base.noIndice` (o índice), `base.pecas` e
 `base.fixadas` / `base.fixadasIndice` (as presas, na pasta e no índice). Quando o
 índice sabe de menos que a pasta, a tela diz por quê com a palavra do próprio
 núcleo (`base.semCodificador`, `base.indexando`) — os mesmos estados que a tela
 de memória já mostram, e o diálogo só tem o botão de ir até lá
-(`base.irMemoria`, a cadeia `App.tsx:1150-1152`).
+(`base.irMemoria` em `BaseDialog.tsx:304`, e o `onAbrirMemoria` ligado
+em `App.tsx:2551-2554`).
 
 A entrada: `/base` no composer (`atalhos.ts:42`), item no menu (`AppMenu.tsx:63`)
 e o cartão da ferramenta (`ToolCard.tsx:224-267`), com o chip de efeito vindo de
-`display.ts` para a origem nova (`fixada` → `memoria.origemFixada` `:70`,
-`documento` → `memoria.fonteDocumento` `:78`). O `ResultCard.tsx:24` declara
-`base: true` para o cartão saber que existe vista nova.
+`display.ts`: `ORIGEM_KEY` publica `memoria.origemFixada` em `display.ts:74` e
+`FONTE_KEY` publica `memoria.fonteDocumento` em `display.ts:82`. Que o cartão
+saiba que existe vista nova vem de `TIPOS_VISTA`, que declara `base` em `ResultCard.tsx:24`.
 
 ## 6. As 52 chaves publicadas
 

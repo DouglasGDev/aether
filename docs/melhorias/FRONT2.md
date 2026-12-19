@@ -230,7 +230,7 @@ só — seria duas políticas pela metade em vez de uma inteira.
 
 **Corrida (lida no código dos dois lados):** o medo é um snapshot antigo apagar
 os argumentos de um pedido recém-chegado — sobretudo porque o mesmo manipulador
-que insere em `requests` chama `void refresh()` em seguida (`App.tsx:926-935`), e se
+que insere em `requests` chama `refresh` em seguida (`App.tsx:936`), e se
 o `pending_approvals` daquele refresh ainda não trouxesse o id a entrada seria
 podada no ato e o cartão nasceria sem argumentos. Não acontece, e isso tem
 evidência lida do lado Rust: em `src-tauri/src/mcp/execucao.rs` o
@@ -251,7 +251,8 @@ hoje, e a corrida voltou pela janela aberta: a prova da dica de aspa (`MCP.md`) 
 turno, real fora dele. Desde então o `PendingApproval` carrega `resumo`
 (`permissions/mod.rs:109`, `mcp/execucao.rs:264`) e o `pending_approvals` devolve a linha
 mascarada (`commands.rs:77`), então o cartão mostra `caminho=… · token=•` mesmo quando o
-`requests` não tem entrada (`ApprovalCard.tsx:47-64`). A ordenação por chave é o que o teste
+`requests` da tela não tem entrada: as `entries` de `ApprovalCard.tsx:47-64` vazias caem
+no ramo do `resumo`. A ordenação por chave é o que o teste
 `o_resumo_do_pedido_ordena_as_chaves_e_cabe_na_tela` cobra, e o fio do `insert_pending` é o que
 cobra `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo`.
 
@@ -276,19 +277,19 @@ E o grep simples, depois da edição:
 - `grep -rn "toolCatalog\|resolveIntent\|chatHistory\|connectorTools" src` →
   **sem saída** (exit 1).
 - `git grep -n "toolCatalog\|resolveIntent\|chatHistory\|connectorTools" HEAD -- src`
-  → 4 ocorrências, todas em `src/lib/api.ts:53,54,55,80`.
+  → 4 ocorrências, todas nas linhas 53, 54, 55 e 80 do `api.ts` no HEAD.
 
-**Removidos:** `connectorTools`, `toolCatalog`, `resolveIntent` (HEAD
-`api.ts:53-56`) e `chatHistory` (HEAD `api.ts:80`). Na árvore atual,
-`src/lib/api.ts:52-53` é `connectedConnectors` → `allTools`, colados.
+**Removidos:** `connectorTools`, `toolCatalog`, `resolveIntent` e `chatHistory` — no
+`api.ts` do HEAD eles ocupavam as linhas 53, 54, 55 e 80. Na árvore atual, o
+`connectedConnectors` de `src/lib/api.ts:116` e o `allTools` de `src/lib/api.ts:117`
+são vizinhos, colados.
 
-**Vivo — ficou, como manda o contrato:** `bancosDescobrir`
-(`src/lib/api.ts:107-108`) tem consumidora real:
-`src/components/BancosDialog.tsx:154` — `await api.bancosDescobrir(...)`. Não
-toquei.
+**Vivo — ficou, como manda o contrato:** o `bancosDescobrir` de
+`src/lib/api.ts:320-321` tem consumidora real: a chamada
+`bancosDescobrir` em `src/components/BancosDialog.tsx:197`. Não toquei.
 
-**Achado extra da varredura, deixado de propósito:** `vozFalar`
-(`src/lib/api.ts:114`) não tem nenhuma menção fora de `api.ts`. Não removi: está
+**Achado extra da varredura, deixado de propósito:** o `vozFalar` de
+`src/lib/api.ts:327` não tem nenhuma menção fora de `api.ts`. Não removi: está
 fora dos cinco nomes do meu contrato e há outros quatro agents na árvore agora —
 se algum estiver ligando um botão de fala neste lote, eu quebro o build deles
 para cumprir uma linha de doc. Fica registrado com a evidência acima para o
@@ -427,13 +428,13 @@ número da tabela não fecha redondo.
 - `src/App.tsx:82-105` — `FronteiraDeCarregamento`: import dinâmico é leitura de
   disco, e um chunk que não vem produz throw no render; sem borda, o React
   desmonta a árvore e a tela fica branca no meio de um turno. A borda devolve
-  `message(cause)` na `.fault-bar` que o app já usa (a mesma de `App.tsx:947`),
+  `message(cause)` na `.fault-bar` que o app já usa (a mesma de `App.tsx:172`),
   sem inventar texto.
-- `src/App.tsx:841-851` — o palco do grafo sob `Suspense`, com
+- `src/App.tsx:2314-2325` — o palco do grafo sob `Suspense`, com
   `fallback={<p className="sheet-note">{t("geral.carregando")}</p>}`: estado
   real, chave existente (`geral.carregando`), e a convenção já usada em
-  `VozDialog.tsx:211`, `AdaptadoresDialog.tsx:148`, `MemoriaDialog.tsx:265`
-  (`grep -rn "geral.carregando" src` → 9 ocorrências; além da minha em
+  `VozDialog.tsx:210`, `AdaptadoresDialog.tsx:158`, `MemoriaDialog.tsx:262`
+  (`grep -rn "geral.carregando" src` → 11 ocorrências; além da minha em
   `App.tsx:842`, sete são `.sheet-note` exatamente assim e a oitava é
   `IntentBar.tsx:37`).
 - `src/App.tsx:963-1033` — os onze dialogs sob um único `Suspense
@@ -455,9 +456,9 @@ posso mover com os arquivos que tenho:
 
 1. **`react-markdown` + `remark-gfm` + a família `micromark` (172.306 B lidos no
    disco)** só saem do caminho de abertura se `Conversation` for lazy.
-   `App.tsx:9` importa `emptyTurn` e `turnsDe` do mesmo módulo
+   `App.tsx:13` importa `emptyTurn` e `turnsDe` do mesmo módulo
    `src/components/Conversation.tsx`, e as duas funções são chamadas em caminho
-   síncrono (`App.tsx:494-495`, `:313`, `:573`). Enquanto as duas morarem lá,
+   síncrono (`App.tsx:1890-1891`, `:646`, `:985`). Enquanto as duas morarem lá,
    `Conversation` não pode virar chunk assíncrono. **Correção real:** mover
    `emptyTurn`/`turnsDe` para `src/lib/` e então
    `lazy(() => import("./components/Conversation"))`. `Conversation.tsx`
@@ -513,10 +514,11 @@ snapshot e continua sem a chave:
 ```
 
 O que a máscara **não** pode fazer é mentir para quem roda: a ferramenta recebe o byte original,
-e isso está travado em `a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto`
-(`mcp/execucao.rs:1004`) escrevendo um arquivo real com a linha crua. Que a cópia mascarada não
+e isso está travado no teste `a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto`
+de `mcp/execucao.rs:1059`, que escreve um arquivo real com a linha crua. Que a cópia mascarada não
 altera execução foi conferida no fonte antes de assinar: quem assina o
-`McpEvent::ApprovalRequested` em produção é um só (`lib.rs:251`, publicado em `lib.rs:259`), a
+`McpEvent::ApprovalRequested` em produção é um só: um `subscribe` (`lib.rs:251`) e um
+`emit` (`lib.rs:259`) na bomba de eventos da janela, a
 janela usa o `request` apenas para desenhar, e o que vai para a ferramenta é o `argumentos` do
 chamador. Os braços de mutação que provam as cinco regras estão em `scratch/muta-resumo.py`
 (M-R6 a M-R10), com a corrida registrada em `MCP.md`.
@@ -530,8 +532,8 @@ reutilizadas, conferidas nos dois arquivos:
 
 | chave | pt-BR | en-US | onde entrou |
 |---|---|---|---|
-| `ligacoes.aether` | `Aether` | `Aether` | `App.tsx:800` (marca do cabeçalho) |
-| `geral.carregando` | `Carregando` | `Loading` | `App.tsx:842` (fallback do grafo) |
+| `ligacoes.aether` | `Aether` | `Aether` | a chave `ligacoes.aether` em `App.tsx:2264`, no cabeçalho |
+| `geral.carregando` | `Carregando` | `Loading` | a chave `geral.carregando` em `App.tsx:2316`, no fallback |
 
 Uma chave ficou **órfã** por causa do FU1: `servidores.catalogoNota`
 (`locales/pt-BR.json:190`, `locales/en-US.json:190`). Não a apaguei — locale não
@@ -553,7 +555,7 @@ alegação já está em `README.md:3-5`).
    passaram verdes com um wrapper da `api.ts` que ninguém chama — hoje exigem nome
    pedido fora da `api.ts` ou wrapper chamado fora dela, e o censo refeito conta
    176 (`MCP.md`, oitava leitura).
-3. ~~`vozFalar` (`src/lib/api.ts:114`) é a única chave do `api` sem nenhuma menção
+3. ~~o `vozFalar` de `src/lib/api.ts:327` é a única chave do `api` sem nenhuma menção
    fora de `api.ts` na árvore de hoje; deixei viva por risco de colisão com a
    frente que está em `VozDialog.tsx` agora (FU6).~~ **Fechado em 2026-12-16** —
    `VozDialog.tsx:120` a chama, num campo da aba Fala para dizer o que está salvo

@@ -45,15 +45,15 @@ aceitava a escrita desligada. Não era um segundo gate — era a ausência dele:
 
 **Correção.** O cadastro passa a ser um só objeto dividido com a execução:
 `McpManager` guarda `Arc<RwLock<Registry>>` (`manager.rs:97`) e o entrega à
-`Execucao` no construtor (`manager.rs:159`), campo declarado em
-`execucao.rs:35`. A leitura é `Execucao::permite_local` (`execucao.rs:116`), que
+`Execucao` no construtor (`manager.rs:165`), campo declarado em
+`execucao.rs:37`. A leitura é `Execucao::permite_local` (`execucao.rs:208`), que
 confere a allowlist do conector embutido e responde `false` quando o cadastro não
 tem o conector — a mesma resposta de `manager::permitidas`, para o mesmo ato não
 ter duas. O servidor usa isso nos três lugares onde fala do catálogo:
 
 - `catalogo_publicado(&execucao)` filtra (`servidor.rs:359`);
-- `ferramentas_anunciadas(&execucao)` anuncia o recorte (`servidor.rs:369`);
-- `call_tool` resolve o efeito no recorte (`servidor.rs:314`): nome desligado cai
+- `ferramentas_anunciadas(&execucao)` anuncia o recorte (`servidor.rs:374`);
+- `call_tool` resolve `ferramenta.efeito` no recorte (`servidor.rs:319`): nome desligado cai
   no ramo que já existia — `erros.ferramentaInexistente`, com a lista das
   ferramentas realmente ligadas. Nenhuma chave de i18n nova, nenhum caminho novo,
   e a lista que devolve o nome errado não entrega capacidade desligada.
@@ -93,7 +93,7 @@ extensão, então `LEIA-ME.md` e `LEIA-ME.txt` escreviam no **mesmo** temporári
 e o chat e um cliente MCP na placa de retorno chamam a mesma ferramenta, ao mesmo
 tempo. Quem renomeasse primeiro publicaria o corpo da outra.
 
-**Correção.** `temporario_de` (`arquivos.rs:361`) mantém o nome inteiro do alvo —
+**Correção.** `temporario_de` (`arquivos.rs:532`) mantém o nome inteiro do alvo —
 para um `aether-tmp` perdido na pasta dizer de que arquivo ele era — e acrescenta
 pid e um contador estático (`arquivos.rs:355`, `AtomicU64`), único por escrita
 dentro do processo. O nome continua derivado do alvo, nunca sorteado às cegas, e
@@ -125,20 +125,20 @@ instalado (rmcp 3.10.0, `transport/child_process.rs`): a futura stdio carrega o
 assim para ninguém "consertar" o que não existe; o defeito real era a falta de
 prazo.
 
-**Correção.** `PRAZO_CONEXAO` de 45 s (`manager.rs:1050`) — folgado o bastante
+**Correção.** `PRAZO_CONEXAO` de 45 s (`manager.rs:1095`) — folgado o bastante
 para um `npx` que precisa baixar o pacote, apertado o bastante para não ser a
-tela girando. `dentro_do_prazo` (`manager.rs:1060`) recebe o prazo como parâmetro
+tela girando. `dentro_do_prazo` (`manager.rs:1105`) recebe o prazo como parâmetro
 para a conta poder ser conferida em teste sem esperar 45 s reais, e o erro diz
 **qual** servidor ficou calado (`erros.servidorSemResposta`, nos dois idiomas).
-Coberto o `dial` (`manager.rs:938`, chamado em `:391` e `:394`) e a descoberta
-(`:400`); se a descoberta estoura, o cliente é cancelado antes de devolver o erro. Na saída do aplicativo,
-`desligar` (`manager.rs:923`) derruba o servidor publicado e cada conector, e
-entra no gancho de `RunEvent::Exit` (`lib.rs:275-280`) com teto próprio de 5 s
-(`PRAZO_DESLIGAR`, `lib.rs:286`)
+Coberto o `dial` (`manager.rs:967`, chamado em `:383` e `:386`) e a descoberta
+(`:408`); se a descoberta estoura, o cliente é cancelado antes de devolver o erro. Na saída do aplicativo,
+`desligar` (`manager.rs:952`) derruba o servidor publicado e cada conector, e
+entra no gancho de `RunEvent::Exit` (`lib.rs:503-508`) com teto próprio de 5 s
+(`PRAZO_DESLIGAR`, `lib.rs:536`)
 para um servidor teimoso não segurar a janela aberta.
 
 Que o gancho é chamado antes do `cleanup_before_exit()` é lido do fonte do
-tauri 2.12.5 (no registro do cargo: `tauri-2.12.5/src/app.rs:1449-1452` — o
+tauri 2.12.5 (no registro do cargo: as linhas 1449 a 1452 de `tauri-2.12.5/src/app.rs` — o
 `RunEvent::Exit` dispara o callback em `:1451` e só então chama o cleanup em
 `:1452`), e o `async_runtime` guarda o runtime do processo
 numa `OnceLock` — por isso o `block_on` na saída é seguro, não um acaso.
@@ -163,7 +163,7 @@ passagem. O que está medido é o `dentro_do_prazo` com prazos de teste; o valor
 `tokio::spawn` sem registrar a tarefa em lugar nenhum. `fechar` (`servidor.rs:197`)
 promete outra coisa — "cancela o laço de aceitação, espera a tarefa sair e só então
 solta a porta" — e essa promessa só alcançava o laço: a tarefa do listener
-(`servidor.rs:204`) voltava, o `fechar` devolvia `true`, a tela registrava
+(`servidor.rs:203`) voltava, o `fechar` devolvia `true`, a tela registrava
 "parado", e uma conexão aberta antes do fecho continuava viva dentro de uma tarefa
 órfã. Pior: aquela tarefa não selecionava o `CancellationToken` nenhum — o
 cancelamento era conferido entre aceitações, nunca dentro de uma conexão — então
@@ -175,22 +175,22 @@ gerente inteiro (`lib.rs:278`) e o servidor MCP é uma das coisas que ele derrub
 **Correção.** O conjunto de conexões passa a ser do laço, e o laço é esperado:
 
 - `conexoes: tokio::task::JoinSet<()>` criado no topo do `aceitar`
-  (`servidor.rs:425`) e dreno antes de devolver (`servidor.rs:439`);
-- `conectar` (`servidor.rs:445`) registra em vez de soltar: `conexoes.spawn`
-  (`servidor.rs:460`). Um erro de aceitação continua sendo um pacote fora do
-  lugar, não a morte do servidor — o `let Ok(..) else { return }` preserva o
-  comportamento que já existia no `match` antigo (`servidor.rs:452`);
+  (`servidor.rs:430`) e dreno antes de devolver (`servidor.rs:444`);
+- `conectar` (`servidor.rs:451`) registra em vez de soltar: `conexoes.spawn`
+  (`servidor.rs:466`). Um erro de aceitação continua sendo um pacote fora do
+  lugar, não a morte do servidor: o `let Ok(..) else { return }` dentro do
+  `conectar` (`servidor.rs:458`) preserva o comportamento do `match` antigo;
 - cada conexão também cai com o servidor: o `serve_connection` entra num
-  `tokio::select!` ao lado de `parada.cancelled()` (`servidor.rs:465-490`),
+  `tokio::select!` ao lado de `parada.cancelled()` (`servidor.rs:471-496`),
   porque uma soquete pendurada no meio de um pedido não é razão para o fecho não
   acontecer;
 - as que terminam saem do conjunto enquanto o laço ainda aceita
-  (`servidor.rs:434`), senão a lista só cresceria até o `fechar`;
-- `drenar` (`servidor.rs:498`) espera o que está em curso com teto
+  (`servidor.rs:439`), senão a lista só cresceria até o `fechar`;
+- `drenar` (`servidor.rs:503`) espera o que está em curso com teto
   (`PRAZO_DRENO`, 2 s em `servidor.rs:417`) e, estourado, corta o resto com
-  `conexoes.shutdown()` (`servidor.rs:504`) — o `fechar` do aplicativo não fica
+  `conexoes.shutdown()` (`servidor.rs:509`) — o `fechar` do aplicativo não fica
   refém de um cliente mudo do outro lado da loopback. Os dois segundos cabem nos
-  cinco de `PRAZO_DESLIGAR` (`lib.rs:286`) com folga, e é por isso que o valor é 2.
+  cinco de `PRAZO_DESLIGAR` (`lib.rs:536`) com folga, e é por isso que o valor é 2.
 
 **Medido.** Vermelho, com o teste da árvore contra o comportamento de antes (spawn
 solto, sem `parada` e sem dreno):
@@ -200,7 +200,7 @@ solto, sem `parada` e sem dreno):
 Verde, hoje: `cargo test --lib mcp::servidor` → **12 passaram, 0 falharam,
 finished in 0.12 s**.
 
-O teste (`fechar_corta_a_conexao_que_ja_estava_aberta`, `servidor.rs:758`) é
+O teste (`fechar_corta_a_conexao_que_ja_estava_aberta`, `servidor.rs:768`) é
 auto-provado de propósito, nas três leituras que faz:
 
 1. um `GET /mcp` com o bearer precisa **ser respondido** antes do `fechar` — sem
@@ -222,18 +222,18 @@ verificável com o app aberto". **Falso**: `publicador()` + `abrir()` já exerci
 o laço inteiro numa porta efêmera de loopback, pelo mesmo caminho do teste antigo
 `abrir_e_idempotente_e_fechar_solta_a_porta`. O que continua **ALEGADO**, e não
 medido aqui: o estouro do teto de 2 s contra um `tools/call` comprido de verdade e
-o `desligar` dentro dos 5 s reais de `lib.rs:278` (o teto é `PRAZO_DESLIGAR`,
-`lib.rs:286`) — o teste fecha uma conexão que
+o `desligar` dentro dos 5 s reais de `lib.rs:508` (o teto é `PRAZO_DESLIGAR`,
+`lib.rs:536`) — o teste fecha uma conexão que
 não está no meio de um trabalho, então o ramo do `shutdown()` é lido do fonte, não
 cronometrado.
 
 ## M6 — o Parar devolvia a conversa e o `cmd` ficava escrevendo na pasta
 
 **Defeito (medido antes de tocar no código).** A cadeia de cancelamento termina em
-`bloqueante_cancelavel` (`execucao.rs:325`), que corta a **espera** do
+`bloqueante_cancelavel` (`execucao.rs:563`), que corta a **espera** do
 `spawn_blocking` e não o trabalho: derrubar o `JoinHandle` não mata um
 `std::process::Command` — é o que o teste `cancelamento_encerra_a_espera_do_spawn_blocking_sem_matar_o_processo`
-(`execucao.rs:764`) declara verde, e ele continua verde hoje. Faltava o ramo local
+(`execucao.rs:1556`) declara verde, e ele continua verde hoje. Faltava o ramo local
 ter a própria alça, e `local::executar` era o único chamador de
 `bloqueante_cancelavel` sem predicado nenhum (o ramo de bancos já tinha o seu desde
 a §6 de `BANCOS.md`). Medi com um teste temporário na porta, comando
@@ -253,12 +253,12 @@ direitos daquele cadastro na mão.
 **Correção.** O mesmo formato que a §6 usou no SQLite — um predicado emprestado, o
 módulo local sem saber o que é turno:
 
-- `local::Parada` (`local/mod.rs:43`) é o alias estrutural
+- `local::Parada` (`local/mod.rs:49`) é o alias estrutural
   `Arc<dyn Fn() -> bool + Send + Sync>`, duplicado de propósito: `local` não passa
   a depender de `bancos::motor` por causa de um tipo.
-- `local::executar` ganhou o último parâmetro (`local/mod.rs:351-358`) e o entrega só ao
+- `local::executar` ganhou o último parâmetro (`local/mod.rs:405-411`) e o entrega só ao
   ramo que espera um processo: `"executar_comando" => terminal::executar_com_parada(&args, pastas, parada)`
-  (`local/mod.rs:375`). Os outros doze braços continuam sem receber nada porque não há
+  (`local/mod.rs:429`). Os outros doze braços continuam sem receber nada porque não há
   o que cortar neles — `ler_arquivo` volta quando o disco volta. (Na manhã desta
   roda eram treze com um vazio: `buscar_na_web` passou a receber o predicado à
   tarde, `local/mod.rs:454`, e o braço saiu desta lista no §15 de `REDE.md`.)
@@ -274,11 +274,11 @@ módulo local sem saber o que é turno:
   `:157`), que derruba a lista inteira de uma vez; o `taskkill /T /F` de antes abortava no
   primeiro processo que não matava e deixava um `npm` rodando escondido.
 - Devolver `Err(erros.pedidoCancelado)` (`local/terminal.rs:303-305`) em vez de um campo
-  `cancelado` em `Vista::Comando`: a chave já existe (`locales/pt-BR.json:944`), o
+  `cancelado` em `Vista::Comando`: a chave `erros.pedidoCancelado` já existe (`locales/pt-BR.json:1448`), o
   contrato da frente não muda, e o cartão não corre o risco de desenhar como
   resultado uma saída lida pela metade — os tubos nem são drenados nesse ramo.
-- A fiação: `execucao.rs:304-305` converte o `CancellationToken` do turno no
-  predicado e `execucao.rs:313` o entrega.
+- A fiação: o token do turno vira `parada` (`execucao.rs:523`)
+  e vai ao ramo do terminal na linha 531 do mesmo arquivo.
 
 **Mutantes (três, cada um matando a metade que o teste dele afirma).**
 
@@ -358,16 +358,17 @@ finished in 4.22 s** (o um novo é o teste de M5); `cargo test --lib mcp::servid
 
 ## Sexta leitura (2026-12-01): os ponteiros re-derivados
 
-Cada `arquivo:NNN` deste dossiê foi re-aberto contra a árvore de hoje. O que
-estava velho e foi corrigido no corpo do texto: `manager.rs:80`/`138` → `:97`/`:159`
-(o campo `registry` e o `Execucao::nova` que o recebe), `execucao.rs:30`/`112` →
-`:34`/`:116`, `servidor.rs:358`/`368`/`313` → `:359`/`:369`/`:314`,
-`servidor.rs:198` → `:197`, `:424`/`:438` → `:425`/`:439`, `:430` → `:434`,
-`:494`/`:408`/`:500` → `:498`/`:412`/`:504`, `:709` → `:758`,
-`manager.rs:721`/`731`/`354`/`361`/`633` → `:1050`/`:1060`/`:938` (com as chamadas
-em `:391` e `:394`)/`:400`/`:923`, e os três `lib.rs` → `:275-280`, `:278`, `:286`.
-Nenhum deles apontava para uma linha inexistente: apontava para outra coisa do mesmo
-arquivo, que é o erro que o `cargo` não vê.
+Cada `arquivo:NNN` deste dossiê foi re-aberto contra a árvore daquele dia. O que
+estava velho subiu no corpo do texto: as linhas 80 e 138 de `manager.rs` foram para
+97 e 159 (o campo `registry` e o `Execucao::nova` que o recebe), as 30 e 112 de
+`execucao.rs` para 34 e 116, as 358, 368 e 313 de `servidor.rs` para 359, 369 e 314,
+a 198 para 197, as 424 e 438 para 425 e 439, a 430 para 434, as 494, 408 e 500 para
+498, 412 e 504, a 709 para 758, as linhas 721, 731, 354, 361 e 633 de `manager.rs`
+para 1050, 1060, 938 (com as chamadas em 391 e 394), 400 e 923, e os três `lib.rs`
+para 275-280, 278 e 286. Nenhum deles apontava para uma linha inexistente: apontava
+para outra coisa do mesmo arquivo, que é o erro que o `cargo` não vê. A passagem de
+2026-12-19 re-derivou a lista inteira de novo — os números acima são os daquela
+tarde, e o corpo do texto é o que traz os de hoje.
 
 As portas de hoje, medidas antes de escrever este parágrafo:
 
@@ -401,14 +402,14 @@ frente: 183 comandos registrados, quatro sem nenhum `invoke("…")` em `src/` �
 exatamente os quatro nomeados acima. A cadeia que só eles mantinham viva, lida
 linha a linha:
 
-| peça | onde estava | quem mais usa |
+| peça | onde estava (linha da árvore do registro, dita como prosa) | quem mais usa |
 |---|---|---|
-| `connector_tools` → `McpManager::tools` | `commands.rs:193` | `tools` tem outros chamadores (`all_tools`, `anunciadas`) — **fica** |
-| `tool_catalog` → `McpManager::catalog` | `commands.rs:198`, `manager.rs:324` | nenhum outro — **sai** |
-| `resolve_intent` → `search_tools` → `intent::rank` | `commands.rs:203`, `manager.rs:315`, `intent.rs:13` | `rank` só tinha este chamador — **sai** |
-| `chat_history` → `session::trava_historico` | `commands.rs:1465`, `session.rs:668` | a trava tem quinze chamadores — **fica** |
-| `mcp/catalog.rs` (`CatalogBudget`, `CatalogEntry`, `render`, `estimate_tokens`) | 140 linhas, 6 testes | `render` só era chamado por `manager.rs:335` — **sai** |
-| `mcp/intent.rs` (`tokens`, `rank`) | 117 linhas, 7 testes | só `manager.rs:321` — **sai** |
+| `connector_tools` → `McpManager::tools` | linha 193 de `commands.rs` | `tools` tem outros chamadores (`all_tools`, `anunciadas`) — **fica** |
+| `tool_catalog` → `McpManager::catalog` | linha 198 de `commands.rs`, linha 324 de `manager.rs` | nenhum outro — **sai** |
+| `resolve_intent` → `search_tools` → `intent::rank` | linha 203 de `commands.rs`, linha 315 de `manager.rs`, linha 13 de `intent.rs` | `rank` só tinha este chamador — **sai** |
+| `chat_history` → `session::trava_historico` | linha 1465 de `commands.rs`, linha 668 de `session.rs` | a trava tem quinze chamadores — **fica** |
+| `mcp/catalog.rs` (`CatalogBudget`, `CatalogEntry`, `render`, `estimate_tokens`) | 140 linhas, 6 testes | `render` só era chamado pela linha 335 de `manager.rs` — **sai** |
+| `mcp/intent.rs` (`tokens`, `rank`) | 117 linhas, 7 testes | só a linha 321 de `manager.rs` — **sai** |
 
 `crate::ai::catalog` é outro catálogo — o dos modelos GGUF — e não foi tocado: as
 cinquenta e tantas citações a `catalog::` nesse sentido são dele, e a varredura
@@ -416,8 +417,8 @@ que separou as duas coisas foi lida antes de qualquer `rm`.
 
 **O que saiu.** Os quatro `#[tauri::command]` de `commands.rs` e os quatro
 registros de `lib.rs`; `McpManager::search_tools` e `McpManager::catalog`
-(`manager.rs:315-336`) com o `use super::catalog::{CatalogBudget, CatalogEntry,
-render}` (`manager.rs:2`); os módulos `mcp/catalog.rs` e `mcp/intent.rs`, com os
+(as linhas 315 a 336 de `manager.rs` naquela árvore) com o `use super::catalog::
+{CatalogBudget, CatalogEntry, render}` da linha 2 dele; os módulos `mcp/catalog.rs` e `mcp/intent.rs`, com os
 `pub mod` e o `pub use catalog::{CatalogBudget, CatalogEntry}` de `mcp/mod.rs`
 (16 linhas para 12); e o `use crate::mcp::catalog::CatalogBudget` de
 `commands.rs:20`. Antes de apagar os dois arquivos, os dois foram conferidos em
@@ -426,10 +427,11 @@ git, não só por cópia.
 
 **Os comentários que citavam o comando morto.** Três doc comments usavam
 `chat_history` como exemplo de comando síncrono que lê a trava do histórico sem
-`Result` na assinatura: `state.rs:25-26`, `ai/session.rs:570` e
-`ai/session.rs:1669`. O que sobra vivo é `ai_status` (`commands.rs:1177`,
-síncrono, sem `Result`, lendo `trava_historico(&ai.history).len()` em
-`commands.rs:1190`) e `adaptadores_estado` (`commands.rs:3480`). Os três foram
+`Result` na assinatura: as linhas 25 e 26 de `state.rs` e as linhas 570 e 1669 de
+`ai/session.rs`, todas da árvore daquele dia. O que sobra vivo é `ai_status`
+(`commands.rs:1182`), síncrono, sem `Result`, lendo o `.len()` de
+`trava_historico(&ai.history)` na linha 1195 dele, e `adaptadores_estado`
+(`commands.rs:3485`). Os três foram
 reescritos para citar só o que existe — um comentário que aponta para um comando
 apagado é o mesmo erro que o `cargo` não vê, citado na sexta leitura acima.
 
@@ -466,7 +468,7 @@ zero erros. `npm run build` → OK (`✓ built in 866 ms`, chunk de entrada 1201
 ≤ teto 160000 B).
 
 **Registros que não foram reescritos.** `CONC2.md:69` e `CONC2.md:185` citam
-`chat_history` com os ponteiros daquela árvore (`commands.rs:773`); são o censo
+`chat_history` com a linha 773 daquela árvore no `commands.rs`; são o censo
 de um lote fechado e continuam dizendo o que foi medido então. O que mudou é o
 hoje, e é este parágrafo que o diz.
 
@@ -488,8 +490,8 @@ nenhuma chamada para nenhum dos sete.
 | `canais_definir_instrucoes` | `:267` | nada: só a ordem **por sessão** era gravável | capacidade — ganha tela |
 | `opencode_perguntar` | `:293` | nada: só a sonda da cadeia existia | capacidade — ganha tela |
 | `voz_falar` | `:311` | nada: os ajustes eram salvos, nunca ditos | capacidade — ganha tela |
-| `opencode_catalogar` | `:284` | `opencode_cadeia` já devolve o censo (`src/lib/types.ts:197`) | redundante — sai |
-| `opencode_provar` | `:285` | `opencode_cadeia` já devolve a prova (`src/lib/types.ts:198`) | redundante — sai |
+| `opencode_catalogar` | `:284` | `opencode_cadeia` já devolve o censo — `CadeiaOpencode` em `src/lib/types.ts:198` | redundante — sai |
+| `opencode_provar` | `:285` | `opencode_cadeia` já devolve a prova — `CadeiaOpencode` em `src/lib/types.ts:199` | redundante — sai |
 | `ide_vigia_estado` | `:242` | `ide_vigia_ligar`/`desligar` já devolvem a situação e `ide_vigia_ouvir` os lotes | redundante — sai |
 
 `canais_definir_instrucoes_sessao` (`:273`) não estava na lista: tinha chamador
@@ -497,17 +499,17 @@ em `HEAD:src/components/CanaisDialog.tsx:300`.
 
 **As três que saíram.** O `#[tauri::command]` de `commands.rs`, o registro de
 `src-tauri/src/lib.rs` e o wrapper da `src/lib/api.ts` — três de cada. Os tipos
-`CensoOpencode` e `ProvaOpencode` **ficam** (`src/lib/types.ts:172,187`): a
+`CensoOpencode` **fica** em `src/lib/types.ts:172` e `ProvaOpencode` em `:187`: a
 cadeia continua devolvendo os dois, e `ServerDialog.tsx:347-348` os lê.
 
 **As quatro que ganharam tela.**
 
 | comando | onde entrou | o que a tela faz |
 |---|---|---|
-| `canais_definir_instrucoes` | `CanaisDialog.tsx:50`, `:270-308` | o cartão do canal, aberto, ganha a ordem do canal: textarea com rascunho local e um gravar que limpa o rascunho depois de escrever |
-| `opencode_perguntar` | `ServerDialog.tsx:64-65`, `:410-422`, `:879-903` | a linha do opencode ganha um turno: uma pergunta escrita à mão que a rota responde sem conversa no meio, e a resposta sai num `pre.server-log` |
-| `terminal_listar` | `PainelDeTerminal.tsx:32-38`, `:59`, `:149-197`, `:267-289` | a casca sem dono depois de um reload vira chip, com Reaparelhar (a mais velha) e Encerrar |
-| `voz_falar` | `VozDialog.tsx:31`, `:115-124`, `:302-319` | a aba Fala ganha "Dizer com o que está gravado": o texto dito pelo que está salvo agora |
+| `canais_definir_instrucoes` | `api.ts:286`, com o chamado `canaisDefinirInstrucoes` em `CanaisDialog.tsx:294` | o cartão do canal, aberto, ganha a ordem do canal: textarea com rascunho local e um gravar que limpa o rascunho depois de escrever |
+| `opencode_perguntar` | `api.ts:310`, com o chamado `opencodePerguntar` em `ServerDialog.tsx:422` | a linha do opencode ganha um turno: uma pergunta escrita à mão que a rota responde sem conversa no meio, e a resposta sai num `pre.server-log` |
+| `terminal_listar` | `api.ts:224`, com o chamado `terminalListar` em `PainelDeTerminal.tsx:151` | a casca sem dono depois de um reload vira chip, com Reaparelhar (a mais velha) e Encerrar |
+| `voz_falar` | `api.ts:327`, com o chamado `vozFalar` em `VozDialog.tsx:120` | a aba Fala ganha "Dizer com o que está gravado": o texto dito pelo que está salvo agora |
 
 A ordem do canal não é fallback de sessão: o prompt empilha três blocos —
 objetivo do agente, ordem do canal, ordem da sessão (`canais/registro.rs:467-482`)
@@ -515,7 +517,7 @@ objetivo do agente, ordem do canal, ordem da sessão (`canais/registro.rs:467-48
 
 **O portão que a app de pé corrigiu.** O botão do turno nasceu ligado a
 `rota?.situacao === "pronto"`. Premido com a rota assim, o comando recusou:
-`opencode_perguntar` (`commands.rs:781`, rota montada em `:800`) monta a rota com `state.opencode.rota`,
+`opencode_perguntar` (`commands.rs:781`, rota montada na linha 805) monta a rota com `state.opencode.rota`,
 e `rota()` → `rota_para()` exige o filho de pé (`ai/opencode.rs:2471-2494`).
 «Pronto» só diz que a cadeia foi conferida. O portão passou a
 `servindo === null` (`ServerDialog.tsx:900`), que é o que `recarregarRota`
@@ -570,8 +572,7 @@ existem (`commands.rs:752` e `:618`) e estão registrados (`lib.rs:373-385`), e 
 Tauri 2 comando da própria app não passa por `capabilities/default.json` — o arquivo
 (`:6-13`) só lista permissão de plugin e `core:default`, e é disso que ele fala. O
 relato estava errado, mas apontou um buraco de guarda que é real, e ele foi fechado:
-`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4871-4892`, fn em
-`:4894`).
+`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4894`).
 
 A regra do que conta como pedido é estrita de propósito: `invoke` seguido de `(` ou
 `<`, com o nome entre aspas na mesma linha, e o caractere anterior não sendo
@@ -583,7 +584,7 @@ existir: 176 pedidos, um por nome, 176 registrados, zero nos dois sentidos, e
 exatamente 4 `invoke` rejeitados — o import e os três comentários. Nenhum invoke
 montado em runtime, nenhum quebrado em duas linhas.
 
-Mutação provada na mão nesta árvore: um wrapper `fantasmaDaMutacao` na `api.ts:308`
+Mutação provada na mão nesta árvore: um wrapper `fantasmaDaMutacao` injetado na linha 308 de `api.ts`
 pedindo `comando_que_o_lib_nao_registra`.
 
 ```
@@ -629,7 +630,7 @@ o painel é lido pelo DOM, não por captura de tela).
   o botão fica desligado com o campo vazio e ligado com texto. Premido com o
   servidor de pé ele marca «Perguntando…», e a rota devolveu `ok` no
   `pre.server-log`. Antes disso, premido com a rota apenas conferida, saiu a
-  faixa de erro `erros.opencodeServidorParado` (`locales/pt-BR.json:1769`) — foi
+  faixa de erro `erros.opencodeServidorParado` (`locales/pt-BR.json:1808`) — foi
   essa medida que mudou o portão. O servidor foi levantado pelo próprio botão da
   tela e derrubado no fim: nada ficou de pé.
 - **Voz.** O campo aparece, o botão desliga com o texto vazio e liga com texto
@@ -942,7 +943,7 @@ estivesse dentro de uma string JSON.
 sequência é legítima dentro de `powershell -Command "…\"…\"…"`, onde a barra faz parte da
 gramática do `PowerShell`, e o laço já tem quem decida o que executar — o modelo, com o cartão
 de aprovação mostrando a linha inteira. O conserto é dizer a regra onde ela é lida:
-`argumentos.comandoDescricao` nos dois idiomas (`locales/pt-BR.json:860`, `locales/en-US.json:860`)
+`argumentos.comandoDescricao` nos dois idiomas (`locales/pt-BR.json:872`, `locales/en-US.json:872`)
 promete que a linha vai crua ao `cmd` e que aspas entram sem barra.
 
 **As três guardas.** `a_mensagem_que_o_console_escreve_na_pagina_oem_volta_acento`
@@ -1060,8 +1061,9 @@ outra vez. Os números de hoje, medidos no fonte: `executar` `:128`, `executar_c
 `Err(pedidoCancelado)` `:230-232`, o bloco da correção de aspas `:159-177` (com `raw_arg` `:176`
 e o ramo `sh` `:164`), o teste da leitura anterior `:345-363` (nota `:338-342`), a guarda da
 página `:372-397`, a guarda de `system_utils` `:406-417` e o pânico registrado acima, que hoje
-está em `:512`. Fora daqui: `ai/opencode.rs:2681` (o passo do `cmd` — a nota
-citava a função, e o passo é `PASSO`, `local/terminal.rs:22`), `mcp/execucao.rs:1061`,
+está em `:512`. Fora daqui: `ai/opencode.rs:2737` (o passo do `cmd` — a nota
+citava a função, e no arquivo dele o passo é `PASSO_DA_PARADA`; o do terminal é
+`PASSO`, `local/terminal.rs:22`), e `mcp/execucao.rs`, que voltou a não citar nada,
 `local/web.rs:1319`, `docs/melhorias/ROTA.md:658` e `:980` (ambos chamavam o `encerrar` de
 `:105`), e o comentário de `local/mod.rs:864`, que punha o `raw_arg` em `:172`. A passada do
 job object voltou a mover tudo abaixo de `:106`: setenta e duas linhas a mais, e os
@@ -1151,7 +1153,7 @@ com o job ausente (o caso raro de um processo-mãe dentro de um job que recusa n
 `Arvore::amarrar` devolve alça vazia) o corte volta a ser o `filho.kill()` de sempre — nem melhor
 nem pior que antes, e sem depender do código de saída de um programa de console.
 
-**A fixture nova.** `o_parar_derruba_o_processo_do_comando` (`mcp/execucao.rs:1005`) não espera mais
+**A fixture nova.** `o_parar_derruba_o_processo_do_comando` (`mcp/execucao.rs:1628`) não espera mais
 marca tardia. O neto escreve um tique por iteração num `for /L` de 1200 voltas; o teste lê o
 tamanho do arquivo 400 ms depois de o corte devolver, espera 1,5 s e exige o mesmo número. Um
 sobrevivente escreve dezenas por segundo — os 126 em 2,5 s da medição acima —, então a asserção não
@@ -1243,7 +1245,7 @@ O conserto ficou no núcleo, em dois pontos que não se confundem:
 
 Transcrições completas, antes e depois, em `FRONT2.md`. A defesa contra o conserto que mente —
 mascarar a janela e corromper o que foi aprovado — é
-`a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto` (`mcp/execucao.rs:1004`), que escreve um
+`a_janela_ve_mascarado_e_a_ferramenta_recebe_o_bruto` (`mcp/execucao.rs:1059`), que escreve um
 arquivo real e lê o byte original de volta.
 
 ## Décima quarta leitura (2026-12-17): um reload, dois cartões, duas execuções
@@ -1284,7 +1286,7 @@ guarda fica onde o efeito é decidido:
   evento, desamarra o próprio `waiter` e sai recusada com o veredicto novo `duplicada`
   (`src-tauri/src/registro.rs:139`, `:161`), que aparece na folha e no filtro da tela.
 
-`a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1066`) segura
+`a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1121`) segura
 os dois lados da moeda: a cópia é recusada sem abrir ficha nem escrever duas vezes, **e** repetir
 depois de resolvida volta a ser uma chamada nova com cartão novo. Uma guarda que recusasse para
 sempre seria o remédio virando o buraco.

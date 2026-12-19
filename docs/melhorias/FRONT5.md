@@ -122,9 +122,9 @@ escreve estiver no prompt. Havia duas divergências:
   primeira raiz, então `docs` vira `<primeira raiz>/docs`, que não é a pasta
   concedida.
 
-O conserto é de uma função: `nome_da_raiz` (`commands.rs:230`) passou a ser a
+O conserto é de uma função: `nome_da_raiz` (`commands.rs:282`) passou a ser a
 fonte única do nome — a vista que a barra desenha (`commands.rs:241`) e a linha
-que o prompt ensina (`pasta_nomendada`, `commands.rs:252`) chamam a mesma função,
+que o prompt ensina (`pasta_nomendada`, `commands.rs:304`) chamam a mesma função,
 e o bloco de pastas (`commands.rs:1159`) agora escreve `nome (caminho)`. O texto
 do idioma, nos dois catálogos (`locales/pt-BR.json:114`, `locales/en-US.json:114`),
 diz ao modelo que quando o pedido chama uma pasta pelo nome é aquela que a pessoa
@@ -141,7 +141,7 @@ Testes novos (`commands.rs:2323`, `commands.rs:2349`) e a prova de mutante:
 
 | Mutante | Resultado |
 |---|---|
-| `pasta_nomendada` devolve só o caminho (o comportamento de antes) | **vermelho** em `commands.rs:2330`: `left: "C:concedida\\docs"`, `right: "docs (C:concedida\\docs)"` |
+| `pasta_nomendada` devolve só o caminho (o comportamento de antes) | **vermelho** em `commands.rs:2349`: `left: "C:concedida\\docs"`, `right: "docs (C:concedida\\docs)"` |
 | `{lista}` trocado por `{list}` em `locales/pt-BR.json:114` | **vermelho** em `commands.rs:2339`, com a frase inteira impressa — o buraco esquecido fica visível no texto |
 | `commands.rs:1162` volta a `.map(\|r\| r.display().to_string())` | **verde** — a suíte não enxerga o ponto de uso |
 

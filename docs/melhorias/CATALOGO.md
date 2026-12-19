@@ -145,8 +145,9 @@ E o fato que derrubou a premissa desta frente: **a janela deslizante não
 barateia nada aqui.** `llama_context_default_params` (`llama-context.cpp:4415`)
 escreve `swa_full = true`, e com ela `size_swa = size_base`
 (`llama-kv-cache-iswa.cpp:73-80`) — a camada deslizante reserva a janela inteira.
-O `params_contexto` do Aether (`ggml/ffi.rs:454-459`) só toca em `n_ctx` e
-`flash_attn_type`, então o padrão da biblioteca governa. O follow-up pedia
+O `params_contexto` do Aether (`ggml/ffi.rs:704-706`, e o corpo que ele chama em
+`ggml/ffi.rs:716-728` com o `Afinacao` vazio) só toca em `n_ctx` e `flash_attn_type`,
+então o padrão da biblioteca governa. O follow-up pedia
 "alojamento com janela deslizante" esperando um número menor; o que faltava era a
 geometria por camada, e o que ela muda é a dimensão de cabeça e quantas cabeças —
 não o comprimento do cache. Baixar `swa_full` corta KV e muda o comportamento
@@ -419,7 +420,7 @@ ramo `_ => bail!("unknown dtype for tensor {u}")`, `Content::read` devolve erro,
 `fichar` devolve erro e **não há veredito de alojamento**. Como o Aether não roda
 o que não mediu antes (#36), a regra passou a ser o portão:
 
-- `CENSO` (`catalog.rs:434`) — 49 linhas então, **60 hoje**, uma por arquivo
+- `CENSO` (`catalog.rs:449`) — 49 linhas então, **60 hoje**, uma por arquivo
   oferecido, com os tipos lidos do cabeçalho dele;
 - `censo_do_arquivo` (`ai/catalog.rs:514`) — a leitura, `None` para o arquivo que
   ninguém abriu;
@@ -696,12 +697,12 @@ janela 262.144, `embedding_length` 2048, 256 peritos com 8 usados,
 leitura feita onze vezes, e ela é o que autoriza as linhas do catálogo.
 
 No código, o que mudou: `SHA256_QWEN35_35B_A3B_GGUF` passou de 3 para **14**
-linhas (`catalog.rs:325`), `CENSO` de 49 para **60** (`:434`), `CATALOG` de 47
-para **58** (`:511`) com os onze `qwen35moe!` (`:193`), e a constante `DA_FICHA`
-— os 15 nomes copiados do candle — **saiu**: o gate (`catalog.rs:834`) agora
+linhas (`catalog.rs:338`), `CENSO` de 49 para **60** (`:449`), `CATALOG` de 47
+para **58** (`:526`) com os onze `qwen35moe!` (`:204`), e a constante `DA_FICHA`
+— os 15 nomes copiados do candle — **saiu**: o gate (`catalog.rs:1258`) agora
 pergunta `cabecalho::numero_do_nome(tipo)`, que é a tabela medida, não a lista de
 outro programa. O motivo de `routable: false` na série também foi reescrito em
-`SO_PARA_BAIXAR` (`catalog.rs:866`): não é mais "22 GB não cabem numa placa",
+`SO_PARA_BAIXAR` (`catalog.rs:1293-1296`): não é mais "22 GB não cabem numa placa",
 porque o `UD-IQ2_XXS` tem 9,93 GiB de pesos — oito dos onze medem menos de 16
 GiB (9,93; 10,61; 11,32; 12,18; 12,65; 14,22; 15,23; 15,46 GiB). É que nenhum
 arquivo da série rodou com a placa medida, e o que falta agora é corrida, não
@@ -798,7 +799,7 @@ sobem (`:657-659`). Cobrir o piso menor deixa folga sobrando; cobrir o maior a
 menos seria a promessa falsa de cima.
 
 O gate que prende isso é `a_folga_cobre_cada_buffer_de_computacao_medido_na_placa`
-(`alojamento.rs:1766`), sobre a tabela `COMPUTACAO_MEDIDA` (`:1749`) com os
+(`alojamento.rs:2077`), sobre a tabela `COMPUTACAO_MEDIDA` (`:2060`) com os
 treze pontos. Ele aperta as duas pontas: `cobrada > medida` (cobrar a menos é o
 erro proibido) **e** `cobrada − medida ≤ 302` MiB — a diferença entre os dois
 pisos medidos (517,02 − 216,02 = 301) mais o MiB do arredondamento, porque
@@ -1021,9 +1022,9 @@ npm run build                            → ✓ built in 250 ms, maior bloco re
 
 O vermelho do instrumento novo foi medido por mutação, porque não há modelo
 para rodar: com as duas linhas do Gemma 4 marcadas como não-escolhíveis,
-`every_size_has_a_routable_baseline` caiu na lista explícita (`catalog.rs:886`)
+`every_size_has_a_routable_baseline` caiu na lista explícita (`catalog.rs:1304-1314`)
 e, retirada essa id da lista, caiu no laço que varre as séries do próprio
-`CATALOG` (`catalog.rs:901`) — ou seja, série nova sem baseline é pega sem
+`CATALOG` (`catalog.rs:1316`) — ou seja, série nova sem baseline é pega sem
 ninguém precisar lembrar de escrever o nome dela. As duas mutações foram
 revertidas; o diff daquela passagem (#106) fechou em 133 linhas adicionadas e 7
 removidas.
@@ -1046,7 +1047,7 @@ removidas.
    (`ai/cabecalho.rs`), e o que era "um jeito só de ler um GGUF" — o
    `gguf_file::Content::read` do candle atrás de `alojamento::fichar`
    (`alojamento.rs:546`) — hoje é o caminho de medição nosso; o codificador
-   continua passando por `fichar` antes de carregar pesos (`ggml/mod.rs:603`),
+   continua passando por `fichar` antes de carregar pesos (`ggml/mod.rs:719-722`),
    então ele também passou a ler os tipos IQ. A frase honesta na tela deixou de
    ser hipotética: `cabecalhoTipoSemConta` nomeia o tensor e o número lido, e é
    dela que os tipos 9 e 15 ainda se servem.

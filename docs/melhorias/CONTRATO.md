@@ -115,7 +115,7 @@ que pareciam construídos delta a delta e viraram doc no próprio campo:
   ponteiro morto dentro do cache, então o que um panic devolve é `None` ou uma
   instância viva — nunca a destruída, que é a que uma decodificação seguiria
   usando.
-- `conversas.rs:104` — o índice troca dois campos em `apagar` (`retain` da lista
+- `conversas.rs:506-511` — o índice troca dois campos em `apagar` (`retain` da lista
   e depois `ativa = None`). Não há valor partido possível: o `índice.json` só é
   escrito depois dos dois, e todo leitor revalida o `ativa` antes de usar.
 - `voz/fala.rs` — `pedidos: Mutex<Sender<Pedido>>` não é `Vec` nem `HashMap`, mas
@@ -149,7 +149,7 @@ exceção**, que era o objetivo: um contrato com escapamento escrito à mão é 
 contrato que ninguém lê.
 
 O caso existe porque `disconnect()` derruba o conector; o teste
-`flushing_a_connector_revokes_grant_and_pending` (`permissions/mod.rs:471`) já
+`flushing_a_connector_revokes_grant_and_pending` (`permissions/mod.rs:743`) já
 exigia o `Ask` depois do flush e continua verde com a ordem nova — a asserção não
 diz em que instante cada coleção caiu, e foi isso que deixou a troca livre.
 
@@ -179,7 +179,7 @@ byte-idêntica.
 ## O que continua panicando, de propósito
 
 - **A trava do motor.** Sob ela os pesos são montados delta a delta, então o
-  payload pode estar pela metade: `state.rs:484` trata `TryLockError::Poisoned`
+  payload pode estar pela metade: `state.rs:936` trata `TryLockError::Poisoned`
   descartando o motor e devolvendo o motivo real, e não `into_inner`. É o que o
   `CONTRIBUTING.md:72-74` manda e o guarda não pode cobrar — exigir recuperação
   onde a recuperação é errada seria pior que a regra.
@@ -195,7 +195,7 @@ byte-idêntica.
 
 Uma consequência lateral da varredura: `git grep -ni poisoned -- 'src-tauri/src'`
 não devolve mais nenhum texto de panic em inglês em produção. O que sobra é o
-nome da API do `std` (`TryLockError::Poisoned`, `state.rs:484`) e as asserções
+nome da API do `std` (`TryLockError::Poisoned`, `state.rs:936`) e as asserções
 `is_poisoned()` dos testes novos.
 
 ## Testes novos (5)

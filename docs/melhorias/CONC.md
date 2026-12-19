@@ -17,7 +17,7 @@ O mutex do motor **é** segurado a geração inteira:
   geração"). Ver follow-up abaixo, que fecha o item com os números de hoje.
 
 O deadlock **original** de status já estava mitigado: `ai_status` lê `janela` e
-`acelerador` em cache (`state.rs:330,425-430`; `commands.rs:626-628`), não pelo
+`acelerador` em cache (`state.rs:539-541`, e `janela` na linha 676 dele; `commands.rs:1191`, `:1193`), não pelo
 lock do motor. O risco **remanescente** e concreto era outro:
 
 - `conversa_nova` / `conversa_abrir` / `conversa_apagar` eram comandos
@@ -162,7 +162,7 @@ existe; I6 quebra a agulha `acquire(`.
 - `conversas.rs:203,228,249,325`: `estado`/`criar`/`abrir`/`apagar` devolvem
   `anyhow::Result` (o `?` dentro da closure compõe com `troca_exclusiva`).
 - `idiomas.rs:122-133`: `tr` cai na própria chave quando ausente — a chave nova
-  não quebra a paridade nem o gate; `ggml`/`engine.rs:470` `reset(&mut self)`.
+  não quebra a paridade nem o gate; `reset` em `engine.rs:809` limpa o motor `ggml`.
 - grep: `AiRuntime::esquecer` só era chamado pelos três comandos (nenhum outro
   caller quebra com a nova assinatura `Result`).
 

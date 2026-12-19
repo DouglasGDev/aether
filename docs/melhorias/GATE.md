@@ -21,7 +21,7 @@ AutoAccept confiavam na mesma alegação que o Default recusava.
 `read_only_hint` (que a diminui). O conector embutido continua confiável porque
 usa `ToolInfo::local` com `ferramenta.efeito` declarado pelo app
 (`mcp/manager.rs:101,106`), não `classify_effect` — só servidores de terceiros
-passam por `from_rmcp` (`manager.rs:351`). Confirmado por grep: `classify_effect`
+passam por `from_rmcp` (`manager.rs:431`). Confirmado por grep: `classify_effect`
 só é chamado em `from_rmcp` e nos testes.
 
 **Consequência documentada (não é defeito, é a postura segura).** Em Plan, uma

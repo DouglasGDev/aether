@@ -59,7 +59,7 @@ Ou seja: 1 a cada 4 camadas é atenção cheia, as outras 3 são estado recorren
 
 Criado do zero nesta sessão (589 B). **Transcrição inventada, benigna** — um laço de ferramentas sobre o diário de rega de um jardim fictício: cabeçalho `[sistema]`, pedido do usuário, rodada `assistente` com chamada de ferramenta, retorno de ferramenta, segunda pergunta, terceira chamada e resposta final (6 intervenções do modelo, 4 do usuário, crescente). **Nenhuma credencial, token, senha, caminho de cliente, nome real ou dado de banco.** Não é copia de conversa real de ninguém.
 
-**Formato: texto puro, não JSON.** Confirmado na fonte: `prefixo_reutilizado` lê o arquivo com `std::fs::read_to_string(path)` e o trata como **um bloco de texto** que é **repetido até encher a janela** (`src-tauri/src/bin/engine_probe.rs:1631-1640`); o mesmo em `dois_turnos` (`:1532-1540`). Não há parser de mensagens. O fixture foi escrito como transcrição legível porque é o **corpo do histórico**, não a lista de rodadas — quem produz as rodadas de verdade é a sonda.
+**Formato: texto puro, não JSON.** Confirmado na fonte: `prefixo_reutilizado` monta o `historico` lendo o arquivo com `std::fs::read_to_string(path)` e tratando-o como **um bloco de texto** que é **repetido até encher a janela** (`src-tauri/src/bin/engine_probe.rs:1794-1802`); o mesmo em `dois_turnos` (linha 1637). Não há parser de mensagens. O fixture foi escrito como transcrição legível porque é o **corpo do histórico**, não a lista de rodadas — quem produz as rodadas de verdade é a sonda.
 
 O tamanho do bloco **não é livre**, e isso é uma armadilha do instrumento documentada aqui para quem reusar o arquivo:
 
@@ -166,7 +166,7 @@ esquecer: OK — dois turnos na mesma janela carregada
 
 Saída **0** de veredito de erro: o modo passou. **MEDIDO.** `parada=ContextFull` no turno 1 é esperado pela construção (`16268 + 116 = 16384`, a janela bateu no teto), não é defeito.
 
-**Leitura honesta deste modo:** `esquecer:` mede a **miniatura de dois turnos na mesma janela carregada**, e é isso que o bloco 9.3 pedia. Ele **não** mede o custo de esquecer: `dois_turnos` (`src-tauri/src/bin/engine_probe.rs:1518-1598`) **nunca chama `engine.reset()`** entre o turno 1 e o turno 2, apesar do nome do modo (contraste com `prefixo_reutilizado`, que chama `engine.reset()` explicitamente antes de cada rodada do braço B, `:1722-1728`). O modo também **não imprime `reused_tokens`** — a linha dele só tem `tokens de prompt + gerados`. **O braço do defeito com `reused_tokens` é o braço B da execução 1/3**, e foi dele que saiu o número de comparação. Ver §7.2.
+**Leitura honesta deste modo:** `esquecer:` mede a **miniatura de dois turnos na mesma janela carregada**, e é isso que o bloco 9.3 pedia. Ele **não** mede o custo de esquecer: `dois_turnos` (`src-tauri/src/bin/engine_probe.rs:1623-1743`) **não chamava `engine.reset()`** entre o turno 1 e o turno 2 naquela corrida, apesar do nome do modo (consertado depois, §13.2; o contraste da época era `prefixo_reutilizado`, que chamava `reset()` antes de cada rodada do braço B — hoje linhas 1886-1890). O modo também **não imprime `reused_tokens`** — a linha dele só tem `tokens de prompt + gerados`. **O braço do defeito com `reused_tokens` é o braço B da execução 1/3**, e foi dele que saiu o número de comparação. Ver §7.2.
 
 ---
 
@@ -185,7 +185,7 @@ Tempos da **execução 3 (solo)**; os **contadores de tokens são idênticos nas
 | 7 | — | `esquecer:` turno 1 | 16.268 | (não impresso) | — | 116 | ContextFull | — | — | 11.300 s total | 44,5 | MEDIDO |
 | 8 | — | `esquecer:` turno 2 | 210 | (não impresso) | — | 42 | Eos | — | — | 1.180 s total | 47,6 | MEDIDO |
 
-**`recorte_recusado`:** a sonda **não imprime o campo nomeado**; ela imprime a consequência dele na linha `rodada 3: a memória recusou o recorte (devolveu false) → prefill inteiro nos dois braços`, e o sinal é lido de `Generation.recorte_recusado` (`src-tauri/src/ai/engine.rs:68-72`, impresso pela comparação em `engine_probe.rs:1771`). **MEDIDO: `recorte_recusado = true` na rodada 3**, e **falso/irrelevante nas rodadas 1 e 2** (nelas o prompt é prefixo puro, nenhum recorte é pedido).
+**`recorte_recusado`:** a sonda **não imprime o campo nomeado**; ela imprime a consequência dele na linha `rodada 3: a memória recusou o recorte (devolveu false) → prefill inteiro nos dois braços`, e o sinal é lido de `Generation.recorte_recusado` (`src-tauri/src/ai/engine.rs:68-72`, impresso pela comparação em `engine_probe.rs:1945`). **MEDIDO: `recorte_recusado = true` na rodada 3**, e **falso/irrelevante nas rodadas 1 e 2** (nelas o prompt é prefixo puro, nenhum recorte é pedido).
 
 **Outras leituras da sonda:** `recorte da rodada 3: 16026 células ocupadas, prefixo guardado até 0` — a régua é `engine.cache_ocupado()` lido do motor, e o 0 é o `reused_tokens` da rodada 3. **MEDIDO.**
 
@@ -233,7 +233,7 @@ A rodada 2 de `prefixo:` perguntava a capital da França depois de um histórico
 
 ### 7.2 Descoberta sobre o instrumento (não corrigida, por contrato)
 
-`esquecer:` é o nome do modo; o código **não esquece**. `dois_turnos` (`src-tauri/src/bin/engine_probe.rs:1518-1598`) nunca chama `engine.reset()`, enquanto o braço B de `prefixo_reutilizado` chama (`:1722-1728`). Consequência prática para quem seguir o bloco 9.3 do TEC achando que ele mede o custo de re-prefilar: **ele não mede**. O número do defeito com `reused_tokens` ao lado está no braço B do modo `prefixo:`. Não toquei em nada.
+`esquecer:` era o nome do modo sem o fato — **o código não esquecia naquela corrida**, e o conserto está no §13.2. `dois_turnos` (`src-tauri/src/bin/engine_probe.rs:1623-1743`) não chamava `engine.reset()`, enquanto o braço B de `prefixo_reutilizado` chamava (hoje linhas 1886-1890). Consequência prática para quem seguir o bloco 9.3 do TEC achando que ele mede o custo de re-prefilar: **ele não mede**. O número do defeito com `reused_tokens` ao lado está no braço B do modo `prefixo:`. Não toquei em nada.
 
 ---
 
@@ -277,19 +277,19 @@ Consequência para o produto: **todo re-tentativa, edição de mensagem ou retra
 `src-tauri/src/bin/engine_probe.rs:1736-1741` detecta e o `:1606-1608` explica por que isso invalida a poupança. Reproduzido **2× em 2 execuções** (§4). O mecanismo provável está em `src-tauri/src/ai/ggml/mod.rs:209` (`prefixo_comum`, que corta em `k = prefixo comum … min(prompt.len()-1)`) — reaproveitar 15.898 células significa **não recomputá-las**, e um lote de 20 tokens sobre KV alheio não é bit a bit igual a um lote de 15.918 tokens; em `temperature=0`/argmax isso é suficiente para virar a decisão do token de parada. **Não confirmei a causa: é hipótese.** **MEDIDO: o efeito.**
 
 ### 9.3 Limitação do instrumento: ele acusa a divergência mas não mostra onde
-A gate compara `a.text != b.text` inteiros, mas imprime só os primeiros 60 caracteres (`curta`, `engine_probe.rs:1731`) e os 80 primeiros (`:1672`). O `FALHOU` literal vem truncado **nos dois lados idênticos até o corte** — é impossível, saindo do log, localizar a posição em que os textos se separam. Uma terceira execução para investigar isso estouraria o teto da tarefa. **Não corrigido.**
+A gate compara `a.text != b.text` inteiros, mas imprime só os primeiros 60 caracteres (`curta`, `engine_probe.rs:1919`) e os 80 primeiros (linha 1835). O `FALHOU` literal vem truncado **nos dois lados idênticos até o corte** — é impossível, saindo do log, localizar a posição em que os textos se separam. Uma terceira execução para investigar isso estouraria o teto da tarefa. **Não corrigido.**
 
 ### 9.4 `esquecer:` não esquece
 Ver §7.2. `engine_probe.rs:1518-1598` contra `:1722-1728`. **Não corrigido.**
 
 ### 9.5 A janela é preenchida em blocos inteiros, e um fixture grande aborta a sonda
-`engine_probe.rs:1636-1640` mais `cabe` (`:1677-1685`), com a margem real de ~370 tokens por bloco calculada em §2.3. **Não corrigido**; o fixture foi dimensionado para caber.
+`engine_probe.rs:1640-1646` mais `cabe` (`:1840-1848`), com a margem real de ~370 tokens por bloco calculada em §2.3. **Não corrigido**; o fixture foi dimensionado para caber.
 
 ---
 
 ## 10. O que continua por medir
 
-1. **O laço de ferramentas de verdade, no app.** Os 29.777/3.023 como conta do laço real **com o cache ligado** — pela tela *Bancada* (`bancada_rodar`, `src-tauri/src/commands.rs:2135`, que reporta `bancada.medida.reaproveitados` e `bancada.medida.recorte`) ou por log de turno real. A sonda mede o **motor**; o laço do produto tem template de chat, ferramentas reais e ordem de JSON, que é o que zera o prefixo na prática (TEC §2.3, item 2: "qualquer byte que mude antes do ponto de divergência … zera o `reused_tokens`"). **Não medido.**
+1. **O laço de ferramentas de verdade, no app.** Os 29.777/3.023 como conta do laço real **com o cache ligado** — pela tela *Bancada* (`bancada_rodar`, `src-tauri/src/commands.rs:3637`, que reporta `bancada.medida.reaproveitados` e `bancada.medida.recorte`) ou por log de turno real. A sonda mede o **motor**; o laço do produto tem template de chat, ferramentas reais e ordem de JSON, que é o que zera o prefixo na prática (TEC §2.3, item 2: "qualquer byte que mude antes do ponto de divergência … zera o `reused_tokens`"). **Não medido.**
 2. **A forma do laço (cumulativo ou independente).** O TEC §9.3 exige registrar isto e a sonda não responde: ela fabrica append. **Não medido.**
 3. **A causa do FALHOU** — se a divergência argmax vem do `prefixo_comum`, do grafo Vulkan em lote curto, ou de ordem de redução em `llama_batch`. Precisa de instrumentação que a sonda não tem hoje (§9.3). **Não medido.**
 4. **Terceira execução de `prefixo:`** para cumprir a mediana-de-3 do §9.10. Tenho n=2 idênticos em contadores, n=1 em tempos limpos. **Não feito** (teto de três execuções).
@@ -329,18 +329,17 @@ completo**, já muda a resposta do modelo sob argmax. O reaproveitamento em si f
 
 ### 12.2 #5 primeiro (custo: leitura de código, nenhuma GPU) — a amostragem É argmax
 
-`src-tauri/src/bin/engine_probe.rs:1647` constrói
+`src-tauri/src/bin/engine_probe.rs:1655` e `:1810` constroem
 `SamplingParams { max_tokens, temperature: 0.0, ..SamplingParams::default() }`, e
-`src-tauri/src/ai/engine.rs:770` corta tudo antes da cadeia de sorteio:
+`src-tauri/src/ai/engine.rs:865` corta tudo antes da cadeia de sorteio:
 
 ```rust
 let sampling = if params.temperature < 1e-7 { Sampling::ArgMax } else { sampling };
 ```
 
-`LogitsProcessor::sample` com `ArgMax` não tem sorteio nem consome a `seed` (`engine.rs:771`, `:797`,
-`:849`). O único pedaço do amostrador que depende de histórico é a penalidade de repetição, que
+`LogitsProcessor::sample` com `ArgMax` não tem sorteio nem consome a `seed` (`src-tauri/src/ai/engine.rs:866`, e a amostragem de cada passo em `:944`). O único pedaço do amostrador que depende de histórico é a penalidade de repetição, que
 sobreviveu ao `temperature: 0.0` (`default` = 1,1 sobre os últimos 128, `engine.rs:44-45`), e ela é
-montada a partir de `all_tokens = prompt_tokens.to_vec()` (`engine.rs:780`, `:846-847`) — **o mesmo
+montada a partir de `all_tokens = prompt_tokens.to_vec()` (linhas 875 e 941-942) — **o mesmo
 vetor de ids nos dois braços**, cache ou não. **Veredito: não há defeito de instrumento aqui. O
 `FALHOU` significa o que diz.** A hipótese do sorteio está morta antes de gastar placa. **MEDIDO POR CÓDIGO.**
 
@@ -591,7 +590,7 @@ coisa que esta sessão não fez.
 | Binário | `src-tauri\target\release\engine-probe.exe`, 7.846.912 B, 27/11 09:07 (`cargo build --release --bin engine-probe`) | MEDIDO |
 | Execuções | 5, serial, sem sobreposição; `tasklist` sem `engine-probe` e contadores `\GPU Engine(*engtype_3D)` acima de 1 % = **0** antes de cada uma | MEDIDO |
 | Logs | `scratch\med19b_causa_ornith.txt`, `med19b_causa_granite.txt`, `med19b_prefixo_granite.txt`, `med19b_causa_ornith_fa0.txt`, `med19b_causa_ornith_lote4096.txt`, `med19b_prefixo_ornith_confirma.txt` | MEDIDO (gitignored) |
-| Código acrescentado | `src/bin/engine_probe.rs:108` e `:1836-2097` (modo `causa:`); `src/ai/ggml/ffi.rs:334-352` (`Afinacao`, struct em 338) e `:672-690` (`params_contexto_afinado`); `src/ai/ggml/mod.rs:223-241` (`Motor::novo` delegando + `novo_afinado`) | MEDIDO — aditivo; o caminho do produto chama `params_contexto`/`Motor::novo` com `Afinacao::nenhuma()`, campo por campo igual ao de antes |
+| Código acrescentado | o modo `causa:` despachado em `src-tauri/src/bin/engine_probe.rs:110` e escrito nas linhas 2066-2328; `Afinacao` declarado em `src-tauri/src/ai/ggml/ffi.rs:345` (comentário em 342) e `params_contexto_afinado` em `src-tauri/src/ai/ggml/ffi.rs:716`; `Motor::novo` delegando no `novo_afinado` de `src-tauri/src/ai/ggml/mod.rs:223-248` | MEDIDO — aditivo; o caminho do produto chama `params_contexto`/`Motor::novo` com `Afinacao::nenhuma()`, campo por campo igual ao de antes |
 | Gate da casa | `cargo test --lib` → **843 passed; 0 failed; 12 ignored** (8,08 s) | MEDIDO |
 | Gate da sonda | `prefixo:` Ornith com o código desta sessão → **exit 1, mesmo `FALHOU`** | MEDIDO |
 | Régua | `engine_probe.rs:1736-1741` intacta; nenhuma tolerância, nenhum BLEU, nenhum `#[ignore]` | MEDIDO |
@@ -608,30 +607,30 @@ mais as quatro execuções seriais que o validam. O §7, §9.4 e o §12.12 acima
 
 ### 13.1 Gate 1 — `prefixo:`: o vereditão passou a ser A × C
 
-`prefixo_reutilizado` (`engine_probe.rs:1690`) ganhou um **terceiro braço, C**: o mesmo prompt frio,
+`prefixo_reutilizado` (`src-tauri/src/bin/engine_probe.rs:1776`) ganhou um **terceiro braço, C**: o mesmo prompt frio,
 `engine.reset()` e depois `decode([0..k))` + `decode([k..n))`, com `k` = exatamente o ponto que o
 braço A reaproveitou — a rota `C` que o `causa:` implementa em `rodar(fatia = Some(k))`
-(`:1992-2041` na sessão do §12; hoje `:2045`+), refeita **por cima do mesmo `Engine::generate`** do
-braço A (`:1818-1830`), e não de um terceiro laço de amostragem: `generate` com `max_tokens = 0`
+(linhas 1992-2041 na sessão do §12; hoje 2223-2272), refeita **por cima do mesmo `Engine::generate`** do
+braço A (linhas 1822-1839), e não de um terceiro laço de amostragem: `generate` com `max_tokens = 0`
 só prefila, e o `generate` seguinte acha as k células por conteúdo (`prefixo_comum`,
 `src/ai/ggml/mod.rs:209`) e decodifica só a cauda. (As linhas do `causa:` citadas no §12 mudaram de
-número com este acréscimo: `causa_divergencia` está em `:1980` e o `rodar(fatia = Some(k))` em
-`:2136-2147`.) Se `A × C` divergir em texto, o veredito é
+número com este acréscimo: `causa_divergencia` está na linha 2066 e o `rodar(fatia = Some(k))` nas
+linhas 2223-2272.) Se `A × C` divergir em texto, o veredito é
 `FALHOU` e exit 1 — igualdade exata, sem tolerância, sem limiar, sem `#[ignore]`. O `A × B` de
 antes **não desapareceu**: continua impresso sob `=== A × B: INFORMAÇÃO, não veredito ===`
-(`:1913`) com o motivo grafado na saída (grafos de `llama_decode` diferentes; §12.8). A rodada 1,
-que nos dois braços é o mesmo grafo frio, continua gate de determinismo (`:1840`). Guardas do
-instrumento: `c.reused_tokens != k` → FALHOU "não fatiou" (`:1858-1878`), `c.recorte_recusado` em
+(linha 1999) com o motivo grafado na saída (grafos de `llama_decode` diferentes; §12.8). A rodada 1,
+que nos dois braços é o mesmo grafo frio, continua gate de determinismo (linha 1926). Guardas do
+instrumento: `c.reused_tokens != k` → FALHOU "não fatiou" (linhas 1950-1955), `c.recorte_recusado` em
 cache recém-escrito → FALHOU, `c.text` com U+FFFD → FALHOU. Os portões de contadores e de tempo
 (`a2.reused ≥ histórico/2`, `a3.reused < cache_apos_2`, `A.prompt_ms < B.prompt_ms`) ficaram como
 estavam.
 
 ### 13.2 Gate 2 — `esquecer:`: o modo passou a esquecer
 
-`dois_turnos` (`engine_probe.rs:1537`) chama `engine.reset()` entre os turnos (`:1610`), imprime o
-KV antes/depois (`reset: KV 16384 -> 0 células`, `:1613`) e o `reused_tokens` de cada turno
-(`reaproveitados=…` na linha de cada turno, `:1582-1590`). FALHA com exit 1 se o reset não esvaziar
-o KV, se o turno 1 reaproveitar algo, ou se o turno 2 reaproveitar (`:1628-1635`) — "reused≠0 depois
+`dois_turnos` (`engine_probe.rs:1623`) chama o `reset` do motor entre os turnos (linha 1696), imprime o
+KV antes/depois (`reset: KV 16384 -> 0 células`, linha 1699) e o `reused_tokens` de cada turno
+(`reaproveitados=…` na linha de cada turno, 1669). FALHA com exit 1 se o reset não esvaziar
+o KV, se o turno 1 reaproveitar algo, ou se o turno 2 reaproveitar (linhas 1683-1728) — "reused≠0 depois
 do reset" é exatamente a mentira que o nome prometia e o código não media (§9.4). O append sem reset
 continua medido pelo braço A do `prefixo:`; a frase do veredito agora diz o que foi medido.
 

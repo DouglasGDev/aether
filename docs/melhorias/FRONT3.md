@@ -108,7 +108,7 @@ mudar o desenho de nenhum:
   índice, o que a pessoa lê é `ajustes.contexto`
   (`GeracaoDialog.tsx:262-264`, `mostrar={ajustes.contexto}` com
   `valor={degrauAtual}`).
-- `extra` (`:124`, usado em `GeracaoDialog.tsx:270`) — o chip "janela inteira"
+- `extra` (`:124`, usado em `GeracaoDialog.tsx:290`) — o chip "janela inteira"
   e o botão que a usa. **Com `extra` o invólucro deixa de ser `<label>` e passa
   a `<div className={classe}>`** (`:182-191`): um `<button>` dentro de um
   `<label>` ativaria o `<input>` do lado, e o HTML antigo da geração já era um
@@ -152,10 +152,10 @@ por chamadas estáticas `t("…")`. Em `HEAD`, `MemoriaDialog` tinha
 `t("modelos.pesos")` estática; agora as três fases do gerenciador e a da memória
 são lidas por template (`t(\`modelos.${job.fase}\`)`), que o guarda não alcança.
 Conferi à mão, e as chaves existem nos dois idiomas: `modelos.preparando`,
-`modelos.pesos`, `modelos.apoio` em `locales/pt-BR.json:256-258` e
-`locales/en-US.json:256-258`; `voz.baixando`/`extraindo` em
-`locales/pt-BR.json:86-87` e `en-US:86-87`; `runtime.baixando`/`extraindo`/
-`conferindo` em `locales/pt-BR.json:675-677` e `en-US:675-677`. O guarda passou
+`modelos.pesos`, `modelos.apoio` em `locales/pt-BR.json:342-344` e
+`locales/en-US.json:342-344`; `voz.baixando`/`extraindo` em
+`locales/pt-BR.json:80-81` e `locales/en-US.json:80-81`; `runtime.baixando`/`extraindo`/
+`conferindo` em `locales/pt-BR.json:1109-1111` e `locales/en-US.json:1109-1111`. O guarda passou
 mesmo assim, porque as chaves continuam todas presentes.
 
 ## O que não foi medido

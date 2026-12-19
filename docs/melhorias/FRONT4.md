@@ -17,8 +17,8 @@ doc descreve é o que está na árvore, lido com `grep -n` nos arquivos de hoje.
 
 | `/` | chave do rótulo | ícone | o que aperta |
 | --- | --- | --- | --- |
-| `bancada` | `bancada.rodar` | `bancada` | `rodarBancada()` (`App.tsx:496`) |
-| `parar` | `bancada.cancelar` | `stop` | `pararBancada()` (`App.tsx:508`) |
+| `bancada` | `bancada.rodar` | `bancada` | `rodarBancada` (`App.tsx:901`) |
+| `parar` | `bancada.cancelar` | `stop` | `pararBancada` (`App.tsx:913`) |
 | `modelos` | `modelos.titulo` | `cube` | `abrirAjuste("modelos")` |
 | `bancos` | `bancos.titulo` | `banco` | `abrirAjuste("bancos")` |
 | `memoria` | `memoria.titulo` | `memoria` | `abrirAjuste("memoria")` |
@@ -26,7 +26,7 @@ doc descreve é o que está na árvore, lido com `grep -n` nos arquivos de hoje.
 
 O arquivo não conhece estado nenhum: `Mãos` (`atalhos.ts:28`) é injetado por
 `App.tsx:873`, que passa as mesmas funções que o menu já usava. Por isso
-`abrirAjuste` deixou de ser `function` e virou `useCallback` (`App.tsx:854`) — a
+`abrirAjuste` deixou de ser `function` e virou `useCallback` (`App.tsx:1597`) — a
 folha da barra precisa de uma lista que não muda a cada quadro.
 
 Três resolvidores, todos puros:
@@ -42,7 +42,7 @@ Três resolvidores, todos puros:
 A barra era um `<input>` e nada mais. Agora tem uma folha (`intent-folha`,
 `styles.css:649`), aberta para cima porque a barra vive no pé do palco.
 
-**`/`** — `sugestoes` (`IntentBar.tsx:73`) é um `useMemo`: se o pedido começa com
+**`/`** — `sugestoes` (`IntentBar.tsx:109`) é um `useMemo`: se o pedido começa com
 `/`, a lista é `filtrarAtalhos` por prefixo. Escolher um item faz
 `onChange("")` e depois `atalho.onDisparar()` (`:81-85`): a barra fica vazia e a
 ação acontece — **nenhum turno entra na conversa**. As setas ↑↓ movem, Enter/Tab
@@ -54,7 +54,7 @@ tem (`App.tsx:886`) — as pastas concedidas (`pasta.nome`, com `pasta.caminho` 
 que foi digitado (`:96-106`) e devolve o cursor para depois do espaço. O backend
 não ganha parser nenhum: `chat_send` recebe a menção como texto do pedido.
 
-**Enter sem escolher na folha** — `App.submitQuery` (`App.tsx:563-571`) resolve o
+**Enter sem escolher na folha** — `App.submitQuery` (`App.tsx:1773-1795`) resolve o
 texto digitado contra a mesma lista antes de mandar qualquer coisa: `/bancada`
 escrito a mão dispara a bancada, nunca vira mensagem.
 
@@ -63,7 +63,7 @@ da raiz fecha, e o Escape passa por `useFecharComEscape` (`teclado.ts:9`), cujo
 doc já pedia um autocompletar. O handler do campo chama `preventDefault()` antes
 de fechar, então a tecla gasta não arrasta nenhuma tela modal junto — é exatamente
 o que o comentário do gancho descreve. A folha dispensada de propósito não volta
-enquanto o texto não encurtar (`dispensadoEm`, `IntentBar.tsx:64-66,110-112`).
+enquanto o texto não encurtar (`dispensadoEm`, `IntentBar.tsx:100-102`; a folha que o lê na 148).
 
 O campo ganhou `aria-expanded` / `aria-autocomplete="list"` /
 `aria-controls` / `aria-activedescendant` sobre uma `role="listbox"` de
@@ -77,20 +77,20 @@ O campo ganhou `aria-expanded` / `aria-autocomplete="list"` /
 | chip | de onde vem |
 | --- | --- |
 | `Bancada` | `bancada.titulo` |
-| `Rodando 3/9` (e `3/9` no fim) | `andando` + contagem de `resultados`; o 9 é `bancadaCasos.length` (`App.tsx:1023`) |
+| `Rodando 3/9` (e `3/9` no fim) | `andando` + contagem de `resultados`; o 9 vem do `bancadaCasos` (`App.tsx:256`), passado como `totalDeCasos` na linha 2379 |
 | nome do caso em curso | `rodada.atual`, do evento `caso` |
 | `aprovados n` / `reprovados n` / `não rodaram n` | contagem sobre `resultados`, do evento `resultado` |
 | `duração 4,2 s` | soma dos `ms` que os próprios eventos `resultado` carregam, formatada por `duracao()` |
 | `title` com o modelo | `rodada.modelo`, do evento `iniciou` |
 
 Clique na linha abre a **folha que já existia** (`onAbrirRodada` →
-`setShowBancada(true)`); o × só esconde a linha (`rodadaOculta`, `App.tsx:143`) —
+`setShowBancada(true)`); o × só esconde a linha (`rodadaOculta`, `App.tsx:241`) —
 a medição continua na folha e o próximo `iniciou` faz a linha voltar
 (`App.tsx:498`).
 
 **Fonte de verdade: uma só.** A linha lê `BancadaRodada` do estado
-`bancada` (`App.tsx:150`), alimentado apenas pelo ouvinte `onBancadaEvent` que já
-existia (`App.tsx:467-491`). Nenhuma consulta nova, nenhum intervalo: `setRodada`
+`bancada` (`App.tsx:257`), alimentado apenas pelo ouvinte `onBancadaEvent` que já
+existia (`App.tsx:885-899`). Nenhuma consulta nova, nenhum intervalo: `setRodada`
 é uma cópia do mesmo objeto, derivada na renderização.
 
 Duas honestidades medidas: (a) `event.total` do `iniciou` é descartado pelo
@@ -100,7 +100,7 @@ a folha desenha; (b) o tempo mostrado é a **soma dos `ms` por caso** (cada um
 medido em Rust com `inicio.elapsed()`, `bancada.rs:95-103`), não o relógio da
 rodada — por isso o rótulo é "duração", e não "no motor".
 
-A linha mora **fora do array `turns`**, no fim de `.talk` (`Conversation.tsx:489`).
+A linha mora **fora do array `turns`**, no fim de `.talk`: é a `LinhaDeRodada` chamada em `Conversation.tsx:490`.
 Entrar como turno exigiria uma variante nova em `Turn` e tocaria a guarda
 `last.role !== "assistant"` do ouvinte de chat (`App.tsx:370`), que hoje anexa
 cada delta ao último turno: um turno de bancada no fim da lista engoliria o
@@ -152,7 +152,7 @@ defeito visível, não texto inventado.
 
 O inglês inverte o número para a frase ler natural (`3 passed`), o português não:
 o que os dois têm de igual é o conjunto de marcadores, e é só isso que o
-`os_placeholders_de_uma_chave_sao_os_mesmos_em_todo_idioma` (`idiomas.rs:188`)
+`os_placeholders_de_uma_chave_sao_os_mesmos_em_todo_idioma` (`idiomas.rs:234`)
 conferem. Inseridas em `locales/pt-BR.json` e `locales/en-US.json` como
 `atalhos`/`mencao` (seções novas, antes de `compactacao`) e como três entradas de
 `bancada` + uma de `conversa`.
@@ -248,7 +248,7 @@ que os comandos desta frente imprimiram, na árvore desta frente.
 9. **Nome de pasta com espaço** entra como `@Meus Documentos` — texto legível
    para o agente, mas o campo não volta a sugerir dentro dele.
 10. **`/bancada` com turno em curso**: o núcleo recusa com
-    `erros.turnoEmAndamento` (`commands.rs:1741`) e a faixa de erro mostra o
+    `erros.turnoEmAndamento` (`commands.rs:3640`) e a faixa de erro mostra o
     motivo; não foi exercido.
 11. **As sete chaves** estão inseridas nos dois arquivos; o texto de cada chip
     é do dono, não do modelo, e nunca foi visto renderizado — em particular

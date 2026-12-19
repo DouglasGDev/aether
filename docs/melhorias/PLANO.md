@@ -58,7 +58,7 @@ o derrotam:
   `read_only_hint == Some(true) => ReadOnly`; `evaluate` Plan `ReadOnly=>Allow`.
   **Correção:** teto de efeito de terceiros = `Mutating` (honra `destructive_hint`
   que aumenta a cautela; não honra `read_only_hint` que a diminui). O conector
-  embutido continua confiável via `ToolInfo::local` (`manager.rs:101,106`), então
+  embutido continua confiável via `ToolInfo::local` (`manager.rs:128,133`), então
   suas ferramentas somente-leitura seguem `ReadOnly`. Consequência documentada:
   em Plan, ferramenta de terceiros passa a ser negada (não dá para verificar a
   alegação read-only); em AutoAccept, roda como Mutating (o modo já consente).
@@ -154,9 +154,11 @@ o derrotam:
 - **M7 [MED]** `conversas.rs:274-312`: `renomear`/`gravar` fazem read-modify-write
   do arquivo da conversa FORA do mutex (lock cobre só o índice) → rename durante
   save de turno perde mensagem/título. **Correção:** segurar o lock no arquivo+índice.
-- **M3 [MED]** `download.rs:69-75,323-327`: sem `read_timeout` (só connect_timeout);
-  cancel só é checado quando chega chunk → transferência travada pendura e *Parar*
-  não responde. **Correção:** `.read_timeout(...)` e cancelar contra o stream.
+- ~~**M3 [MED]** `download.rs`: só `connect_timeout`, e o cancelamento era checado
+  quando chegava chunk → transferência travada pendurava e *Parar* não respondia.
+  **Fechado** (`MEM.md`): `.read_timeout(leitura)` está na cadeia real (`download.rs:88`),
+  o `select!` dá o cancelamento no meio da espera por bytes (`download.rs:539`), e
+  `vigiar_cancelamento` (`download.rs:253`) é o outro lado da ponte.
 - Arquivos: `ai/memoria.rs`, `conversas.rs`, `ai/download.rs`. (M8 sha256 fechado
   em `M8.md`; a honestidade dos adaptadores DoRA fechada em `DORA.md`; o
   header-check do catálogo fechado — `catalog.rs:783` confere cada família
@@ -175,16 +177,17 @@ o derrotam:
 - Arquivos: `state.rs`, `commands.rs`.
 
 ### FRONT — interface
-- **F1 [HIGH]** `Chats.tsx:132-152`: botão abrir-conversa sem `disabled={ocupado}`,
-  contradizendo o contrato do próprio arquivo (`:9-11`); trocar de conversa no meio
-  do turno substitui `turns` (`App.tsx:480`) enquanto o handler de evento
-  (`App.tsx:265-338`) segue anexando delta ao "último turno assistant" — agora de
-  outra conversa. **Correção:** desabilitar `chats-abrir` quando `ocupado` e
-  guardar `abrirConversa` em `talking`.
-- **F2 [MED]** `GrafoNeural.tsx:454-484`: edição otimista da política corre —
-  `setBase(novo)` então `gravar`, cuja resposta `setBase(estado)` pode chegar fora
-  de ordem e sobrescrever estado mais novo, divergindo do núcleo. **Correção:**
-  sequenciar escritas (contador de request, descartar resposta velha).
+- ~~**F1 [HIGH]** `Chats.tsx`: botão abrir-conversa sem `disabled={ocupado}`; trocar
+  de conversa no meio do turno reescrevia o buffer de turnos enquanto o handler de
+  evento seguia anexando delta ao "último turno assistant" — agora de outra conversa.
+  **Fechado na frente FRONT** (`FRONT.md`): `abrirConversa` não reabre a conversa que
+já está na tela (`App.tsx:1193`) e o buffer fica por conversa (`App.tsx:1196`), e
+`turns` (`App.tsx:309`) é o que a tela lê da conversa aberta.
+- ~~**F2 [MED]** `GrafoNeural.tsx`: edição otimista da política corre — `setBase(novo)`
+  então `gravar`, cuja resposta pode chegar fora de ordem e sobrescrever estado mais
+  novo, divergindo do núcleo. **Fechado** (`FRONT.md`): `carregar` e `gravar` compartilham
+o `pedido` (`GrafoNeural.tsx:421`), um contador crescente; cada um tira o seu
+token antes do primeiro await e só o mais recente escreve.
 - **F3 [MED]** `App.tsx:109-150,365,442`: `refresh()` sem guarda de ordem; todo
   evento MCP dispara `void refresh()` concorrente → snapshot mais velho pode
   atropelar `pending`/`connected`/`chats` mais novo. **Correção:** token monotônico,
@@ -192,12 +195,14 @@ o derrotam:
 - **F4 [MED]** `api.ts:215-217`: `message()` devolve `JSON.stringify(error)` para
   não-string; um `Error` vira `"{}"` exibido em toda faixa de falha. **Correção:**
   tratar `Error` (`error.message`) antes do stringify.
-- **F5 [MED]** `MemoriaDialog.tsx:341,429`, `VozDialog.tsx:173`: rejeições de invoke
-  engolidas (`void api.…()` sem catch) → unhandled rejection, sem estado de erro.
-  **Correção:** rotear pelo caminho de erro existente.
-- **F6 [MED]** `ServerDialog.tsx:147-148`: `mcpInstallCancel(...).catch(()=>false)`
-  mapeia falha real para "nada para cancelar" — estado falso. **Correção:**
-  distinguir rejeição (mostrar `message(cause)`) de `false`.
+- ~~**F5 [MED]** rejeições de invoke engolidas nos dialogs (`void api.…()` sem catch)
+  → unhandled rejection, sem estado de erro. **Fechado** (`FRONT.md`): `agir` tem
+  try/catch e cai em `setErro` (`MemoriaDialog.tsx:216`), os chamados que eram soltos
+passam por ela (`MemoriaDialog.tsx:353`), e `parar` (`VozDialog.tsx:128`) é o mesmo desenho.
+- ~~**F6 [MED]** `mcpInstallCancel(...).catch(()=>false)`: mapeava falha real para
+  "nada para cancelar" — estado falso. **Fechado** (`FRONT.md`): `cancelar` tem
+try/catch (`ServerDialog.tsx:267`), o `false` legítimo vira a mensagem própria e a
+rejeição vira `message(cause)`.
 - Arquivos: `App.tsx`, `Chats.tsx`, `api.ts`, `GrafoNeural.tsx`,
   `MemoriaDialog.tsx`, `VozDialog.tsx`, `ServerDialog.tsx`. (F7 prosa na UI,
   F8-F16 lows e extração de componente compartilhado ficam como recomendação.)
@@ -209,13 +214,13 @@ o derrotam:
   desde a segunda leva, mas não tinha caminho até a tela; agora `ConexaoView`
   devolve `tlsVerificado` e o `BancosDialog` tem o toggle. O padrão **mudou de
   lado** com `db1e282`: nasce ligado (`tls_por_padrao`, `config.rs:183`), e o
-  mysql — que era o motor fingindo — hoje manda `SslOpts` (`mysql.rs:212`).
+  mysql — que era o motor fingindo — hoje manda `SslOpts` (`mysql.rs:227`).
 - ~~**TLS do postgres**~~ (`Cargo.toml:67`, `tokio-postgres` só com
   `with-serde_json-1`): **fechado** por `bancos/motor/tls.rs` — `rustls` +
   `rustls-native-certs` num `MakeTlsConnect` próprio, em Rust puro, sem cliente
   nativo, com as raízes do Windows lidas uma vez por processo. O que continua
   sem verificação medida é o byte na rede: o aperto de mão real está no teste
-  `#[ignore]` `com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:1137`).
+  `#[ignore]` `com_a_flag_ligada_texto_puro_nunca_e_aceito` (`postgres.rs:1179`).
 - ~~**MySQL TLS**~~ (`Cargo.toml:79`, `mysql_async`): **fechado** — a feature é
   `default-rustls-ring`, o mesmo `rustls` dos outros motores. A diferença que
   ficou e está escrita no código: as raízes do mysql são as embutidas do driver
@@ -256,9 +261,9 @@ o derrotam:
     devolve **zero linhas** (medido nesta passagem, e continua zero: quem lê o
     flag é o próprio módulo): a carga não olhava para ele, e um DoRA entrava pelo
     mesmo caminho de um LoRA comum sem que nada registrasse a diferença. É
-    exatamente isso que fecha aqui — `LE_MAGNITUDE` (`ggml/mod.rs:159-172`)
+    exatamente isso que fecha aqui — `LE_MAGNITUDE` (`ggml/mod.rs:190-195`)
     declara o que a biblioteca lê, com o próprio binário como instrumento
-    (`ggml/mod.rs:1025-1069`), e `Item::magnitude_fora` (`adaptadores.rs:341-372`)
+    (`ggml/mod.rs:1153-1189`), e `Item::magnitude_fora` (`adaptadores.rs:359-377`)
     grava por adaptador aplicado que a normalização ficou de fora. A linha da
     tela para de dizer "Na placa" a seco: diz "Na placa, sem magnitude".
   - o que a nota da tela alega sobre a biblioteca foi **medido no binário** dele,
@@ -281,8 +286,8 @@ o derrotam:
     fundido. Fazer certo é um conversor que funda o adaptador no GGUF com a
     magnitude aplicada, conferido contra um DoRA conhecido; é frente nova, com
     pesos na placa, não um número a mais na tela.
-- ~~**#39 embedder**: hardcode `-1` (`ggml/mod.rs:515`)~~ — **fechado na segunda
-  leva** (`FFI.md`): `despachar_codificador` (`ggml/mod.rs:609`) decide pelo
+- ~~**#39 embedder**: o `-1` escrito sem conta na leitura do codificador~~ — **fechado na
+  segunda leva** (`FFI.md`): `despachar_codificador` (`ggml/mod.rs:614`) decide pelo
   veredito de alojamento, e o `-1` só aparece no ramo em que o cabeçalho não
   fechou — com o motivo real na mão, não em silêncio.
 - ~~**Chunk JS >500 kB**~~ — **fechado na segunda leva** (`FRONT2.md`, FU7): onze
@@ -330,8 +335,9 @@ vermelho-primeiro, o que foi medido e o que ficou pendente):
   `erros.motorSemPlaca`, nos dois idiomas.
 - `MEM.md` — M1, M2, M4, M5, M6, M7 e M3 todos na árvore. O agente de MEM parou
   por limite de crédito após M4; o maintainer fechou M1/M2 e depois M6
-  (`conversas.rs:215,251`), M7 (`conversas.rs:320,355`), M5 (`memoria.rs:1579,1826`)
-  e M3 (`download.rs:88,253,539`). Nenhum dos quatro precisou de chave i18n nova.
+  as linhas 215 e 251 de `conversas.rs`, M7 as linhas 320 e 355 dele, M5 as linhas
+  1579 e 1826 de `memoria.rs` — todas da árvore daquele dia —, e M3
+  (`download.rs:88,253,539`). Nenhum dos quatro precisou de chave i18n nova.
 
 Os `arquivo:linha` do brief lá em cima são os da árvore antes do lote; os das
 seções FEITO de cada doc são os da árvore depois da correção.
@@ -455,15 +461,15 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   devolve quantas sobraram; `dobrar` repassa o número (`compactacao.rs:123`,
   agora `(String, Generation, usize)`). A medição entra por callback, então a
   régua se confere sem placa (`medir_por_corpo`, nos testes de `:246`/`:256`/`:269`).
-  Na tela: `Resumo` ganhou `descartadas` (`session.rs:90`, calculada em `:617`
+  Na tela: `Resumo` ganhou `descartadas` (`session.rs:115`, calculada em `:1439`
   como `(ate - desde) - lidas`) e o cartão do turno mostra
   `conversa.resumoDescartadas` em aviso quando é maior que zero. O `ate` ficou
   como está, de propósito: recostá-lo no prefixo lido faria o `encaixe` girar
   pedindo o resumo de um corpo vazio.
 - **MCP** — um servidor que nasce mudo (o script certo esperando uma entrada que
   nunca chega) pendurava `conectar` para sempre: a tela girava sem devolver erro
-  nenhum. `PRAZO_CONEXAO` de 45 s (`manager.rs:721`) e `dentro_do_prazo`
-  (`manager.rs:731`) cobrem o aperto de mão e a descoberta (`:354`, `:361`), e o
+  nenhum. `PRAZO_CONEXAO` de 45 s (`manager.rs:1095`) e `dentro_do_prazo`
+  (`manager.rs:1105`) cobrem o aperto de mão e a descoberta (`:383`, `:386`), e o
   erro diz **qual** servidor ficou calado. Vermelho medido antes do helper:
   **5,02 s** de espera contra a régua do teste (50 ms); depois, **0,06 s**.
   Cortar pelo meio é seguro nos dois transportes, e isso foi lido no fonte
@@ -472,16 +478,16 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   filho; no HTTP não há processo. **A nota de reconhecimento que dizia que uma
   conexão fracassada vazava um `node.exe` vivo é falsa** — o defeito real era a
   falta de prazo, e fica registrada assim para ninguém caçar o fantasma. Na
-  mesma passagem, `desligar` (`manager.rs:633`) derruba o servidor publicado e os
+  mesma passagem, `desligar` (`manager.rs:952`) derruba o servidor publicado e os
   conectores, e entra no gancho de saída (`lib.rs:242-247`) com 5 s de teto
   (`PRAZO_DESLIGAR`, `:253`) para um teimoso não segurar a janela fechada. Que o
   gancho dispara antes do `cleanup_before_exit()` (registro do cargo,
-  `tauri-2.12.5/src/app.rs:1449-1452`) e que o
+  linhas 1449 a 1452 de `tauri-2.12.5/src/app.rs`) e que o
   runtime do `async_runtime` é do processo (daí o `block_on` na saída ser seguro)
   é lido do fonte das crates.
 - **SONDAS** — `engine_probe` usava `unwrap_or` para ter número onde o motor não
   devolveu medida: a VRAM "cedida" saía de um palpite e a régua de recorte do KV
-  idem. Agora `cedido` é `Option` (`bin/engine_probe.rs:359`, `src/bin/`, não
+  idem. Agora o `cedido` é opcional (`bin/engine_probe.rs:396`, `src/bin/`, não
   `bin/`) e imprime `não medida`, e a rodada 3 **recusa** em vez de medir quando o
   motor não declara o cache ocupado (`:1477`). Uma régua inventada aceita o que
   não deveria.
@@ -799,10 +805,10 @@ foi baixado, nenhuma DLL foi carregada, nenhum aplicativo foi aberto.
   árvore de hoje: `CORE.md` tem `taxa_kv` em 445, `alojar` em 626,
   `bytes_do_tensor` em 486, `por_camada` em 507 e o teste do candidato sem ficha
   em 620; `MEM.md` tem `dois_escritores_do_indice_nao_se_atropelam` em 2672;
-  `FFI.md` tem o teste do arquivo real em 967-1023, `Despacho` em `types.ts:240`,
-  `despacho` em `types.ts:888` e `previsao()` em `display.ts:147`; `DORA.md` tem
-  a capacidade lida do binário em 1025-1069 e `magnitudeFora` em `types.ts:951`;
-  `BANCOS.md` tem `tlsVerificado` em `types.ts:680` e `:697`; e aqui mesmo
+  `FFI.md` tem o teste do arquivo real em 967-1023, `Despacho` em `types.ts:430`,
+  `despacho` em `types.ts:1376` e `previsao` em `display.ts:218`; `DORA.md` tem
+  a capacidade lida do binário em 1153-1189 e `magnitudeFora` em `types.ts:1512`;
+  `BANCOS.md` tem `tlsVerificado` em `types.ts:1159` e `:1177`; e aqui mesmo
   `router.rs:195` passou a dizer onde o ramo está hoje (`:199`) e as sondas
   voltaram para `engine_probe.rs:359` e `:1477`.
 
@@ -949,8 +955,8 @@ dono continua.
   confere a soma. Rodado aqui: **4 de 60** — e o teste imprime a contagem em voz
   alta, porque um "ok" com zero arquivos na mão não é evidência, é ausência dela.
 - **Os onze voltaram como oferta, ficha e veredito.** `SHA256_QWEN35_35B_A3B_GGUF`
-  foi de 3 a **14** linhas (`catalog.rs:325`), `CENSO` de 49 a **60** (`:434`),
-  `CATALOG` de 47 a **58** (`:511`); os onze têm 733 fichas, `info_fim`
+  foi de 3 a **14** linhas (`catalog.rs:338`), `CENSO` de 49 a **60** (`:449`),
+  `CATALOG` de 47 a **58** (`:526`); os onze têm 733 fichas, `info_fim`
   10.989.695, alinhamento 32 e `diff 0`, e os fatos de cabeçalho — `qwen35moe`,
   40 camadas, janela 262.144, 256 peritos com 8 usados, `apache-2.0` — foram
   lidos **onze vezes**, arquivo por arquivo, com um `Range` de 1 MiB e saída
@@ -959,7 +965,7 @@ dono continua.
   derrubou o motivo velho.** Ele dizia "22 GB não cabem numa placa", mas oito dos
   onze medem menos de 16 GiB de pesos (9,93 a 15,46 GiB). O que falta não é
   conta, é corrida: nenhum arquivo da série passou pela placa medida, e é isso
-  que `SO_PARA_BAIXAR` (`catalog.rs:866`) diz agora. Peso de arquivo não é
+  que `SO_PARA_BAIXAR` (`catalog.rs:1293`) diz agora. Peso de arquivo não é
   veredito — o alojamento soma o KV da janela pedida e a folga por cima.
 - **Quatro mutações, todas revertidas, todas com a mensagem certa.** A que
   importa é a primeira: `q6_k` a 209 derruba cinco coisas, e a que não é
@@ -1005,7 +1011,7 @@ comando, rodadas serialmente.
   conta por ser RAM.
 - **O gate é a medida, apertada nas duas pontas.**
   `a_folga_cobre_cada_buffer_de_computacao_medido_na_placa`
-  (`alojamento.rs:1766`) tem os treze pontos em `COMPUTACAO_MEDIDA` (`:1749`) e
+  (`alojamento.rs:2077`) tem os treze pontos em `COMPUTACAO_MEDIDA` (`:2060`) e
   exige `cobrada > medida` **e** `cobrada − medida ≤ 302` MiB (a distância entre
   os dois pisos, mais o MiB do arredondamento) — folga que passa disso virou
   imposto e encolhe a janela que a pessoa podia ter. A segunda metade varre os 36
@@ -1116,7 +1122,7 @@ em `MEM.md`.
   (`grep -n`, não o instrumento): M4 `:1275`/`:3195`/`:3228`/`:3242`, M2
   `:2013`/`:4054`, M1 `:2534`/`:2623`/`:2841`/`:3573`/`:4085`, M5
   `:2636`/`:2997`/`:3029`/`:3133`/`:4245`, M6 `conversas.rs:215`/`:251`/`:924`,
-  M7 `conversas.rs:320`/`:355`/`:944`, M3 `download.rs:72`/`:539`/`:1035`/`:1370`/`:1404`.
+  M7 as linhas 320, 355 e 944 de `conversas.rs`, M3 `download.rs:72`/`:539`/`:1035`/`:1370`/`:1404`.
   O `ponteiro_todos.py` fecha `MEM.md` em **zero suspeitos**.
 
 Gates desta passagem: `cd src-tauri && cargo test --lib` → **859 passaram, 0
@@ -1221,7 +1227,7 @@ por número, conferido com
 `grep -c "web.rs:" docs/melhorias/*.md | grep -v ":0$"`: REDE 71, MCP 2 (as
 duas desta roda), CONC3 1, PLANO 4 — as quatro de PLANO são esta conta e o parágrafo
 que a faz, e `grep -rn "web.rs:" docs/melhorias | wc -l` fecha em 78 com elas dentro.
-`CONC3.md:36` dizia `web.rs:310`/`mod.rs:491` para o efeito `Rede` e agora lê
+`CONC3.md:36` dizia as linhas 310 de `web.rs` e 491 de `mod.rs` para o efeito `Rede`, e agora lê
 `web.rs:314`/`mod.rs:508`, lidos os dois na linha nova.
 
 **As 71 linhas de REDE não foram reescritas à mão.** Um instrumento
@@ -1261,7 +1267,7 @@ ela era aceita e ignorada. Não era uma dívida escondida: era uma frase no doc-
 `Parada`. Este degrau apaga a frase.
 
 **O que entrou.** A régua já existia em `bancos::motor`: `PASSO_PARADA` de 50 ms
-(`motor/mod.rs:88`), `ate_parada` (`:98`) e `correndo_com_parada` (`:118`). Entrou
+(`motor/mod.rs:137`), `ate_parada` (`:171`) e `correndo_com_parada` (`:195`). Entrou
 `conferir_parada` (`:137`), a mesma régua lida fora de qualquer espera, e cada motor
 passou a guardar o `Option<Parada>` que `abrir_para` (`:461`) entrega:
 
@@ -1345,7 +1351,7 @@ instrumento `scratch/mede_atalhos.mjs` conta **16 atalhos, nenhum repetido**, co
 `/-re → rede` e `Enter "/rede" → rede`.
 
 **O `@` escrevia uma palavra que o modelo nunca tinha visto.** A barra oferece
-`pasta.nome` e o prompt listava só caminhos (`commands.rs:1162`, antes do degrau),
+`pasta.nome` e o prompt listava só caminhos (a linha 1162 de `commands.rs`, antes do degrau),
 enquanto `local/pastas.rs:127` não resolve nome de raiz — junta o texto relativo na
 primeira raiz. Agora `nome_da_raiz` (`commands.rs:277`) é fonte única dos dois lados
 (`:288` para a vista, `pasta_nomendada` `:299` para a linha `nome (caminho)`), e os
@@ -1525,7 +1531,7 @@ varredura < 1 s*, que é a medida certa para um pedido que custa uma viagem.
 dorme nos dois sentidos): desligar o `corte()` (`M1`) e dispará-lo também na viagem que
 venceu (`M2`) caem no contador do teste que pede a alça; descartar a alça na espera
 (`M3`) e não guardá-la na abertura (`M4`) caem no gate textual
-`a_conexao_constroi_a_alca_e_a_espera_a_usa` (`postgres.rs:1005`) — textual, dito como
+`a_conexao_constroi_a_alca_e_a_espera_a_usa` (`postgres.rs:1047`) — textual, dito como
 tal, prendendo estrutura e não comportamento. O quinto mutante é a sonda viva reescrita
 à mão: com o `corte()` apagado, as duas sondas voltam vermelhas com **treze amostras de
 treze `→1`** nos dois bancos, enquanto a ferramenta devolve `pedido cancelado` em
@@ -1537,7 +1543,7 @@ responder pelo novo.
 **A correção que a medição puxou.** §8 escreveu que o SQL Server era a exceção — o
 `WAITFOR` não aparecia em `sys.dm_exec_requests` em nenhuma das dez amostras seguintes —
 e registrou «não sei dizer por quê». Esta roda respondeu, e a resposta desfaz a frase:
-`tiberius` 0.12.3 define `AttentionSignal = 6` em `tds/codec/header.rs:15` e nunca o
+`tiberius` 0.12.3 define `AttentionSignal = 6` na linha 15 de `tds/codec/header.rs` e nunca o
 escreve, não há como pedir nada a ele. Com o motor vivo depois do corte, a sessão
 aparece em **nove de nove** amostras; o zero chega no `drop` da conexão. É o soquete
 fechando que interrompe aquele driver — o que significa que §8 mediu o efeito de a
@@ -1683,7 +1689,7 @@ banco: contagem em `fatos`, nota em `card-note`.
 **A palavra fica de máquina, a frase sai do idioma.** `Acao::em_palavra()` devolve
 `"avisar"`/`"executar"`, não a palavra legível: um cartão que embute texto traduzido congela
 a língua do arquivo. As chaves novas (`agenda.acao`, `agenda.erro.prazoNumero`) entraram nos
-dois catálogos, e o censo da família (`agenda.rs:774+`, `toda_chave_da_agenda_tem_texto_em_
+dois catálogos, e o censo da família (`agenda.rs:818`, `toda_chave_da_agenda_tem_texto_em_
 todo_idioma`) cobre as chaves montadas em tempo de execução — que a paridade entre
 catálogos não alcança.
 
@@ -1963,7 +1969,7 @@ recorte, e ele veio de dois pontos únicos no código:
 - **Todo chamado do motor tem turno.** `RegistroTurnoMcp::novo` (`commands.rs:49-56`) faz
   `register_turn` antes de rodar — um único criador — e o `run_tool` do laço
   (`commands.rs:2557-2568`) leva o token do turno para `call_tool_cancellable`, que lê o
-  `turn_id` dele em `mcp/manager.rs:552`. O lote paralelo (`ai/session.rs:1166 roda_em_lote`)
+  `turn_id` dele em `mcp/manager.rs:552`. O lote paralelo (`roda_em_lote`, `ai/session.rs:1179`)
   compartilha esse token.
 
 Daí a regra: reserva em voo só quando `turn_id` é `None` **e** o efeito não é `ReadOnly`
@@ -2076,7 +2082,7 @@ ideias que o pedido nominava — canal é porta, sessão é conversa, adaptador 
 
 ### O buraco, medido antes de ser tapado
 
-`traduzir` (`src/lib/idiomas.ts:150`) devolve a própria chave quando ela não está no
+`traduzir` (`src/lib/idiomas.ts:140`) devolve a própria chave quando ela não está no
 catálogo. O comentário no código diz «um defeito visível, nunca um texto inventado» — e é
 isso que o tornava perigoso: visível é diferente de **vigiado**. O núcleo tem censo do
 lado Rust (`src-tauri/src/idiomas.rs`: paridade entre idiomas, irmãs `.um` órfãs, contagem
@@ -2181,14 +2187,13 @@ Ou seja: **não havia defeito hoje.** A frente é preventiva, igual à parte 1.
 
 ### A guarda
 
-`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4871-4892`, fn em
-`:4894`), ao lado da que já existia, com piso medido nos três andares (registros,
+`todo_invoke_da_frente_tem_comando_registrado` (`commands.rs:4894`), ao lado da que já existia, com piso medido nos três andares (registros,
 arquivos, pedidos) para que um leitor quebrado não passe verde sobre o defeito que
 existe para impedir.
 
 ### Prova
 
-Um braço só, e ele isola a lacuna: um wrapper `fantasmaDaMutacao` na `api.ts:308`
+Um braço só, e ele isola a lacuna: um wrapper `fantasmaDaMutacao` injetado na linha 308 de `api.ts`
 pedindo `comando_que_o_lib_nao_registra`. A nova guarda ficou vermelha nomeando comando
 e linha; a **existente passou**, tendo lido o wrapper fantasma a mais (177 em vez de
 176) sem motivo para reclamar, porque percorre só o que está registrado. As duas
@@ -2330,7 +2335,7 @@ assim nunca fechava sobre o comando que o dono vê pendurado. A análise inteira
 
 ### O defeito que sobrou depois de ler a fiação
 
-`roda_uma` decide `ok` por uma pergunta (`session.rs:1157-1159`): a ferramenta devolveu `Err`?
+`roda_uma` decide `ok` por uma pergunta (`session.rs:1148-1159`): a ferramenta devolveu `Err`?
 Um comando que o prazo derruba devolve `Ok` com carta, e cada `Ok` zera `atolando.seguidas`.
 Três builds pendurados = três vitórias registradas = nenhuma batida na segunda cabeça. Na
 folha de ações o buraco era do mesmo tipo: `is_error` vem de `Saida.erro` (`execucao.rs:607`)
@@ -2345,7 +2350,7 @@ vermelho dentro, sobre a mesma chamada.
 Tentar pelo caminho curto — pôr `Saida.erro = true` na saída não-nula — custa dois pedaços de
 trabalho real que foram verificados antes de descartar: `texto_para_modelo` derrama a saída
 longa no disco **só com `ok` verdadeiro** (`session.rs:687-691`), e `commands.rs:2564` transforma
-`is_error` em `bail!`, cujo braço de erro devolve `vista: None` (`session.rs:1159`) — o cartão
+`is_error` em `bail!`, cujo braço devolve o `None` de `session.rs:1159` — o cartão
 richo viraria parágrafo de texto. A régua nova mora portanto em `local/vista.rs`, dita duas vezes
 sobre as duas representações que os dois consumidores têm na mão: `Vista::sem_fim` (`:443`,
 o tipo antes de serializar, para a folha) e `comando_sem_fim` (`:477`, o JSON, para o turno,
@@ -2371,7 +2376,7 @@ vista `6a2d599f8b5f3f1301f24a0649677f1b957055caf0c80ae094d5ad91ec5e213f`, execu�
 
 | braço | o que finge | vermelho em |
 |---|---|---|
-| M1 | a folha volta a ler só `Saida.erro` | `execucao.rs:1787` |
+| M1 | a folha volta a ler só `Saida.erro` | `o_comando_que_o_prazo_derruba_deixa_falha_na_folha`, `execucao.rs:1772-1787` |
 | M2 | a boca serial da escada passa o `ok` cru | `session.rs:3613` |
 | M2b | a boca paralela passa o `ok` cru | `session.rs:3703` |
 | M2c | a boca paralela é comentada | `session.rs:3698` |
@@ -2387,7 +2392,7 @@ M2b é o resultado mais importante da passada, e chegou pelo caminho feio: o mut
 à suíte inteira verde, o que provou que o segundo sitio não tinha cobertura nenhuma. Como ele é
 inalcançável por teste de comportamento — `lotes_de` (`session.rs:1120`) só sobrepõe o que está em
 `somente_leitura`, e `executar_comando` é `Mutating` (`local/mod.rs:278`) — a casa usou a guarda de
-fonte, o mesmo remédio aceito para os tubos do `serve` (`opencode.rs:4627`):
+fonte, o mesmo remédio aceito para os tubos: `o_filho_do_serve_deixa_os_dois_tubos_para_serem_lidos` (`opencode.rs:4627`):
 `as_duas_bocas_da_escada_consultam_a_carta` (`session.rs:3677`) recorta o corpo de `run_turn` até
 `#[cfg(test)]`, descarta linha comentada antes de contar, e exige as duas bocas com a carta.
 M2c (comentar a linha) é a mutação mais barata que existe e foi a razão do filtro de comentários,
@@ -2445,7 +2450,7 @@ por marcador e nunca o interpolam: Postgres `$n` (`postgres.rs:437-439`), MySQL 
 (`oracle.rs:391-397` com `marca_com_valor:331`), SQLite `?` (`sqlite.rs:204-205`, `:215-216`). O
 Mongo, único onde `$` tem gramática, recusa chave `$` em qualquer profundidade em `json_para_bson`
 (`mongo.rs:212-221`, o `bail` em `:216`). Os nomes de coluna não são escapados: são conferidos no
-schema que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:171-178`, `oracle.rs:320-326`),
+schema que o próprio banco grafou (`postgres.rs:118-124`, `sqlite.rs:172-177`, `oracle.rs:320-326`),
 o que também fecha a porta do byte nulo no identificador — porta que eu suspeito sem ter medido antes.
 
 A recusa genérica, então, não fecharia nada e custaria capacidade: buscar uma coluna JSON cujo
@@ -2965,9 +2970,9 @@ que o `cargo test` cuspiu em cada caso:
 
 | caso | mutação | resultado |
 |---|---|---|
-| I1 | comando síncrono `sonda_motor_espera_aqui` chamando `state.ai.aplicar_adaptadores()` | VERMELHO — `commands.rs:246 → pub fn sonda_motor_espera_aqui(…)` |
+| I1 | comando síncrono `sonda_motor_espera_aqui` chamando `state.ai.aplicar_adaptadores()` | VERMELHO — a lista de comandos síncronos nomeou a função injetada na linha 246 de `commands.rs`; o nome só existia na árvore sob mutação |
 | I2 | comando síncrono `sonda_bancada_espera_aqui` chamando `crate::bancada::rodar(&ai, &gerente, None, &cancel, \|_\| {})` | VERMELHO — mesmo assert, e este é o caso que paga a agulha nova |
-| I3 | busca por `spawn_blocking` trocada por `spawn_blocking_ok` | VERMELHO na lista de async — `commands.rs:1964 → pub async fn acoes_painel( espera o motor sem sair da thread da janela` |
+| I3 | busca por `spawn_blocking` trocada por `spawn_blocking_ok` | VERMELHO na lista de async — `acoes_painel`, `commands.rs:1964 → pub async fn acoes_painel( espera o motor sem sair da thread da janela` |
 | I4 | marcador lido como `#[tauri::commando]` | VERMELHO no piso de 170 |
 | I5 | caminho lido → `src/comandos.rs` | VERMELHO em «não li» |
 | I6 | agulha `acquire(` → `aquire(` | VERMELHO no piso de 3 |
@@ -3152,7 +3157,7 @@ fecha.
 | censo correndo contra os bytes de `HEAD` — o mesmo classificador de `scratch/censo-orfaos.py`, apontado para `git show HEAD:locales/pt-BR.json` | `pt-BR`: 1 988 chaves-folha; 1 957 cobertas — 1 642 por literal, 145 por família `${…}`, 110 por `format!` com cauda, 60 por `format!` sem cauda; 31 por explicar |
 | causa das 31 | 27 têm o último segmento citado solto no fonte — a palavra `"nome"`, `"abrir"` escrita em lista de ids, que é candidato a montado em runtime e não prova de vida; 2 têm o prefixo do grupo citado; 2 sobram de todo: `catalogo.cabecalho` e `catalogo.omitidas` |
 | prova por chave (`scratch/prova-orfaos.py`) | para cada uma, os sítios que montam uma chave começando por um pedaço do nome. Nenhuma das 31 tem cabeça que a alcance pelo ponto |
-| armadilha da subcadena | um `grep` por `bancada.aprovado` acusa quatro chamados: `src/components/Conversation.tsx:171`, `:177` e `:183` pedem `bancada.aprovados`, e `src/components/ToolCard.tsx:214` pede `cartao.depois`. Fechando o nome entre aspas, zero de 31 |
+| armadilha da subcadena | um `grep` por `bancada.aprovado` acusou quatro chamados naquela árvore: as linhas 177 e 183 de `src/components/Conversation.tsx` saíram, e hoje `bancada.aprovados` está em `src/components/Conversation.tsx:171` enquanto `cartao.depois` está em `src/components/ToolCard.tsx:214`. Fechando o nome entre aspas, zero de 31 |
 | guarda da escrita (`scratch/apaga-mudas.py`) | recusa escrever se o literal não for zero em algum lado, se alguma cabeça de família alcança o nome, ou se `JSON.stringify(…, 2)` não devolve o arquivo byte por byte. Passou nos dois idiomas e apagou as 31 em cada |
 
 ### O que entrou
@@ -3207,7 +3212,7 @@ próprio gate e `src/components/AcoesDialog.tsx`.
 | K4 | trocar o leitor de cabeça por um padrão que não casa | VERMELHO exit 1 — «… pede (108)» |
 | K5 | renomear a família da tela para `` `registro.motivo2.${…}` `` | VERMELHO exit 1 — «família registro.motivo2. não tem nenhuma chave em en-US — pedida em src\components\AcoesDialog.tsx:153» |
 | K6 | alargar a cabeça `` `registro.motivo.` `` para `` `registro.` `` | **VERDE** exit 0, com 52 cabeças no lugar de 51 |
-| K7 | fazer a tela pedir `geral.abrir`, uma das 31 removidas | VERMELHO exit 1 — «chave geral.abrir não existe em en-US, pt-BR — pedida em src\components\AcoesDialog.tsx:152», mais «… pede (2)» |
+| K7 | fazer a tela pedir `geral.abrir`, uma das 31 removidas | VERMELHO exit 1 — «chave geral.abrir não existe em en-US, pt-BR — pedida em src\components\AcoesDialog.tsx, linha 152», mais «… pede (2)» |
 
 K6 é o caso que não derruba nada, e é preciso escrevê-lo: cabeça larga cobre de propósito, porque a
 família inteira continua viva. O que a conferência garante é que nenhuma chave fique fora de todo

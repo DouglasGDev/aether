@@ -55,19 +55,19 @@ sucesso, porque a folha que só ganha linha quando a ferramenta roda não respon
 
 | veredicto | onde nasce | linha |
 | --- | --- | --- |
-| `negada-modo` | `execucao.rs:238-243` | o modo vetou antes de perguntar |
-| `duplicada` | `execucao.rs:276-282` | a mesma chamada já estava pendurada — recarga de janela reentrega o pedido (SEC) |
-| `negada-card` | `execucao.rs:312-317` | a pessoa negou o card |
-| `caiu-card` | `execucao.rs:320-325` | a espera caiu sem resposta |
-| `cancelada` | `execucao.rs:232`, `:303-307`, `:331` | o Parar venceu antes de rodar |
-| `permitida` / `aprovada` | `execucao.rs:333` | o `Decisao` que sai vivo |
+| `negada-modo` | `Veredicto::NegadaPeloModo` em `execucao.rs:252-259` | o modo vetou antes de perguntar |
+| `duplicada` | `Veredicto::Duplicada` em `execucao.rs:292-297` | a mesma chamada já estava pendurada — recarga de janela reentrega o pedido (SEC) |
+| `negada-card` | `Veredicto::NegadaNaAprovacao` em `execucao.rs:327-332` | a pessoa negou o card |
+| `caiu-card` | `Veredicto::CaiuNaAprovacao` em `execucao.rs:335-340` | a espera caiu sem resposta |
+| `cancelada` | `Veredicto::Cancelada` em `execucao.rs:246-247`, `:316-323`, `:345-346` | o Parar venceu antes de rodar |
+| `permitida` / `aprovada` | `Veredicto::Aprovada` em `execucao.rs:348-350` | o `Decisao` que sai vivo |
 
-As duas mãos que gravam são [`Execucao::recusa`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L368)
-(`execucao.rs:368-379`, uma linha por chamada vetada) e
-[`Decisao::registrar`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L80)
-(`execucao.rs:80-84`, chamada por [`Execucao::concluir`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L491),
-`execucao.rs:491-500`, que fecha também o erro da própria ferramenta). A entrada nasce em
-`Execucao::abrir` (`execucao.rs:342-364`) no instante em que o pedido chegou, com o
+As duas mãos que gravam são [`Execucao::recusa`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L383)
+(`execucao.rs:383-394`, uma linha por chamada vetada) e
+[`Decisao::registrar`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L82)
+(`execucao.rs:82-86`, chamada por [`Execucao::concluir`](file:///C:/Aether AI/src-tauri/src/mcp/execucao.rs#L541),
+`execucao.rs:541-555`, que fecha também o erro da própria ferramenta). A entrada nasce em
+`Execucao::abrir` (`execucao.rs:357-379`) no instante em que o pedido chegou, com o
 `Instant::now()` ao lado, então `duracao_ms` conta a espera do card — o número que alguém
 consulta justamente quando quer saber quanto o assistente ficou parado na sua frente.
 
@@ -100,7 +100,7 @@ histórico que a poda ainda não tocou é o que acontece) ou nascer duma cabeça
 cortou, e as duas situações são legais. O estado sai de `vazia | rompida | cortada | integra`
 (`src-tauri/src/registro.rs:865-875`), com `cortada` reservado ao caso previsto — sem defeito algum e a
 cabeça nascendo de outra coisa que não a raiz — e `rompida` só para o defeito real. É o
-ponto onde o ancestral erra: `verify_chain` do `audit.py:238-239` faz `if not stored_hash:
+ponto onde o ancestral erra: `verify_chain` do ancestral `audit.py` (linhas 238 a 239 do script de referência, que não está nesta árvore) faz `if not stored_hash:
 continue`, ou seja, uma linha sem hash simplesmente não é conferida.
 
 A conferência é sempre a inteira: um recorte filtra as linhas e não o `total` (§6), porque
@@ -136,7 +136,7 @@ mudo sobre o próprio buraco não é histórico. O erro do acréscimo é entregu
 não à conversa (`execucao.rs:76-79`): uma linha que não entrou não muda o que a ferramenta
 fez.
 
-`Registro::abrir` (`lib.rs:102-103`) monta um registro por processo, na pasta padrão de
+`Registro::abrir` (`lib.rs:131-133`) monta um registro por processo, na pasta padrão de
 dados locais, e o `Arc` desce pelo `McpManager::new` (`lib.rs:125`).
 [`McpManager::registro`](file:///C:/Aether AI/src-tauri/src/mcp/manager.rs#L222)
 (`manager.rs:218-223`) é a única mão que a tela usa: um segundo `Registro::abrir` sobre o
@@ -144,15 +144,15 @@ mesmo arquivo daria duas noções do que foi feito, e o contador de recusas é p
 
 ## 6. Duas portas de leitura, um só recorte
 
-As ferramentas ([`catalogo`](file:///C:/Aether AI/src-tauri/src/registro.rs#L1098),
-`src-tauri/src/registro.rs:1098-1122`) são `acoes_recentes` e `acoes_verificar`, ambas
+As ferramentas ([`catalogo`](file:///C:/Aether AI/src-tauri/src/registro.rs#L1104),
+`src-tauri/src/registro.rs:1104-1127`) são `acoes_recentes` e `acoes_verificar`, ambas
 `ToolEffect::ReadOnly`, com os cinco campos de recorte anunciados no esquema. A folha
 publicada pelo servidor MCP entra por
 `servidor.rs:367` (`.chain(crate::registro::catalogo())`), então quem conecta de fora
 pergunta o que foi feito na mesma língua do modelo.
 
-A tela lê por [`acoes_painel`](file:///C:/Aether AI/src-tauri/src/commands.rs#L1527)
-(`commands.rs:1527-1547`), registrado em `lib.rs:317`. É `async` com
+A tela lê por [`acoes_painel`](file:///C:/Aether AI/src-tauri/src/commands.rs#L1964)
+(`commands.rs:1964-1984`), registrado em `lib.rs:317`. É `async` com
 `spawn_blocking` porque a conferência percorre a tabela toda recomputando cada hash —
 dezenas de milhões de bytes de sha256 no pior caso — e a tela relê a folha enquanto está
 aberta; na thread da janela isso seria um travamento periódico causado por uma pergunta que
@@ -161,14 +161,14 @@ foi feito nele, e uma consulta sua não é um ato do assistente (o que já é co
 `a_consulta_devolve_cartao_e_texto_pela_mesma_conta` — a consulta do **modelo** registra a
 si mesma, porque essa é um ato).
 
-O recorte é um só, montado em [`recorte`](file:///C:/Aether AI/src-tauri/src/registro.rs#L1159)
-(`src-tauri/src/registro.rs:1159-1187`) e chamado pelas duas portas: `conector`, `ferramenta`,
+O recorte é um só, montado em [`recorte`](file:///C:/Aether AI/src-tauri/src/registro.rs#L1164)
+(`src-tauri/src/registro.rs:1164-1192`) e chamado pelas duas portas: `conector`, `ferramenta`,
 `veredicto` (recusado se não existir, com a lista), `minutos` (janela relativa a
 `agora_ms`) e `limite` (`LIMITE_PADRAO` = 50, `LIMITE_MAXIMO` = 500, recusado em zero e
 acima do teto). Duas validações de porta são dois acordos, e um deles sempre fica mais
 velho que o outro.
 
-O `Painel` (`src-tauri/src/registro.rs:1257-1261`) traz `itens`, `total` e `corrente` numa chamada só.
+O `Painel` (`src-tauri/src/registro.rs:1262-1266`) traz `itens`, `total` e `corrente` numa chamada só.
 Separar em duas leituras daria ao selo um instante diferente do da lista que ele descreve.
 O recorte entra nas `itens` e não no `total`: a tela mostra «12 de 4.318», e o número grande
 é a folha inteira — esconder o resto atrás de um filtro seria a folha mentindo.
@@ -187,33 +187,34 @@ O que ela mostra, na ordem:
 - o selo da corrente (`CORRENTE_KEY`, `display.ts:133-138`), em `aviso` quando
   `estado == "rompida"` **ou** `falhas > 0` (`AcoesDialog.tsx:111`), mais `linhas`,
   `podadas`, `falhas`, e `linha-defeito` com o motivo (`elo` / `conteudo`) quando há
-  defeito (`AcoesDialog.tsx:149-154`);
-- o aviso de quarentena (`AcoesDialog.tsx:158-163`), quando houver;
+  defeito (`AcoesDialog.tsx:150-155`);
+- o aviso de quarentena (`AcoesDialog.tsx:159-164`), quando houver;
 - dois pares de filtro: janela (1 h / 4 h / 24 h / 7 d / toda) e decisão, ferramenta e
-  limite (`AcoesDialog.tsx:165-232`);
+  limite (`AcoesDialog.tsx:166-233`);
 - uma linha por ação com `#seq`, o título da ferramenta, e as marcas data, conector,
   efeito, decisão (tintada), modo, duração, turno, classes de segredo (chip de cadeado com
   o nome das classes no `title`), e resultado; embaixo, o esqueleto com os `bytes`
-  (`AcoesDialog.tsx:246-298`).
+  (`AcoesDialog.tsx:246-301`).
 
 Nenhuma frase explicativa na tela: controles e estado, como o resto do aplicativo.
 
-A releitura: 250 ms de atraso depois de cada mudança de recorte (`AcoesDialog.tsx:95-98`,
+A releitura: 250 ms de atraso depois de cada mudança de recorte (`AcoesDialog.tsx:96-99`,
 para a digitação no filtro de ferramenta não reconsultar a cada tecla), um relógio de 5 s
-enquanto a folha está aberta (`AcoesDialog.tsx:100-104`, `vigia` é argumento) e um botão de
+enquanto a folha está aberta (`AcoesDialog.tsx:101-105`, `vigia` é argumento) e um botão de
 reler.
 
-O selo sobe para o app por `onCorrente` (`App.tsx:2493`), e uma linha só é lida na abertura
+O selo sobe para o app por `onCorrente` (`App.tsx:2593`), e uma linha só é lida na abertura
 (`App.tsx:818-823`) para que uma corrente rompida se anuncie antes de a pessoa abrir a tela
-que ela descreve: `marcas.acoes = "aviso"` em `App.tsx:1543-1544`, com `selo` nas
-dependências do `useMemo` (`App.tsx:1546`). Uma leitura que falha deixa `selo === null` — o
+que ela descreve: `marcas.acoes = "aviso"` em `App.tsx:1590-1591`, com `selo` nas
+dependências do `useMemo` (`App.tsx:1560-1593`). Uma leitura que falha deixa `selo === null` — o
 ponto do menu é a ausência dele, não um verde inventado.
 
 Palavra de máquina viaja, frase traduzida na tela: `efeito`, `modo`, `veredicto` e `estado`
 saem crus do Rust e viram texto nos três mapas fechados de `display.ts`
 (`VEREDICTO_KEY` `:111`, `MODO_ACAO_KEY` `:122`, `CORRENTE_KEY` `:133`). Uma linha gravada
-em português continua legível em inglês. O teto de 500 aparece escrito duas vezes (Rust
-`LIMITE_MAXIMO` e o `max`/`Math.min` do campo em `AcoesDialog.tsx:220`/`:226`); a
+em português continua legível em inglês. O teto de 500 aparece escrito duas vezes — `LIMITE_MAXIMO`
+em `src-tauri/src/registro.rs:97` no servidor, e o `max={500}` do campo com o `Math.min(500, …)` da leitura em
+`AcoesDialog.tsx:221` e `AcoesDialog.tsx:227`; a
 autoridade é o Rust, e se a tela deixar passar o servidor recusa com a mensagem traduzida.
 
 ## 8. As mutações, e o vermelho com nome
@@ -223,12 +224,12 @@ o texto que o `cargo test`/`tsc` devolveu, não o que a intenção dizia.
 
 | mutante | o que saiu de cena | vermelho |
 | --- | --- | --- |
-| **M-W6** | `.chain(crate::registro::catalogo())` de `servidor.rs:367` | `mcp::servidor::tests::o_cliente_do_aplicativo_descobre_e_roda_uma_ferramenta` em `servidor.rs:853` — 1 vermelho, 12 verdes |
-| **M-W7** | `TransactionBehavior::Immediate` → `Deferred` (`src-tauri/src/registro.rs:741`) | `registro::tests::cinco_conexoes_o_mesmo_arquivo_e_a_corrente_fecha` — `database is locked` em `src-tauri/src/registro.rs:2001` e contagem errada em `:2006` — 1 vermelho, 36 verdes |
-| **M-W8** | condição `veredicto = ?` fora de `Registro::recentes` (`src-tauri/src/registro.rs:823-826`) | `os_filtros_recortam_e_a_injecao_nao_vira_sql` (`src-tauri/src/registro.rs:1650`) **e** `o_recorte_da_tela_e_o_mesmo_da_ferramenta` (`src-tauri/src/registro.rs:2123`) — 2 vermelhos, 35 verdes |
-| **M-W9** | recusa de veredicto desconhecido virando nada (`src-tauri/src/registro.rs:1170`) | `um_veredicto_escrito_de_outro_modo_recusa_com_a_lista` (`src-tauri/src/registro.rs:1722`) **e** `o_recorte_recusa_o_que_a_folha_nao_sabe_filtrar` (`src-tauri/src/registro.rs:2150`) — 2 vermelhos |
-| **M-W9b** | teto do limite fora (`limite > LIMITE_MAXIMO`) | `o_limite_zero_e_o_limite_grande_demais_recusam` (`src-tauri/src/registro.rs:1709`) **e** `o_recorte_recusa_o_que_a_folha_nao_sabe_filtrar` (`src-tauri/src/registro.rs:2154`) — 2 vermelhos |
-| **M-W10** | prefixo de comprimento fora de `pedaco` (`src-tauri/src/registro.rs:489`) | `campos_adjacentes_nao_se_confundem` (`src-tauri/src/registro.rs:1529`) — 1 vermelho, 36 verdes |
+| **M-W6** | `.chain(crate::registro::catalogo())` de `servidor.rs:367` | `mcp::servidor::tests::o_cliente_do_aplicativo_descobre_e_roda_uma_ferramenta` em `servidor.rs:843` — 1 vermelho, 12 verdes |
+| **M-W7** | `TransactionBehavior::Immediate` em vez de adiado (`src-tauri/src/registro.rs:746`) | `registro::tests::cinco_conexoes_o_mesmo_arquivo_e_a_corrente_fecha` (`src-tauri/src/registro.rs:1989`) — `SQLITE_BUSY` esperado na gravação de `:2006` e contagem errada em `:2016` — 1 vermelho, 36 verdes |
+| **M-W8** | condição `veredicto = ?` fora de `Registro::recentes` (`src-tauri/src/registro.rs:823-826`) | `os_filtros_recortam_e_a_injecao_nao_vira_sql` (`src-tauri/src/registro.rs:1614`) **e** `o_recorte_da_tela_e_o_mesmo_da_ferramenta` (`src-tauri/src/registro.rs:2114`) — 2 vermelhos, 35 verdes |
+| **M-W9** | recusa de veredicto desconhecido virando nada (`src-tauri/src/registro.rs:1170`) | `um_veredicto_escrito_de_outro_modo_recusa_com_a_lista` (`src-tauri/src/registro.rs:1724`) **e** `o_recorte_recusa_o_que_a_folha_nao_sabe_filtrar` (`src-tauri/src/registro.rs:2156`) — 2 vermelhos |
+| **M-W9b** | teto do limite fora (`limite > LIMITE_MAXIMO`) | `o_limite_zero_e_o_limite_grande_demais_recusam` (`src-tauri/src/registro.rs:1709`) **e** `o_recorte_recusa_o_que_a_folha_nao_sabe_filtrar` (`src-tauri/src/registro.rs:2156`) — 2 vermelhos |
+| **M-W10** | prefixo de comprimento fora de `pedaco` (`src-tauri/src/registro.rs:493`) | `campos_adjacentes_nao_se_confundem` (`src-tauri/src/registro.rs:1520`) — 1 vermelho, 36 verdes |
 | **M-W11** | chave `"caiu-card"` fora de `VEREDICTO_KEY` | `tsc` → `src/lib/display.ts(111,14): error TS2741: Property '"caiu-card"' is missing` |
 | **M-W12** | `acoes` fora do `Record<TelaAjuste, () => void>` | `tsc` → `src/App.tsx(1551,11): error TS2741: Property 'acoes' is missing` |
 | **M-W13** | `remove_dir_all` fora do `pasta()` de `ai/provedores.rs` | `o_id_que_nao_existe_devolve_os_que_existem` — `left: 2` na corrida e `left: 3` na seguinte (§10) |
@@ -286,23 +287,23 @@ teste, uma delas a que deu o nome ao defeito — e 14 verdes; depois do conserto
 
 ## 11. Copiado, aprimorado, recusado
 
-O censo do `audit.py` (328 linhas), ponto por ponto, com o que esta árvore faz de fato:
+O censo do `audit.py` (328 linhas, o script de referência que nunca esteve neste repo), ponto por ponto, com o que esta árvore faz de fato:
 
 | o referencial faz | a FOLHA faz | o ganho |
 | --- | --- | --- |
-| `prev_hash\|ts\|etype\|fj\|preview\|action` por concatenação com `\|` (`audit.py:129-132`) | doze campos com prefixo de comprimento (`pedaco`) | um `\|` dentro de um campo não move a fronteira dos outros; M-W10 |
-| `content_preview` e `matched_text` crus (`audit.py:67`, `:113`) | esqueleto dos argumentos + **classes** de segredo + `bytes` verdadeiros | o texto que provocou o achado não vai para o disco |
-| `verify_chain` com `if not stored_hash: continue` (`audit.py:238-239`) | `elo` separado de `conteudo`, com a primeira linha fora da comparação com a raiz | uma linha sem hash não é «conferida»; e um histórico podado não é chamado de rompido |
+| `prev_hash\|ts\|etype\|fj\|preview\|action` por concatenação com `\|` (linhas 129 a 132 do `audit.py` ancestral, fora desta árvore) | doze campos com prefixo de comprimento (`pedaco`) | um `\|` dentro de um campo não move a fronteira dos outros; M-W10 |
+| `content_preview` e `matched_text` crus (linhas 67 e 113 do `audit.py` ancestral, fora desta árvore) | esqueleto dos argumentos + **classes** de segredo + `bytes` verdadeiros | o texto que provocou o achado não vai para o disco |
+| `verify_chain` com `if not stored_hash: continue` (linhas 238 a 239 do `audit.py` ancestral, fora desta árvore) | `elo` separado de `conteudo`, com a primeira linha fora da comparação com a raiz | uma linha sem hash não é «conferida»; e um histórico podado não é chamado de rompido |
 | `prev_hash DEFAULT ''` e nenhuma poda | `podadas` contado, `TETO_LINHAS` = 20 000, `PASSO_PODA` = 512 | a tabela não cresce sem teto, e o corte é previsto, não defeito |
-| `BEGIN IMMEDIATE` (`audit.py:126`) | `TransactionBehavior::Immediate` + WAL + `synchronous=FULL` + `busy_timeout` | mesma ideia, com o cenário de dois processos medido (M-W7) |
-| só o que o EventBus publica (`audit.py:83`, `:265`, `:299`) | cada chamada gateada — quatro recusas e duas aceitações — na porta da decisão | o que o modo vetou antes de perguntar também aparece |
+| `BEGIN IMMEDIATE` (linha 126 do `audit.py` ancestral, fora desta árvore) | `TransactionBehavior::Immediate` + WAL + `synchronous=FULL` + `busy_timeout` | mesma ideia, com o cenário de dois processos medido (M-W7) |
+| só o que o EventBus publica (linhas 83, 265 e 299 do `audit.py` ancestral, fora desta árvore) | cada chamada gateada — quatro recusas e duas aceitações — na porta da decisão | o que o modo vetou antes de perguntar também aparece |
 | nada | `modo`, `efeito`, `duracao_ms`, `turno`, `ok`, `quarentena`, `falhas` | a folha responde «o que ele pôde fazer», não só «o que ele fez» |
 | nenhuma porta de leitura fora do processo | duas ferramentas no catálogo MCP publicado | o modelo e um cliente externo perguntam o que foi feito |
 | nada | a tela (`AcoesDialog.tsx`) com selo, recorte e relógio de 5 s | a pessoa vê sem perguntar |
 
 Ideias do mesmo referencial que **não** entraram nesta frente, com o motivo de cada uma:
 `ssrf.py` (209 linhas) — a porta de saída do Aether já confere IP privado, link-local,
-`::ffff:` embutido, resolução de nome e redirecionamento (`local/web.rs:399-544`);
+`::ffff:` embutido, resolução de nome e redirecionamento (`local/web.rs:415-561`);
 `injection_scanner.py` (196 linhas) — é lista de padrões, e a casa não usa detector de
 injeção para decidir nada: o que protege é o gate e a folha; `credential_stripper.py`
 (31 linhas) — essa foi **adotada e reescrita**, é `ai/segredo.rs` (1212 linhas, classes com
