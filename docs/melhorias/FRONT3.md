@@ -156,7 +156,7 @@ Conferi à mão, e as chaves existem nos dois idiomas: `modelos.preparando`,
 `modelos.pesos`, `modelos.apoio` em `locales/pt-BR.json:342-344` e
 `locales/en-US.json:342-344`; `voz.baixando`/`extraindo` em
 `locales/pt-BR.json:80-81` e `locales/en-US.json:80-81`; `runtime.baixando`/`extraindo`/
-`conferindo` em `locales/pt-BR.json:1109-1111` e `locales/en-US.json:1109-1111`. O guarda passou
+`conferindo` em `locales/pt-BR.json:1110-1112` e `locales/en-US.json:1110-1112`. O guarda passou
 mesmo assim, porque as chaves continuam todas presentes.
 
 ## O que não foi medido

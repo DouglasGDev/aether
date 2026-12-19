@@ -31,8 +31,8 @@ copiada desta página.
   contrato do arquivo foi reescrito (`:10`: "Alterações destrutivas e criação aguardam o
   fim do turno; a navegação não") e `ocupado` só segura os dois destrutivos que restam —
   `:223` (apagar) e `:243` (limpar). `chats-nova` (`:86-90`) também não tem `disabled`:
-  quem espera é `novaConversa` (`src/App.tsx:1141`).
-- `src/App.tsx:1192` — `abrirConversa` tem guarda própria antes de qualquer efeito: a
+  quem espera é `novaConversa` (`src/App.tsx:1148`).
+- `src/App.tsx:1199` — `abrirConversa` tem guarda própria antes de qualquer efeito: a
   guarda é `emCurso` (`:1203-1207`, `talking || parando.current ||
   submissaoPendente.current !== null || turnoEmCurso.current !== null`) e, com qualquer
   termo ligado, a troca toma o ramo de leitura (`:1208-1230`), que não escreve `submissao`
@@ -41,13 +41,13 @@ copiada desta página.
   passagem cresceu para estes quatro termos; `talking` continua lido do closure do render
   (`:1255`) e `aoAbrir` é hoje `useCallback` com `[abrirConversa]` (`:2016-2021`), então
   não há closure velho.
-- **Por quê:** o handler de chat-event (`App.tsx:663-841`) anexa cada delta ao
+- **Por quê:** o handler de chat-event (`App.tsx:670-848`) anexa cada delta ao
   "último turno assistant" do buffer vivo. `abrirConversa` substitui a lista `turns` com
-  `setTurns` (`App.tsx:1246`); trocar no meio do turno faria o handler escrever na história de
+  `setTurns` (`App.tsx:1253`); trocar no meio do turno faria o handler escrever na história de
   OUTRA conversa. O núcleo já recusa a troca com o motor ocupado.
 - **Verificação:** leitura do fluxo `ocupado={talking || calling}` (`App.tsx:2249`) →
-  Chats; `talking` ligado no topo de `submitQuery` (`App.tsx:1773-1803`) e desligado no
-  `finally` (`App.tsx:1826`). A guarda usa `talking` (não `calling`): só o turno de chat emite
+  Chats; `talking` ligado no topo de `submitQuery` (`App.tsx:1781-1811`) e desligado no
+  `finally` (`App.tsx:1834`). A guarda usa `talking` (não `calling`): só o turno de chat emite
   deltas para `turns`; uma chamada direta de ferramenta (`calling`) não anexa ao
   histórico, então a troca nesse caso é honrada pelo núcleo. tsc OK.
 
@@ -70,11 +70,11 @@ copiada desta página.
   estável. tsc OK.
 
 ### F3 [MED] `refresh()` sem guarda de ordem atropela estado mais novo
-- `src/App.tsx:380` — novo `const refreshPedido = useRef(0)`.
-- `refresh` (`src/App.tsx:382-454`) recebe `const token = ++refreshPedido.current`; depois do
+- `src/App.tsx:387` — novo `const refreshPedido = useRef(0)`.
+- `refresh` (`src/App.tsx:389-461`) recebe `const token = ++refreshPedido.current`; depois do
   `Promise.all` (`:396`) e no catch (`:451`) só aplica o snapshot se o token ainda é
   o último.
-- **Por quê:** todo evento MCP (`App.tsx:936`), todo lagged (`:942`) e todo fim de
+- **Por quê:** todo evento MCP (`App.tsx:943`), todo lagged (`:942`) e todo fim de
   turno (`:1961`) dispara `refresh()` concorrente. Um `Promise.all` mais antigo e mais
   lento podia sobrescrever `pending`/`connected`/`chats`/`capabilities` mais novos.
   A guarda no catch evita que a falha de um pedido já superado acenda a faixa de erro
@@ -136,10 +136,10 @@ copiada desta página.
   `grep -rn catalogoNota src src-tauri/src` devolvia zero linhas. Paridade
   conferida depois: `todos_os_idiomas_tem_exatamente_as_mesmas_chaves` (`src-tauri/src/idiomas.rs:196`)
   verde, e o total achatado passou de 1007 para **1006 chaves de cada lado**. Os
-  `sheet-note` de estado vazio continuam legítimos e intocados: `App.tsx:2316` é
-  "carregando" e `App.tsx:2391-2395` escolhe entre `app.semServidor` e
+  `sheet-note` de estado vazio continuam legítimos e intocados: `App.tsx:2324` é
+  "carregando" e `App.tsx:2393-2397` escolhe entre `app.semServidor` e
   `app.semFerramenta` — estado, não explicação.
-- **Marca hardcoded — fechado.** `App.tsx:2260-2265` renderiza `{t("ligacoes.aether")}`
+- **Marca hardcoded — fechado.** `App.tsx:2268-2273` renderiza `{t("ligacoes.aether")}`
   (`:2264`), pela mesma chave que o hub do grafo usa (`src/components/GrafoNeural.tsx:985`).
 - **Tooltip de 0 ms fabricado — fechado.** `src/components/GrafoNeural.tsx:931-934` só monta
   "N ms" quando `typeof pulso.ms === "number"`; sem medição o rótulo diz o que
@@ -147,8 +147,8 @@ copiada desta página.
 - **ResizeObserver ausente — fechado.** `src/components/GrafoNeural.tsx:801`
   (`new ResizeObserver(reenquadrar)`) reenquadra a lente quando a caixa muda; os
   `clientWidth` de `:792` e `:813` deixaram de ser a única fonte do enquadramento.
-- **Poda do mapa `requests` — fechado.** A declaração é `src/App.tsx:189` e a poda
-  mora no próprio `refresh` (`App.tsx:382`), no recorte de `setRequests` (`App.tsx:421-431`):
+- **Poda do mapa `requests` — fechado.** A declaração é `src/App.tsx:193` e a poda
+  mora no próprio `refresh` (`App.tsx:389`), no recorte de `setRequests` (`App.tsx:428-438`):
   recorta quem não voltou no
   snapshot e devolve o objeto atual quando nenhuma chave saiu, para não reacender
   render. No `refresh` e não no clique porque só ele conhece todas as formas de

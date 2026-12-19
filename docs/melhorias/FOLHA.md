@@ -177,11 +177,11 @@ O recorte entra nas `itens` e não no `total`: a tela mostra «12 de 4.318», e 
 ## 7. A folha na tela
 
 `src/components/AcoesDialog.tsx` é uma folha como as outras (`modal` / `modal-card` /
-`sheet-head`), aberta pelo menu em Sistema (`telas.ts:63`, `chave: "registro.titulo"`,
+`sheet-head`), aberta pelo menu em Sistema (`telas.ts:67`, `chave: "registro.titulo"`,
 `icon: "shield"`) e pelo `/acoes` da paleta, que deriva de `TELAS` sem linha nova. A porta
-de abertura é uma linha do `aberturas: Record<TelaAjuste, () => void>` em `App.tsx:1566`:
+de abertura é uma linha do `aberturas: Record<TelaAjuste, () => void>` em `App.tsx:1622`:
 o `Record` é fechado, então o `tsc` recusa toda tela listada em `TELAS` que não tenha mão
-(M-W12). O render preguiçoso está em `App.tsx:2490-2495` (chunk lazy de 5,89 kB, §12).
+(M-W12). O render preguiçoso está em `App.tsx:2492-2497` (chunk lazy de 5,89 kB, §12).
 
 O que ela mostra, na ordem:
 
@@ -204,10 +204,10 @@ para a digitação no filtro de ferramenta não reconsultar a cada tecla), um re
 enquanto a folha está aberta (`AcoesDialog.tsx:101-105`, `vigia` é argumento) e um botão de
 reler.
 
-O selo sobe para o app por `onCorrente` (`App.tsx:2593`), e uma linha só é lida na abertura
-(`App.tsx:818-823`) para que uma corrente rompida se anuncie antes de a pessoa abrir a tela
-que ela descreve: `marcas.acoes = "aviso"` em `App.tsx:1590-1591`, com `selo` nas
-dependências do `useMemo` (`App.tsx:1560-1593`). Uma leitura que falha deixa `selo === null` — o
+O selo sobe para o app por `onCorrente` (`App.tsx:2595`), e uma linha só é lida na abertura
+(`App.tsx:825-830`) para que uma corrente rompida se anuncie antes de a pessoa abrir a tela
+que ela descreve: `marcas.acoes = "aviso"` em `App.tsx:1597-1598`, com `selo` nas
+dependências do `useMemo` (`App.tsx:1567-1600`). Uma leitura que falha deixa `selo === null` — o
 ponto do menu é a ausência dele, não um verde inventado.
 
 Palavra de máquina viaja, frase traduzida na tela: `efeito`, `modo`, `veredicto` e `estado`
@@ -239,7 +239,7 @@ Um mutante desta roda não sobreviveu: `campos_que_se_somam_nao_fechariam_o_mesm
 **apagado** depois de M-W10. A asserção dele comparava os `hash` de duas linhas da mesma
 corrente, que sempre diferem porque o `anterior` de cada uma é outro — o teste estava verde
 com o prefixo de comprimento arrancado e não provaria nada com ele no lugar. A propriedade
-já é segurada por `campos_adjacentes_nao_se_confundem` (`src-tauri/src/registro.rs:1515`), que fixa
+já é segurada por `campos_adjacentes_nao_se_confundem` (`src-tauri/src/registro.rs:1520`), que fixa
 `b.ts = a.ts` e compara os **corpos** (`assert_ne!(corpo(&a), corpo(&b), "a fronteira entre
 campos não separa nada")`), que é a comparação que pode falhar. Um teste decorativo é pior
 que nenhum: ele conta no censo.

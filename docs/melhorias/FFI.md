@@ -244,7 +244,7 @@ falharam, finished in 0.41 s**; `cargo test --lib` → **560 passaram, 0 falhara
 espelho → estado → JSON, e a cópia é leitura de código. (2) O chip nunca foi visto
 num navegador: sem abrir o aplicativo não há render. O que se sabe dele é o CSS
 citado e o type-check; a contagem de como ele quebra em `memoria-chips` (que tem
-`flex-wrap`, `styles.css:4106`) com um motivo comprido é inferida do estilo, não
+`flex-wrap`, `styles.css:4113`) com um motivo comprido é inferida do estilo, não
 observada.
 
 ## A fronteira unsafe diz o que faz (2026-12-17)

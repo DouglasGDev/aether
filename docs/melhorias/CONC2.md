@@ -312,7 +312,7 @@ como texto visível, que é o defeito honesto previsto em `idiomas.rs`):
   - Sem placeholders. Entra no objeto `erros` dos dois arquivos.
 
 **Reutilizada, já existente nos dois arquivos** (verificado em
-`locales/pt-BR.json:845` e `locales/en-US.json:845` — o maintainer já inseriu a
+`locales/pt-BR.json:846` e `locales/en-US.json:846` — o maintainer já inseriu a
 chave que `CONC.md` registrou):
 
 - `erros.motorOcupado` — a recusa de `try_lock` em `esquecer`, `unload` e na

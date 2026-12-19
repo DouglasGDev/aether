@@ -17,16 +17,16 @@ doc descreve é o que está na árvore, lido com `grep -n` nos arquivos de hoje.
 
 | `/` | chave do rótulo | ícone | o que aperta |
 | --- | --- | --- | --- |
-| `bancada` | `bancada.rodar` | `bancada` | `rodarBancada` (`App.tsx:901`) |
-| `parar` | `bancada.cancelar` | `stop` | `pararBancada` (`App.tsx:913`) |
+| `bancada` | `bancada.rodar` | `bancada` | `rodarBancada` (`App.tsx:908`) |
+| `parar` | `bancada.cancelar` | `stop` | `pararBancada` (`App.tsx:920`) |
 | `modelos` | `modelos.titulo` | `cube` | `abrirAjuste("modelos")` |
 | `bancos` | `bancos.titulo` | `banco` | `abrirAjuste("bancos")` |
 | `memoria` | `memoria.titulo` | `memoria` | `abrirAjuste("memoria")` |
 | `grafo` | `app.grafo` | `nodes` | `setPalco("grafo")` |
 
 O arquivo não conhece estado nenhum: `Mãos` (`atalhos.ts:28`) é injetado por
-`App.tsx:873`, que passa as mesmas funções que o menu já usava. Por isso
-`abrirAjuste` deixou de ser `function` e virou `useCallback` (`App.tsx:1597`) — a
+`App.tsx:880`, que passa as mesmas funções que o menu já usava. Por isso
+`abrirAjuste` deixou de ser `function` e virou `useCallback` (`App.tsx:1604`) — a
 folha da barra precisa de uma lista que não muda a cada quadro.
 
 Três resolvidores, todos puros:
@@ -49,12 +49,12 @@ ação acontece — **nenhum turno entra na conversa**. As setas ↑↓ movem, E
 escolhem, Escape fecha, clique fora fecha.
 
 **`@`** — a mesma folha, com outro vocabulário: `mencoes` vem do que a tela já
-tem (`src/App.tsx:1970-1976`) — as pastas concedidas (`pasta.nome`, com `pasta.caminho` no
+tem (`src/App.tsx:1978-1984`) — as pastas concedidas (`pasta.nome`, com `pasta.caminho` no
 `title`) e o modelo em memória (`loaded`). Escolher escreve `@nome ` no lugar do
 que foi digitado (`IntentBar.tsx:133-142`) e devolve o cursor para depois do espaço. O backend
 não ganha parser nenhum: `chat_send` recebe a menção como texto do pedido.
 
-**Enter sem escolher na folha** — `App.submitQuery` (`src/App.tsx:1773`) resolve o
+**Enter sem escolher na folha** — `App.submitQuery` (`src/App.tsx:1781`) resolve o
 texto digitado contra a mesma lista antes de mandar qualquer coisa (o ramo
 `atalho` em 1790-1798): `/bancada`
 escrito a mão dispara a bancada, nunca vira mensagem.
@@ -78,20 +78,20 @@ O campo ganhou `aria-expanded` / `aria-autocomplete="list"` /
 | chip | de onde vem |
 | --- | --- |
 | `Bancada` | `bancada.titulo` |
-| `Rodando 3/9` (e `3/9` no fim) | `andando` + contagem de `resultados`; o 9 vem do `bancadaCasos` (`App.tsx:256`), passado como `totalDeCasos` na linha 2379 |
+| `Rodando 3/9` (e `3/9` no fim) | `andando` + contagem de `resultados`; o 9 vem do `bancadaCasos` (`App.tsx:263`), passado como `totalDeCasos` na linha 2379 |
 | nome do caso em curso | `rodada.atual`, do evento `caso` |
 | `aprovados n` / `reprovados n` / `não rodaram n` | contagem sobre `resultados`, do evento `resultado` |
 | `duração 4,2 s` | soma dos `ms` que os próprios eventos `resultado` carregam, formatada por `duracao()` |
 | `title` com o modelo | `rodada.modelo`, do evento `iniciou` |
 
 Clique na linha abre a **folha que já existia** (`onAbrirRodada` →
-`setShowBancada(true)`); o × só esconde a linha (`rodadaOculta`, `App.tsx:241`) —
+`setShowBancada(true)`); o × só esconde a linha (`rodadaOculta`, `App.tsx:248`) —
 a medição continua na folha e o próximo `iniciou` faz a linha voltar
 (`App.tsx:885`).
 
 **Fonte de verdade: uma só.** A linha lê `BancadaRodada` do estado
-`bancada` (`App.tsx:257`), alimentado apenas pelo ouvinte `onBancadaEvent` que já
-existia (`App.tsx:885-899`). Nenhuma consulta nova, nenhum intervalo: `setRodada`
+`bancada` (`App.tsx:264`), alimentado apenas pelo ouvinte `onBancadaEvent` que já
+existia (`App.tsx:892-906`). Nenhuma consulta nova, nenhum intervalo: `setRodada`
 é uma cópia do mesmo objeto, derivada na renderização.
 
 Duas honestidades medidas: (a) `event.total` do `iniciou` é descartado pelo
@@ -103,10 +103,10 @@ rodada — por isso o rótulo é "duração", e não "no motor".
 
 A linha mora **fora do array `turns`**, no fim de `.talk`: é a `LinhaDeRodada` chamada em `Conversation.tsx:490`.
 Entrar como turno exigiria uma variante nova em `Turn` e tocaria a guarda
-`last.role !== "assistant"` do ouvinte de chat (`App.tsx:370`), que hoje anexa
+`last.role !== "assistant"` do ouvinte de chat (`App.tsx:377`), que hoje anexa
 cada delta ao último turno: um turno de bancada no fim da lista engoliria o
 streaming. Também por isso `Conversation` passou a ser desenhada com
-`turns.length > 0 || rodada !== null` (`App.tsx:1018`) — com a conversa vazia, a
+`turns.length > 0 || rodada !== null` (`App.tsx:1025`) — com a conversa vazia, a
 rodada ainda tem onde aparecer.
 
 ## 4. O que parou de ser despejado — `Conversation.tsx:344-417`
@@ -115,12 +115,12 @@ Antes: `tool.text` cru ia direto para `<pre className="talk-tool-out">`
 (`HEAD:src/components/Conversation.tsx:209`), um muro por ferramenta de
 terceiro. Agora o bloco é `<details>` fechado por padrão (`:402`) e a linha que
 se vê é o cabeçalho que já existia + a medida do corpo (`conversa.caracteres`) +
-a seta que gira (`styles.css:1919-1943`).
+a seta que gira (`styles.css:1926-1950`).
 
 O que **não** foi escondido, porque a regra do dono é o contrário:
 
 - o bloco de medidas do turno (`.talk-medidas`) está intacto (`:342-393`);
-- o cartão de aprovação continua a faixa do palco (`App.tsx:991-995`);
+- o cartão de aprovação continua a faixa do palco (`App.tsx:998-1002`);
 - o cartão do derrame (`ToolCard` vista `resultado`, `ToolCard.tsx:413-433`) é
   uma vista — `cartao === null` é o único caminho que produz `<pre>` colapsável,
   então o derrame continua visível e o `ler_resultado` continua com o id à mão;
@@ -129,7 +129,7 @@ O que **não** foi escondido, porque a regra do dono é o contrário:
 ## 5. CSS
 
 `styles.css`: `.intent { position: relative }` (única regra alheia tocada,
-`styles.css:580`), `.intent-folha`/`.intent-item`/`.intent-item-gatilho`/
+`styles.css:670`), `.intent-folha`/`.intent-item`/`.intent-item-gatilho`/
 `.intent-item-nome` (`:649-712`, a mesma moldura do `.app-menu-painel`), e
 `details.talk-tool > summary…`, `.talk-tool-medida`, `.talk-tool-seta`,
 `.talk-rodada*` (`:1919-1993`).
@@ -240,7 +240,7 @@ que os comandos desta frente imprimiram, na árvore desta frente.
 5. **Quebra de linha dos chips.** `flex-wrap: wrap` na linha: com os seis chips
    num palco estreito ela vira duas linhas. Pode ser aceitável; não foi visto.
 6. **`<summary>` dentro do grid `.talk-tool`.** O alinhamento do cabeçalho
-   colapsado com o dos cartões (`styles.css:2673` `.talk-tool > .card`) não foi
+   colapsado com o dos cartões (`styles.css:2680` `.talk-tool > .card`) não foi
    conferido em pixel nenhum.
 7. **Leitor de tela.** A lista `combobox`/`listbox` com `aria-activedescendant`
    nunca foi ouvida; só escrita.

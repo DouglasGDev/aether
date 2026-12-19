@@ -5,7 +5,7 @@ transforme o nosso numa ide de fato, pegue como base, pegue tudo que precisa pra
 coloque no nosso https://github.com/vastsa/pi-desktop, enfim adapte tanto que nosso
 assitente seja completo...». A palavra que manda é **adaptar**: a conversa não foi para
 dentro de uma aba da IDE, a IDE é que entrou como um palco do aplicativo e deixou a barra
-de pedido e o histórico ao lado ([`App.tsx:287`](file:///C:/Aether%20AI/src/App.tsx#L287),
+de pedido e o histórico ao lado ([`App.tsx:294`](file:///C:/Aether%20AI/src/App.tsx#L294),
 `:2273-2277`).
 
 O segundo pedido da mesma frente apertou o critério: «o editor tem que ser editor... se
@@ -241,7 +241,7 @@ filete de região igualada ler «40 linhas iguais» em vez de «40 unchanged lin
 Fora da aba, o mesmo código do git pinta na árvore de arquivos: `ArvoreDeArquivos.tsx:207`
 lê o `codigo` de `gitEstado` e escreve `ide-tree-git ide-git-codigo c-<letra>` com o
 significado no `title` (`ide.codigo.*` nos dois locales); o painel repete a classe em
-`PainelGit.tsx:113`. As cores estão em `styles.css:8544-8578` — amarelo para modificado,
+`PainelGit.tsx:113`. As cores estão em `styles.css:8551-8585` — amarelo para modificado,
 verde para somado e não rastreado, rosa para apagado e conflito, violeta para renomeado e
 copiado.
 
@@ -269,12 +269,12 @@ linha clicável que levasse a posição errada custaria uma edição no lugar er
 
 ## 8. A tela, ao lado da conversa
 
-O palco é `"orbe" | "grafo" | "ide"` (`App.tsx:287`) — e não um nome novo de folha: a IDE é
+O palco é `"orbe" | "grafo" | "ide"` (`App.tsx:294`) — e não um nome novo de folha: a IDE é
 mais uma das coisas que a janela mostra, com a barra de pedido sempre visível ao lado.
-`const Ide = lazy(...)` (`App.tsx:59`) mantém o CodeMirror fora do chunk de entrada
-(§12). O botão do cabeçalho (`App.tsx:2287-2293`) tem `aria-pressed` e o título troca entre
-`app.ide` e `app.orbe`; o `palco` ide veste a classe `stage stage--ide` (`App.tsx:2255`), e é ela que libera a
-grade larga (`styles.css:4678-4683`, `max-width: none`). A segunda linha dessa grade é o que
+`const Ide = lazy(...)` (`App.tsx:58`) mantém o CodeMirror fora do chunk de entrada
+(§12). O botão do cabeçalho (`App.tsx:2295-2301`) tem `aria-pressed` e o título troca entre
+`app.ide` e `app.orbe`; o `palco` ide veste a classe `stage stage--ide` (`App.tsx:2263`), e é ela que libera a
+grade larga (`styles.css:4685-4690`, `max-width: none`). A segunda linha dessa grade é o que
 dá altura ao editor: `grid-template-rows: auto minmax(0,1fr) minmax(96px,26vh) auto`
 (`styles.css:4686`). Sem ela o `.stage-core` caía na linha `auto` do `.stage` (`:210`) e
 encolhia para a altura mínima do conteúdo: media **198 px** de alto, `.ide` incluso, numa
@@ -340,7 +340,7 @@ módulo isolado (`cargo test --lib ide::git`): 20 testes, 1 vermelho.
 | **M-I3** | `eh_ignorada` virando sempre falsa (`arvore.rs:80`) | `um_nivel_da_arvore_vem_pastas_primeiro_e_sem_o_barulho`, `mostrar_ignoradas_devolve_o_barulho_com_o_sinal_ligado`, `o_seletor_de_arquivos_prioriza_o_nome_e_o_comeco`, `node_modules_so_entra_quem_pediu` — 4 vermelhos, 64 verdes |
 | **M-I4** | `Cargo.toml` conferido depois de `tsconfig.json` (`problemas.rs:58-63`) | `a_raiz_decide_quem_é_chamado` — «o portador compilado manda sobre o interpretado»: o `assert_eq!` com `Portador::Cargo` em `problemas.rs:541` dizia `left: Some(Tsc)`, `right: Some(Cargo)` (re-derivado em 2026-12-15 no fim da passada da pintura; `:475` e `:465` eram as linhas de antes, quando o arquivo tinha 900 linhas). **Não pegou de primeira**: ver o texto abaixo |
 | **M-I5** | o degrau `pwsh` de `casca` (`src-tauri/src/ide/terminal.rs:88`) | `casca_escolhe_o_powershell_moderno` — 1 vermelho, 67 verdes |
-| **M-I6** | o `truncate(TETO_RECENTES)` (`projeto.rs:108`) | `recentes_nao_passam_do_teto` — 1 vermelho, 67 verdes |
+| **M-I6** | o `truncate(TETO_RECENTES)` (`projeto.rs:111`) | `recentes_nao_passam_do_teto` — 1 vermelho, 67 verdes |
 | **M-I7** | os dois prefixos de `Base` trocados em `original` (`git.rs:365-366`): cabeça virou `":caminho"` e índice virou `"HEAD:caminho"` | `git_real_roda_e_a_tela_lê_o_que_ele_fez` — `assertion \`left == right\` failed: encenado é o índice, que já levou o 2`, `left: "1\n"`, `right: "2\n"` em `git.rs:751` — 1 vermelho, 19 verdes. Revertido pelo backup, o `sha256sum` voltou `42905a46…a14a98` e o módulo fechou `20 passed; 0 failed` |
 
 M-I4 saiu **verde** na primeira aplicação, e isso era um buraco nosso, não do mutante: o
@@ -646,7 +646,7 @@ o cursor **e** encostava a janela num canto, as duas coisas ao mesmo tempo. A r�
 **Os gates desta passada.** `npx tsc --noEmit` mudo. `npm run build` passou com o chunk de entrada em
 **115 929 B** contra o teto de 160 000, o chunk `editor` em **355,60 kB** — o mesmo de antes das
 gramáticas novas, das cercas e das duas correções de tecla, porque nenhuma delas toca o que a IDE paga
-inteira: o `test` do grupo `gramaticas` em `vite.config.ts:47` ganhou `legacy-modes[\\/]`, então os
+inteira: o `test` do grupo `gramaticas` em `vite.config.ts:39` ganhou `legacy-modes[\\/]`, então os
 parsers novos ficam atrás de um `import()`. A conta está em **67 artefatos** com **26 chunks
 `gramaticas-*`** — os mesmos 26 de antes da tabela de cercas crescer de 17 para 33 linhas, que é a
 prova de que cerca não é peso: é o mesmo módulo, chamado por outro caminho.
@@ -695,7 +695,7 @@ espera um Ctrl+Z desfazia as duas edições, os três estados ficavam com o mesm
 sem medir nada.
 
 **O que esta passada não deixa de fora.** Ficam escritas, e medidas como ausentes: o encadeamento
-Ctrl+K do VS Code (a paleta do aplicativo é dona dessa tecla, `App.tsx:515-521`), o *shrink* do smart
+Ctrl+K do VS Code (a paleta do aplicativo é dona dessa tecla, `App.tsx:551-554`), o *shrink* do smart
 select (Ctrl+Shift+←), que não tem comando equivalente no CodeMirror, o recorte de linha inteira no
 Ctrl+X vazio — ler a área de transferência assíncrona no meio de um atalho é o tipo de coisa que
 falha calada — e um analisador de `Makefile`, que não existe em pacote nenhum dos que o próprio
@@ -784,9 +784,9 @@ arquivo.
 
 **A tela.** O editor relata a seleção principal (`EditorDeCodigo.tsx:452`) e ganhou **Ctrl+Alt+I**,
 o «abrir o chat» do VS Code, que leva o foco à barra de pedido (`:410`; `IntentBar.tsx:170`). A IDE
-monta o contexto (`Ide.tsx:252-266`) e o entrega ao `contextoIde` (`App.tsx:203`), um ref e não
+monta o contexto (`Ide.tsx:252-266`) e o entrega ao `contextoIde` (`App.tsx:207`), um ref e não
 um estado: um estado a cada tecla repintaria a conversa inteira. O contexto vai no envio
-(`App.tsx:1911`); ao desmontar, a
+(`App.tsx:1919`); ao desmontar, a
 IDE zera o ref (`Ide.tsx:267`), então fora do palco dela nada vai junto. A seleção carrega a aba de
 onde veio: o editor da aba nova não emite nada ao nascer, e a seleção da anterior iria ao modelo
 como se fosse desta. Na barra de estado, um interruptor com `aria-pressed` diz o que o assistente vê
@@ -795,7 +795,7 @@ guardada em `aether.ide.partilhar`, `:43`); o botão de perguntar religa e leva 
 
 **A edição do agente vira revisão.** Os cartões de escrita e de edição ganharam «Ver na IDE»
 (`ToolCard.tsx:21`, usados em `:192` e `:220`), por um contexto React (`src/lib/ide.ts`) provido em
-volta da conversa (`App.tsx:2358`). O clique troca o palco para a IDE (`App.tsx:283`) e quem decide a
+volta da conversa (`App.tsx:2382`). O clique troca o palco para a IDE (`App.tsx:296`) e quem decide a
 aba é o git (`abrirDaConversa`, `Ide.tsx:628`): se o arquivo está nas mudanças do `git status`, abre a
 aba de diff de duas colunas da §6.1 — exatamente o que o agente mudou contra o índice —; fora de um
 repositório, ou sem mudança, abre o arquivo.
@@ -950,7 +950,7 @@ do trabalho de quem estava lendo. A guarda agora é a raiz de verdade
 O plano era apontar a IDE para o próprio `C:\Aether AI` e pintar a ondulina de um arquivo-sonda em
 `src/`. A janela recusou, e a recusa é a regra: `recusa_da_abertura` (`commands.rs:3851`) fecha a
 porta para o fonte do aplicativo («`...` é o fonte do próprio Aether», `ide.raizEFonte`,
-`locales/pt-BR.json:1981`) — ler o fonte continua livre, o que não pode é ele virar raiz. A medida
+`locales/pt-BR.json:1982`) — ler o fonte continua livre, o que não pode é ele virar raiz. A medida
 foi então para um projeto de fora: `Temp/aether-sonda/projeto`, com `package.json`, `tsconfig.json`
 em `strict`, `src/ondulina.ts` recebendo `string` num `number` (linha 2) e `number` num `string`
 (linha 8), `src/limpo.ts` sem nada, e **typescript instalado ali**. A receita está no topo de
@@ -1070,7 +1070,7 @@ existem, e só a primeira seria pega sem ela. O campo sobe no `pronto` (`:503`, 
 `:123`), chega ao front como `semLaudo` (`types.ts:1837`), é guardado no estado do painel
 (`PainelDeProblemas.tsx:52`) e decide a placa de vazio (`:189`): «a corrida terminou e nada do que o
 portador falou foi entendido como diagnóstico» em vez de «Nenhum problema relatado»
-(`locales/pt-BR.json:2029`, espelhado em `en-US.json`). A frase é a mesma para as duas causas porque
+(`locales/pt-BR.json:2030`, espelhado em `en-US.json`). A frase é a mesma para as duas causas porque
 a causa única é uma só: quem falou não foi o compilador.
 
 ### 19.3 As seis provas que nasceram desta passada

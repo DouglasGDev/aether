@@ -96,7 +96,7 @@ era este gate, e ele era pior num hardware sem placa, onde embutir é mais lento
   um índice — é ruído comparado.
 - src-tauri/src/ai/memoria.rs:2863 `motor()` lê e devolve o lock; src-tauri/src/ai/memoria.rs:2881 `com_motor()`
   empresta o codificador por uma unidade de vetor e recusa (`erros.memoriaTrocouModelo`,
-  `locales/pt-BR.json:1713`, mesma linha no `en-US`) quando o pino não bate;
+  `locales/pt-BR.json:1714`, mesma linha no `en-US`) quando o pino não bate;
   src-tauri/src/ai/memoria.rs:2897 `pecas_do()`
   fatia sob o mesmo empréstimo e src-tauri/src/ai/memoria.rs:2903 `embeber()` conta um vetor.
 - Os quatro laços que seguravam o guard passaram a tomar o motor peça por peça:

@@ -92,7 +92,7 @@ vermelho quando um deles deixa de ser bebido. Cada mutação foi desfeita com o 
 `Fonte::{Local, Remoto, Opencode}` é estado do núcleo, lido do `geracao.json` pela mesma
 folha que mostra o modelo em memória: `ai_status.fonte` → `App.tsx` → a marca
 `Servidores · ligada` no menu (`marcasMenu`), que sobrevive a fechar a folha porque a
-escolha não é da janela. `fonte_escolher` (`commands.rs:930`) grava; `fonte_painel`
+escolha não é da janela. `fonte_escolher` (`commands.rs:935`) grava; `fonte_painel`
 (`commands.rs:841`) entrega a linha da casa, a do `opencode` e cada cadastrado, menos o da
 visão. O campo `responde` de cada linha (`provedores.rs:460`) fica reservado: hoje todas são
 verdadeiras, e o turno abre o cliente remoto no topo, cobrando o erro ali (`commands.rs:2254`).
@@ -284,7 +284,7 @@ um JSON quebrado não manda tráfego para fora sozinho.
 da placa. O caminho inverso também não existe: a única lista que a rota percorre sozinha é a
 de candidatos da sonda, e ela inteira cabe dentro do braço grátis.
 
-**A cadeia, num clique só.** `opencode_cadeia` (`commands.rs:663`) → `Maquina::erguer`
+**A cadeia, num clique só.** `opencode_cadeia` (`commands.rs:668`) → `Maquina::erguer`
 (`opencode.rs:2571`): descobrir → **levantar o filho** → e só no braço grátis ainda sem modelo
 gravado, censo e sonda. A ordem é do filho primeiro porque uma sonda sem porta diria «nada
 grátis» quando o que falta é um processo. O que volta é `Cadeia` (`opencode.rs:2615`) com
@@ -397,7 +397,7 @@ a procura olha, e apaga o arquivo baixado no fim, dando certo ou não. Medido: o
 responda versão, instala; cada fase sai em `opencode-garantia` (`:2633`, `Garantia` em `:2638`).
 `garantir_opencode` (`commands.rs:722`) segura a mesma trava do botão «Instalar» — dois npm na
 mesma pasta brigam pelo `node_modules`. Quem chama é a tela, ao montar: `FaixaOpencode`
-(`src/components/FaixaOpencode.tsx`, montada em `App.tsx:2399`), que escuta antes de pedir para
+(`src/components/FaixaOpencode.tsx`, montada em `App.tsx:2401`), que escuta antes de pedir para
 não perder a primeira fase. Achado de primeira, **a faixa não aparece**; instalando, mostra a
 última linha do npm ou do download; instalado, diz a versão por 6 s; falhando, diz o motivo com
 «Tentar de novo». O botão da folha do servidor continua como refazer à mão.
@@ -472,7 +472,7 @@ sessão passa a ser do `opencode`, que o resume quando enche.
   filho falso, que agora guarda o corpo de cada `POST .../message`: duas perguntas, **um**
   `POST /session`; a primeira leva abertura e pedido, a segunda só o pedido; o texto renderizado
   inteiro não chega ao filho em nenhuma.
-- `a_rota_recebe_o_pedido_e_so_as_ultimas_trocas_na_abertura` (`commands.rs:4451`): pedido com os
+- `a_rota_recebe_o_pedido_e_so_as_ultimas_trocas_na_abertura` (`commands.rs:4456`): pedido com os
   blocos colados; abertura com pastas e resumo, sem o prompt de sistema, sem o pedido de agora, com
   6 trocas e a longa cortada.
 
@@ -510,7 +510,7 @@ Duas regras novas:
   `esquecer_sessao` (`opencode.rs:2540`, chamado em `commands.rs:2746`) tira o vínculo daquela
   conversa em qualquer filho, e a próxima pergunta abre sessão nova, já com a abertura sem ecos.
 
-Provas: `a_abertura_da_rota_nao_leva_a_cadeia_de_eco` (`commands.rs:4486`, com a cauda medida) e
+Provas: `a_abertura_da_rota_nao_leva_a_cadeia_de_eco` (`commands.rs:4491`, com a cauda medida) e
 `esquecer_a_sessao_tira_so_a_da_conversa` (`opencode.rs:3973`, a conversa `c10` vizinha de `c1`
 fica). **M-E1** (o filtro devolvendo sempre `true`) e **M-E2** (`esquecer_sessao` sem efeito)
 avermelharam cada um só o seu, e foram revertidas com md5 conferido. O teste do §11.1 usava
@@ -1186,7 +1186,7 @@ não é prova, e este parágrafo existe porque a versão anterior dele ia mentir
   conversa aberta do dono, e eu não faço isso sem ele pedir.
 - **A escada automática não sabe que a porta existe.** O corte por tropeços (§14) continua sendo o
   caminho por defeito; nada no prompt do sistema diz «peça leitura de fora». O modelo sabe da
-  ferramenta pelo que ela mesma declara (`ferramentas.rotaPerguntar.descricao`, `locales/pt-BR.json:743`).
+  ferramenta pelo que ela mesma declara (`ferramentas.rotaPerguntar.descricao`, `locales/pt-BR.json:744`).
 - **O par servido sem censo** (§14.7) vale para a ferramenta tanto quanto valia para a escalada: um
   `rota_perguntar` pede parecer ao par gravado, e o par gravado pode nunca ter sido sondado.
 

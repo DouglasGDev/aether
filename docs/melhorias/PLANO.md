@@ -185,8 +185,8 @@ o derrotam:
   de conversa no meio do turno reescrevia o buffer de turnos enquanto o handler de
   evento seguia anexando delta ao "último turno assistant" — agora de outra conversa.
   **Fechado na frente FRONT** (`FRONT.md`): `abrirConversa` não reabre a conversa que
-já está na tela (`App.tsx:1193`) e o buffer fica por conversa (`App.tsx:1196`), e
-`turns` (`App.tsx:309`) é o que a tela lê da conversa aberta.
+já está na tela (`App.tsx:1200`) e o buffer fica por conversa (`App.tsx:1203`), e
+`turns` (`App.tsx:316`) é o que a tela lê da conversa aberta.
 - ~~**F2 [MED]** `GrafoNeural.tsx`: edição otimista da política corre — `setBase(novo)`
   então `gravar`, cuja resposta pode chegar fora de ordem e sobrescrever estado mais
   novo, divergindo do núcleo. **Fechado** (`FRONT.md`): `carregar` e `gravar` compartilham
@@ -195,8 +195,8 @@ token antes do primeiro await e só o mais recente escreve.
 - **F3 [MED]** `App.tsx`: nas linhas 109-150, 365 e 442 de antes, `refresh()` sem guarda de ordem; todo
   evento MCP dispara `void refresh()` concorrente → snapshot mais velho pode
   atropelar `pending`/`connected`/`chats` mais novo. **Correção:** token monotônico,
-  descartar resultado velho. **Fechado** (`FRONT.md`): `refreshPedido` (`App.tsx:380`) é o
-  contador, e `refresh` (`App.tsx:382`) desiste de escrever quando o token deixa de
+  descartar resultado velho. **Fechado** (`FRONT.md`): `refreshPedido` (`App.tsx:387`) é o
+  contador, e `refresh` (`App.tsx:389`) desiste de escrever quando o token deixa de
   ser o seu (`:409`).
 - **F4 [MED]** `api.ts`: nas linhas 215-217 de antes, `message()` devolve `JSON.stringify(error)` para
   não-string; um `Error` vira `"{}"` exibido em toda faixa de falha. **Correção:**
@@ -233,7 +233,7 @@ rejeição vira `message(cause)`.
   ficou e está escrita no código: as raízes do mysql são as embutidas do driver
   (pacote Mozilla), não as do Windows, porque `with_root_certs` não é público
   (`ssl_do_dono`, `mysql.rs:227`) — e a tela diz isso (`bancos.dicaTlsMysql`,
-  `pt-BR.json:1312`).
+  `pt-BR.json:1313`).
 - **A8** recovery de mutex envenenado — **fechado na produção, e é instrumento
   que diz isso, não conta de `grep`**: a regra passou a ser conferida crate a
   crate por `contrato::testes::trava_de_dado_puro_recupera_do_envenenamento`,
@@ -299,7 +299,7 @@ rejeição vira `message(cause)`.
   fechou — com o motivo real na mão, não em silêncio.
 - ~~**Chunk JS >500 kB**~~ — **fechado na segunda leva** (`FRONT2.md`, FU7): vinte e dois
   dialogs, o gerenciador de modelos, o grafo, a IDE, o painel de sistema e o modo
-  flutuante entram por `lazy()` (`src/App.tsx:56-136`) e o build não imprime
+  flutuante entram por `lazy()` (`src/App.tsx:55-140`) e o build não imprime
   mais aviso nenhum; o maior bloco era `react` a 210,53 kB. Re-medido em 2026-12-19:
   nenhum aviso e maior bloco é `editor` a 376,01 kB, com `react` a 218,74 kB.
 - ~~**F16**: maquinaria de Job/progresso e slider duplicada em 4 dialogs~~ —
@@ -1107,8 +1107,8 @@ em `MEM.md`.
   índice sairia com dois espaços vetoriais misturados — ruído comparado. Contra
   isso entrou o pino: `carregado.ids` é lido antes da varredura e conferido a cada
   empréstimo, e quem não bate devolve `erros.memoriaTrocouModelo` antes de
-  publicar. Chave i18n nova nos dois idiomas (`locales/pt-BR.json:1188` e
-  `locales/en-US.json:1188`), colocada pelo maintainer, único escritor dos
+  publicar. Chave i18n nova nos dois idiomas (`locales/pt-BR.json:1189` e
+  `locales/en-US.json:1189`), colocada pelo maintainer, único escritor dos
   locales; o guarda de paridade continua verde.
 - **As recusas que sobraram não eram lock, e ficaram.** `apagar` (`ai/memoria.rs:2743`) e
   `soltar` (`ai/memoria.rs:2768`) não descargam pesos no meio de uma leitura; `revogar`
@@ -1390,7 +1390,7 @@ suíte segura é a função e a frase do idioma.
 `FRONT4.md:45` (`IntentBar.tsx:73`) → 74; `FRONT4.md:66` (`IntentBar.tsx:64-66,110-112`)
 → 67 e 111-113; `FRONT4.md:7` (`AppMenu.tsx:7`, o `TelaAjuste` exportado do componente)
 → `telas.ts:3`; `KB.md:182` (`atalhos.ts:42` e `AppMenu.tsx:63`) → a linha de `/base`
-nasceu da derivação, e o item do menu mora em `telas.ts:51`. `FRONT4.md:27`
+nasceu da derivação, e o item do menu mora em `telas.ts:58`. `FRONT4.md:27`
 (`atalhos.ts:28`, o `Mãos`) é o único que sobreviveu. As alturas medidas:
 `AppMenu.tsx` 171 → 115, `IntentBar.tsx` 297 → 316, `atalhos.ts` 80 → 89 — todo
 ponteiro abaixo da tabela do menu nesses dossiês está adiantado.
@@ -1688,7 +1688,7 @@ censo de `local/mod.rs:492,503-504` confessa a troca: o catálogo local foi de 1
 com a rede desligada** e **18 com ela ligada** — as asserções moram hoje em `local/mod.rs:658`
 e `:670-671`, e valem **32 desligada** e **34 ligada**. Três comandos IPC (`commands.rs:1921`,
 `:1929`, `:1944`; `lib.rs:421-423`) alimentam a tela nova — `AgendaDialog.tsx` (313 linhas),
-montada lazy em `App.tsx:53`, com a entrada `agenda` em `telas.ts:16,60` (o `/` conheceu a
+montada lazy em `App.tsx:64`, com a entrada `agenda` em `telas.ts:18,66` (o `/` conheceu a
 tela sozinho, porque a lista sai do `SECOES`), o cartão `agenda` (`ToolCard.tsx:484`,
 vista em `local/vista.rs:269` e no tipo `types.ts:719`) e o ouvinte `agenda-evento`.
 
@@ -1697,7 +1697,7 @@ ouvinte de `App.tsx` filtrava por `operacaoConversa.current !== null` e, medido 
 código, esse ref nasce com `{}` (`App.tsx`, o token da operação) e não com `null`: toda
 recarga de conversa estaria recusada para sempre, e o turno agendado nunca apareceria na
 janela aberta. Os guardas de turno em curso voltaram a ser do próprio `abrirConversa`, e a
-roda só decide qual conversa reabrir (`App.tsx:1001`). (2) O cartão primeiro pôs o título
+roda só decide qual conversa reabrir (`App.tsx:1328`). (2) O cartão primeiro pôs o título
 traduzido e o censo `({n} entradas ilegíveis…)` dentro de `fatos`, que o `Cabecalho` junta
 com `" · "` — espaço sobrando na tela e título repetido. A forma correta é a do cartão de
 banco: contagem em `fatos`, nota em `card-note`.
@@ -2184,7 +2184,7 @@ comando da própria app não é governado por `capabilities/default.json` — o 
 configuração que torne um comando registrado inacessível.
 
 Onde o relato acertou foi o buraco de guarda: a censo que existe
-(`todo_comando_registrado_tem_um_chamador_na_frente`, `commands.rs:4738`) caminha sobre
+(`todo_comando_registrado_tem_um_chamador_na_frente`, `commands.rs:4743`) caminha sobre
 a lista do `lib.rs`, então um `invoke` sem registro é **invisível** para ela. O defeito
 desse lado não é linha morta — é `command not found` na tela, no clique.
 
@@ -3361,7 +3361,7 @@ fonte de hoje e reescritas:
    que a busca entrou. Hoje `README.md:3-8` diz que o modelo fica na máquina e que a rede só sai por
    um gate de permissão que a pessoa controla.
 4. Esta folha contava onze telas sob carregamento sob demanda e dava o bloco do React como o maior do
-   build. Medido hoje: são 27 chamadas de `lazy()` entre `src/App.tsx:56` e a linha 136, e o maior
+   build. Medido hoje: são 27 chamadas de `lazy()` entre `src/App.tsx:55` e a linha 136, e o maior
    bloco é o do editor.
 5. A folha de frente encerrava dizendo que a barra compartilhada «continua não feita»;
    `src/components/BarraDeTrabalho.tsx` existe, seis telas consomem a barra, e
@@ -3547,7 +3547,7 @@ Três ponteiros ganharam nome próprio em vez de herdar o do parágrafo, porque 
 promessas na mesma linha física: `drenar` em `src-tauri/src/mcp/servidor.rs:444`, o veredicto
 [`duplicada`](file:///C:/Aether%20AI/src-tauri/src/registro.rs#L161) ao lado da variante
 [`Duplicada`](file:///C:/Aether%20AI/src-tauri/src/registro.rs#L139), e o setter
-`setTurns` em `src/App.tsx:1246` — a lista que ele substitui nasce na linha 309 do mesmo
+`setTurns` em `src/App.tsx:1253` — a lista que ele substitui nasce na linha 316 do mesmo
 arquivo. Um fixture de `Command::new` que a folha chamava de `argv` passou a se chamar `args`, como
 em `src-tauri/src/ide/problemas.rs:836` e `src-tauri/src/ai/opencode.rs:3208`.
 
@@ -3734,3 +3734,145 @@ Foi separada do fonte, mas as duas camadas não foram separadas folha a folha. (
 nomes inclui os ponteiros que esta própria passagem escreve — o instrumento foi rodado depois do
 texto acrescentado, e é por isso que ela não bate com os 1 092 da parte 14. Escrita a passagem, o
 auditor voltou a zero nas três classes.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 16: os 121 ponteiros que a engrenagem deslocou voltam por hunk, e a régua de distância abre o buraco seguinte (medido 2026-12-19)
+
+Frente DOC, continuação direta da parte 15, que fechou com uma dívida escrita no próprio texto: dos
+114 ponteiros que a roda da engrenagem tocou, 102 citavam linha cujo texto já era outro e passavam
+verdes porque o símbolo mora a menos de oito linhas. Esta passagem paga aquela dívida e mede a que
+resta.
+
+### Por que o `HEAD` não servia
+
+O mapa tentado no fim da parte 15 rodou contra `HEAD` e devolveu **zero hunks nos seis arquivos**.
+Não era limpeza: o commit do fonte já *era* o `HEAD`. Baseline de varrida é o commit **antes** da
+ronda que mexeu o fonte — aqui `d398a79`. O erro teria passado como sucesso, porque "nada a mover" é
+a resposta que dá um instrumento sem baseline.
+
+### O que segura cada escrita
+
+`scratch/conserta-deriva.py` tem duas guardas, e a segunda é justamente o que a primeira tentativa
+não tinha:
+
+1. O deslocamento vem dos cabeçalhos de hunk de `git diff -U0 d398a79 -- <arquivo>`, e cada número só
+   se move se a linha do baseline for **byte a byte** igual à linha de destino na árvore.
+2. Uma linha de doc só é lida se o **texto dela** não mudou desde o baseline. Linha que esta roda já
+   re-derivou contém número de hoje; aplicar o mapa do baseline a ele soma o deslocamento duas vezes.
+
+A guarda 2 morreu de um acidente medido: com o caminho da folha montado por `os.path.join`, o `git
+show` recebeu barras invertidas, falhou, e o ramo defensivo marcou **todas** as linhas como tocadas —
+166 preservadas, zero a mover, um no-op com cara de verde. Corrigido, o censo do mapa é este:
+
+| arquivo | baseline | árvore | hunks | linhas deslocadas |
+|---|---|---|---|---|
+| `src/App.tsx` | 2 687 | 2 698 | 7 | 2 670 |
+| `src/lib/telas.ts` | 75 | 77 | 2 | 68 |
+| `src/styles.css` | 9 076 | 9 083 | 1 | 8 099 |
+| `src/components/Icon.tsx` | 81 | 85 | 1 | 26 |
+| `locales/pt-BR.json` | 2 211 | 2 212 | 1 | 1 573 |
+| `locales/en-US.json` | 2 211 | 2 212 | 1 | 1 573 |
+
+Das **166 coordenadas** lidas nas folhas: **121 movidas**, 25 já batiam com a árvore, 20 estavam em
+linha que a própria roda tinha tocado (os dez à mão da parte 15 mais os que `ed01f2e` trouxe), zero
+dentro de bloco cercado. Rodado de novo depois de aplicar, o instrumento devolve **zero a mover** — e
+é preciso ler o resto da resposta: as 121 linhas que ele acabou de escrever passam a contar como "já
+tocadas desde o baseline" (eram 20, viram 160), porque o texto delas de fato mudou. A segunda passada é
+verde porque a guarda não relê linha que ela mesma moveu, não porque sobre trabalho no mapa.
+
+Os três ponteiros que a guarda 2 segurou são a prova dela. O registro desta casa, o ramo de render da
+janela nova e as duas chaves de catálogo foram escritos nesta roda contra a árvore de hoje; o mapa cru
+os mandava para uma linha que diz `)};` e para a chave de outra tela. Um varrido que só conhece o
+baseline não tem como saber isso, e é exatamente o que a parte 15 alegou no item (5).
+
+### Onze ponteiros em linha muda, e as doze linhas que a leitura re-assentou
+
+O mapa é fiel ao **texto**, não à **promessa**. Ponteiro que já estava solto no baseline é movido
+fidelmente para continuar solto — e cai numa linha que não diz nada. `scratch/_mede-opacos.py` conta
+ponteiros assim: a linha citada hoje é em branco, só pontuação (`{`, `}`, `});`, `},`, `)`) ou
+comentário. Deu **11**, e os 11 já eram opacos no baseline — nenhum é dívida desta roda. Cada um foi
+re-derivado à mão, lendo a frase que ele sustenta. A tabela abaixo são as doze linhas de folha que
+passaram por essa leitura; relendo hoje a linha que cada número citava antes do conserto, **dez** das
+doze caíam na regra da opaca, e as outras duas são vizinhas de tipo diferente: um número certo de
+arquivo e errado de uma linha, e uma chave de catálogo que tinha texto mas não era a prometida.
+
+| folha | linha do doc | o que a frase promete | número antes → depois |
+|---|---|---|---|
+| `CASA.md` | 121 | `aoAdotarPasta`, que relê só as conversas depois do aviso | 2017 → `App.tsx:2050`, com o link `#L` junto |
+| `ECO.md` | 18 | a frase `erros.respostaEco` nos dois catálogos | 1459 → `locales/pt-BR.json:1460` e `locales/en-US.json:1460` |
+| `ECO.md` | 117 | a mesma frase, citada um dígito mais baixo | 1360 → `locales/pt-BR.json:1460` |
+| `FOLHA.md` | 180 | a linha `acoes` do menu de Sistema | 65 → `telas.ts:67` |
+| `FOLHA.md` | 182 | a mão que abre a folha de registro | 1623 → `App.tsx:1622` |
+| `FRONT4.md` | 132 | `.intent { position: relative }` | 580 → `styles.css:670` |
+| `IDE.md` | 698 | quem segura o Ctrl+K | 522-528 → `App.tsx:551-554` |
+| `IDE.md` | 798 | o clique troca o palco; o contexto envolve a conversa | 290 → `App.tsx:296` e 2366 → `App.tsx:2382` |
+| `MCP.md` | 1027 | o evento que alimenta o mapa de argumentos | 421-426 → `src/App.tsx:933-941` |
+| `PLANO.md` | 1393 | o item `base` do menu | 53 → `telas.ts:58` |
+| `PLANO.md` | 1691 | o lazy da agenda e a entrada dela na tabela | 52 → `App.tsx:64` e 17,60 → `telas.ts:18,66` |
+| `PLANO.md` | 1700 | quem decide qual conversa reabrir | 1008 → `App.tsx:1328` |
+
+Depois disto a régua opaca conta **zero**, e os 11 que ela contou fecham por aqui: dez nesta tabela e
+um num dos catorze movimentos que a passada pelo nome fez logo abaixo. Quatro casos a mais saíram de
+ler amostra, não de régua — nesta folha a `SECOES` era citada no 29, onde mora `icon: string;`, e a
+lista de seções começa na `telas.ts:33`; o `Record<TelaAjuste, () => void>` estava no 1164, um `}));` da
+tela anterior, e a declaração é a `App.tsx:1605`; `setTurns` aparecia duas vezes no 1246, que hoje é a
+chamada de abrir conversa, quando a substituição da lista está na `App.tsx:1253`; e a frase em prosa
+que dizia "nasce na linha 309" do arquivo da aplicação mudou para 316 com o fonte, porque prosa não tem
+ponteiro para o auditor ver.
+
+### A régua que faltava: distância até a promessa
+
+`scratch/_mede-distancia.py` usa o extrator de nome do próprio auditor e faz a pergunta que ele não
+faz: a que distância o nome prometido mora de fato. Dos **1 097** ponteiros com nome naquele momento —
+o censo desta régua não é o do auditor, os dois instrumentos contam formações um pouco diferentes —
+**128** não citavam a linha da promessa, e **zero** estava além da janela de oito. O verde do auditor é
+honesto; o que ele tem é tolerância larga.
+
+Dezesseis dos 128 tinham nome que ocorre **uma vez** no arquivo e nenhum intervalo — movimento que não
+pede julgamento. Dois caíram antes de escrever: a folha de conectores cita os campos `censo` e `prova`
+da mesma interface em números diferentes, e o nome da interface é único; colapsar os dois na linha da
+declaração trocaria duas verdades por uma. Os 14 restantes foram escritos (o instrumento só aplica com
+`--aplica`), e a régua desceu de 128 para **111** — catorze escritas, dezessete saídas, diferença não
+reconciliada item a item e por isso registrada no alegado.
+
+Os 111 que ficam têm o nome repetido no alvo — `setTurns` ocorre 18 vezes no arquivo da aplicação como
+palavra própria, sem contar a variante `setTurnsAtual` — e escolher entre ocorrências é ler a frase. Não
+é trabalho de lote, e é a dívida que passa a existir escrita em número: a parte 15 contava 102 soltos
+entre os ponteiros que aquela roda tocou; a régua de hoje conta 111 em todas as folhas, e as duas
+contagens não são da mesma população.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `python scratch/audita-ponteiros.py` | TOTAL 0, zero ambíguos, 51 ponteiros dentro de bloco cercado |
+| nomes conferidos | zero fora em 1 099, zero fora entre os 159 lidos depois do número |
+| `python scratch/_mede-opacos.py` | 11 → **0** ponteiros em linha de pontuação ou comentário |
+| `python scratch/_mede-distancia.py` | 128 → **111** fora da linha da promessa, **0** além da janela |
+| `python scratch/conserta-deriva.py` segunda passada | 0 a mover; 160 linhas lidas como já tocadas, 24 como já batentes |
+| `git status --porcelain` | 18 folhas de `docs/melhorias`, nenhum arquivo de fonte tocado |
+| `git diff --numstat` | 257 linhas acrescentadas, 125 cortadas nas dezoito folhas |
+
+O censo de nomes sobrou de 1 094 para 1 099 porque esta passagem escreve ponteiros novos e o
+instrumento roda depois do texto entrar — é a mesma regra que a parte 15 registrou no item (7) dela.
+
+Nem `npm run build` nem `cargo test --lib` foram re-rodados aqui, e o motivo é medido pelo censo
+acima: só folhas mudaram. O teste de chaves e o `tsc` leem `src` e `locales`, que estão intactos, e a
+parte 15 já conferiu que nenhum teste lê as folhas.
+
+### ALEGADO, não medido
+
+(1) **Continua nenhuma janela aberta.** A dívida número 1 da parte 15 não se moveu com esta
+passagem: o que se tem da engrenagem é compilação, chunk e CSS lido. (2) Os 121 números movidos foram
+conferidos contra o **texto da linha**, não contra a frase; onde o ponteiro já era solto no baseline,
+a varrida mudou a posição do erro — as doze linhas da tabela são a demonstração, dez delas opacas pela
+regra do instrumento, e quatro casos só apareceram porque alguém leu a amostra. (3) A régua de distância
+herda o heuristic de nome do auditor: frase que nomeia um tipo e cita um campo é lida como promessa
+sobre o tipo, e o par da interface de cadeia continua listado como fora quando a linha está certa.
+(4) As distâncias foram medidas contra a árvore de trabalho; o instrumento não guarda número nenhum,
+então roda de novo a cada mudança de fonte. (5) Os 20 ponteiros preservados em linha já tocada não
+foram conferidos um a um contra o baseline — só os que a régua opaca mostrou; um número de baseline
+ainda pode estar escondido numa dessas linhas. (6) Os 111 restantes ficam por ler, de propósito.
+(7) A diferença entre as catorze escritas da passada pelo nome e as dezessete saídas da régua não foi
+reconciliada ponteiro a ponteiro: o número de chegada (111) é medido, o caminho até ele tem folga.
+(8) `scratch` não é versionado neste repo, então os três instrumentos desta passagem vivem só na
+máquina do maintainer: o que fica como prova são os números desta folha.

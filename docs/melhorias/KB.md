@@ -179,7 +179,7 @@ separadas — `base.naPasta` (o disco), `base.noIndice` (o índice), `base.pecas
 núcleo (`base.semCodificador`, `base.indexando`) — os mesmos estados que a tela
 de memória já mostram, e o diálogo só tem o botão de ir até lá
 (`base.irMemoria` em `BaseDialog.tsx:304`, e o `onAbrirMemoria` ligado
-em `App.tsx:2551-2554`).
+em `App.tsx:2553-2556`).
 
 A entrada: `/base` no composer (`atalhos.ts:42`), item no menu (`AppMenu.tsx:63`)
 e o cartão da ferramenta (`ToolCard.tsx:224-267`), com o chip de efeito vindo de

@@ -73,7 +73,7 @@ Hoje `grep -rn sheet-hint src` devolve zero linhas.
 
 ## FU2 — marca hardcoded no cabeçalho (era FRONT.md linhas 119-121)
 
-**Depois:** `src/App.tsx:798-800`
+**Depois:** `src/App.tsx:805-807`
 
 ```tsx
 798            {/* A marca é uma string visível como qualquer outra: vem do locale,
@@ -118,7 +118,7 @@ não string de interface traduzida, e o arquivo não é meu.
 ```
 
 **Por quê:** `Disparo.ms` é opcional (`GrafoNeural.tsx:20`, `ms?: number`) e
-`src/App.tsx:729` põe `ms: undefined` justamente no ramo `toolCall` — o `?? 0`
+`src/App.tsx:736` põe `ms: undefined` justamente no ramo `toolCall` — o `?? 0`
 disparava enquanto a ferramenta estava em curso: a tela afirmava "0 ms" para uma
 chamada que ainda não tem tempo. `CONTRIBUTING.md:22-26` proíbe número inventado
 em tela, e o achado do contrato está registrado hoje em `FRONT.md:144-146`: só se
@@ -203,7 +203,7 @@ não faz.
 
 ## FU5 — poda do mapa `requests` (era FRONT.md linhas 128-129)
 
-**Depois:** `src/App.tsx:421-431` (dentro de `refresh`, logo depois de
+**Depois:** `src/App.tsx:428-438` (dentro de `refresh`, logo depois de
 `setPending(nextPending)`):
 
 ```tsx
@@ -220,28 +220,28 @@ não faz.
 431      });
 ```
 
-**Por quê:** `App.tsx:926-935` (`approvalRequested`) insere uma entrada por aprovação
+**Por quê:** `App.tsx:933-942` (`approvalRequested`) insere uma entrada por aprovação
 e nada a removia — o mapa crescia uma chave por aprovação da vida do processo,
 inclusive as resolvidas há horas. A poda fica no `refresh` porque é o único
 lugar que conhece **todas** as formas de morrer do pedido: resolvido
-(`resolveApproval` → `await refresh()`, `App.tsx:1510` e `:1511`), expirado no
+(`resolveApproval` → `await refresh()`, `App.tsx:1517` e `:1511`), expirado no
 núcleo, derrubado com o conector, e cada um dos pontos que já chamam
-`void refresh()` / `await refresh()`: todo evento MCP (`App.tsx:938`,
+`void refresh()` / `await refresh()`: todo evento MCP (`App.tsx:945`,
 `onMcpEvent`, evento `mcp-events`/`mcp-event` declarado em
-`src/lib/api.ts:443`), o atraso de fila (`App.tsx:942`, `api.ts:449`) e o fim de
-turno (`App.tsx:1953`, no `finally` de `enviar`, com o `await refresh()` em `:1961`). Poda no clique de resolver cobriria um caso
+`src/lib/api.ts:443`), o atraso de fila (`App.tsx:949`, `api.ts:449`) e o fim de
+turno (`App.tsx:1961`, no `finally` de `enviar`, com o `await refresh()` em `:1961`). Poda no clique de resolver cobriria um caso
 só — seria duas políticas pela metade em vez de uma inteira.
 
 **Corrida (lida no código dos dois lados):** o medo é um snapshot antigo apagar
 os argumentos de um pedido recém-chegado — sobretudo porque o mesmo manipulador
-que insere em `requests` chama `refresh` em seguida (`App.tsx:936`), e se
+que insere em `requests` chama `refresh` em seguida (`App.tsx:943`), e se
 o `pending_approvals` daquele refresh ainda não trouxesse o id a entrada seria
 podada no ato e o cartão nasceria sem argumentos. Não acontece, e isso tem
 evidência lida do lado Rust: em `src-tauri/src/mcp/execucao.rs` o
 `insert_pending` (linha 255) vem **antes** do `send(McpEvent::ApprovalRequested)`
 (linha 267); o evento é a última coisa que acontece antes de a chamada ficar
 suspensa, então qualquer snapshot pedido depois dele já contém o id. Somam-se a
-isto o token monotônico herdado do F3 (`App.tsx:380` é o `useRef`, `:383` o
+isto o token monotônico herdado do F3 (`App.tsx:387` é o `useRef`, `:383` o
 incrementa, `:409` e `:451` são as duas portas que descartam snapshot velho),
 que impede que um refresh mais velho escreva qualquer estado, e o fato de o
 cartão e a poda saírem do mesmo `nextPending` — nunca há `pending` vivo com
@@ -262,7 +262,7 @@ cobra `o_cartao_pendente_carrega_a_linha_dos_argumentos_sem_o_segredo`.
 
 **Retorno `current` quando nada mudou:** sem isto, cada refresh criaria um objeto
 novo e reacenderia o `ApprovalCard` a cada evento MCP. É a mesma preocupação que
-fez `App.tsx:421` usar `setRequests((current) => …)`.
+fez `App.tsx:428` usar `setRequests((current) => …)`.
 
 ## FU6 — exports mortos de `src/lib/api.ts` (era FRONT.md linhas 130-132)
 
@@ -425,7 +425,7 @@ número da tabela não fecha redondo.
 
 **O que mudou em código:**
 
-- `src/App.tsx:56-136` — vinte e sete `lazy()` (os dialogs, os painéis e o
+- `src/App.tsx:55-140` — vinte e sete `lazy()` (os dialogs, os painéis e o
   grafo). Os
   componentes são exports nomeados, então cada `lazy` recebe
   `.then((m) => ({ default: m.X }))`: é o adaptador que o `React.lazy` exige, não
@@ -433,16 +433,16 @@ número da tabela não fecha redondo.
 - `src/App.tsx:162-185` — `FronteiraDeCarregamento`: import dinâmico é leitura de
   disco, e um chunk que não vem produz throw no render; sem borda, o React
   desmonta a árvore e a tela fica branca no meio de um turno. A borda devolve
-  `message(cause)` na `.fault-bar` que o app já usa (a mesma de `App.tsx:172`),
+  `message(cause)` na `.fault-bar` que o app já usa (a mesma de `App.tsx:176`),
   sem inventar texto.
-- `src/App.tsx:2314-2325` — o palco do grafo sob `Suspense`, com
+- `src/App.tsx:2322-2333` — o palco do grafo sob `Suspense`, com
   `fallback={<p className="sheet-note">{t("geral.carregando")}</p>}`: estado
   real, chave existente (`geral.carregando`), e a convenção já usada em
   `VozDialog.tsx:210`, `AdaptadoresDialog.tsx:158`, `MemoriaDialog.tsx:262`
   (`grep -rn "geral.carregando" src` → 11 ocorrências; duas são o palco, em
-  `src/App.tsx:2316` e 2328, dez carregam a classe `.sheet-note` exatamente
+  `src/App.tsx:2324` e 2328, dez carregam a classe `.sheet-note` exatamente
   assim, e a única sem a classe é `src/components/IntentBar.tsx:223`).
-- `src/App.tsx:2515-2675` — os dialogs todos sob um único `Suspense
+- `src/App.tsx:2517-2686` — os dialogs todos sob um único `Suspense
   fallback={null}` — vinte e um cartões montados dentro da mesma borda: antes do
   clique não havia cartão na tela, e entre o clique e
   o módulo chegar a moldura vazia é o estado correto — não há meias-cartas para
@@ -463,9 +463,9 @@ posso mover com os arquivos que tenho:
 
 1. **`react-markdown` + `remark-gfm` + a família `micromark` (172.306 B lidos no
    disco)** só saem do caminho de abertura se `Conversation` for lazy.
-   `App.tsx:13` importa `emptyTurn` e `turnsDe` do mesmo módulo
+   `App.tsx:12` importa `emptyTurn` e `turnsDe` do mesmo módulo
    `src/components/Conversation.tsx`, e as duas funções são chamadas em caminho
-   síncrono (`App.tsx:1890-1891`, `:646`, `:985`). Enquanto as duas morarem lá,
+   síncrono (`App.tsx:1898-1899`, `:646`, `:985`). Enquanto as duas morarem lá,
    `Conversation` não pode virar chunk assíncrono. **Correção real:** mover
    `emptyTurn`/`turnsDe` para `src/lib/` e então
    `lazy(() => import("./components/Conversation"))`. `Conversation.tsx`
@@ -539,8 +539,8 @@ reutilizadas, conferidas nos dois arquivos:
 
 | chave | pt-BR | en-US | onde entrou |
 |---|---|---|---|
-| `ligacoes.aether` | `Aether` | `Aether` | a chave `ligacoes.aether` em `App.tsx:2264`, no cabeçalho |
-| `geral.carregando` | `Carregando` | `Loading` | a chave `geral.carregando` em `App.tsx:2316`, no fallback |
+| `ligacoes.aether` | `Aether` | `Aether` | a chave `ligacoes.aether` em `App.tsx:2272`, no cabeçalho |
+| `geral.carregando` | `Carregando` | `Loading` | a chave `geral.carregando` em `App.tsx:2324`, no fallback |
 
 Uma chave ficou **órfã** por causa do FU1: `servidores.catalogoNota` — e já não
 está em lugar nenhum: `824d98d` cortou a prosa que tinha saído da tela e levou a
@@ -556,7 +556,7 @@ medida por `todos_os_idiomas_tem_exatamente_as_mesmas_chaves` (`idiomas.rs:196`)
    (FU6; é o terreno da frente A9/dead code no Rust).~~ **Fechado no núcleo em
    2026-12-16** — os quatro saíram, com `mcp/catalog.rs`, `mcp/intent.rs`,
    `McpManager::search_tools`/`catalog` e os registros de `lib.rs`; a guarda
-   `todo_comando_registrado_tem_um_chamador_na_frente` (`commands.rs:4738`)
+   `todo_comando_registrado_tem_um_chamador_na_frente` (`commands.rs:4743`)
    segura a superfície em 179 comandos com chamador **então** (`MCP.md`). A guarda
    foi endurecida no mesmo dia: menção literal não é chamada, e sete comandos
    passaram verdes com um wrapper da `api.ts` que ninguém chama — hoje exigem nome

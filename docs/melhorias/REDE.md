@@ -8,7 +8,7 @@ dossiê foi escrito e mede 2688 na árvore de 2026-12-01 — `wc -l src-tauri/sr
 exaustivo obrigou (abaixo) — e este doc. Nenhuma dependência nova desta frente:
 as duas linhas que a rede usa já estavam no manifesto —
 `reqwest = { version = "0.13", features = ["stream"] }` (`Cargo.toml:55`) e
-`tokio` com `full` (`Cargo.toml:32`). O `git diff --stat src-tauri/Cargo.toml` da
+`tokio` com `full` (`Cargo.toml:40`). O `git diff --stat src-tauri/Cargo.toml` da
 árvore de 2026-12-01 **não** sai vazio, e os 8 acréscimos que ele mostra são a
 feature `oracle-real` (`Cargo.toml:20-21`) que a frente de bancos abriu para os
 testes que só medem com um servidor na rede — nenhum crate novo para a busca. O outro lado da

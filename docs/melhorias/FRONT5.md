@@ -27,7 +27,7 @@ camada de lógica e não importa `.tsx` nenhum — apontar a barra para o compon
 seria inverter a camada para cima do registro.
 
 - `telas.ts:3` `TelaAjuste` — as treze telas.
-- `telas.ts:28` `SECOES` — as quatro seções do menu, 13 itens.
+- `telas.ts:33` `SECOES` — as quatro seções do menu, 13 itens.
 - `telas.ts:77` `TELAS` — `SECOES.flatMap(...)`: a mesma lista, em fila, sem
   seção. É daqui que a folha do `/` nasce.
 - `AppMenu.tsx:3` importa `SECOES` e `TelaAjuste` de `../lib/telas`; `App.tsx:4`
@@ -46,7 +46,7 @@ menu. Agora ela deriva (`atalhos.ts:45`) uma porta por tela de `TELAS`, menos
 
 `bancada` fica de fora da derivação porque o nome é da ação de rodar, não da
 tela: `rodarBancada()` entra na mão de `/` em `App.tsx:1635`. A folha da bancada tem
-abridor próprio — `setShowBancada` em `App.tsx:1615` — e continua sem nome na barra — quem quer a
+abridor próprio — `setShowBancada` em `App.tsx:1623` — e continua sem nome na barra — quem quer a
 janela aperta o menu; quem aperta `/bancada` quer o botão. Isso é escolha, não
 descuido, e está escrito no comentário de `atalhos.ts:38-43`.
 
@@ -72,7 +72,7 @@ invisíveis (`rede`, `runtime`, `geracao`, `ajuste`, `servidores`, `pastas`,
 nome da ação, como dito acima. Nenhuma repetida: a derivação não colide com as
 quatro ações porque `bancada` é a única tela excluída.
 
-`Record<TelaAjuste, () => void>` (`App.tsx:1157`) é o que fecha o circuito: se
+`Record<TelaAjuste, () => void>` (`App.tsx:1605`) é o que fecha o circuito: se
 nascer uma tela nova em `telas.ts` sem abridor em `App.tsx`, o `tsc` recusa o
 build antes de qualquer teste.
 
@@ -113,7 +113,7 @@ escreve estiver no prompt. Havia duas divergências:
 - **Conexões de banco**: certo antes e depois. `conexao` é argumento obrigatório
   de oito das nove ferramentas de `bancos/ferramentas.rs` (`:30`, `:41`, `:58`,
   `:71`, `:84`, `:98`, `:111`, `:124`) e o valor é o nome do cadastro — que é o
-  que `App.tsx:1281` já escrevia.
+  que `App.tsx:1288` já escrevia.
 - **Pastas**: errado. A barra escrevia `pasta.nome`, que é o último trecho do
   caminho (`commands.rs:230`), e o prompt listava só os caminhos
   (`commands.rs:1162`, antes: `.map(|r| r.display().to_string())`). O modelo
@@ -182,7 +182,7 @@ rodada passada; anota-se o delta.
    `C:\projetos\docs` e `C:\work\docs` viram os dois `@docs`. O prompt agora
    mostra as duas linhas com caminhos diferentes, e o modelo pergunta ou escolhe;
    antes ele não tinha nenhuma das duas informações atreladas ao nome.
-4. **O chip do modelo.** `App.tsx:1281` oferece o modelo carregado, e
+4. **O chip do modelo.** `App.tsx:1288` oferece o modelo carregado, e
    nenhuma ferramenta tem argumento de modelo (`local/memoria.rs` e
    `local/base.rs` não pedem id nenhum). É prosa do pedido, não handle — fica
    porque dizer `@modelo` numa frase faz sentido para quem lê.

@@ -110,8 +110,8 @@ herdada.
   Sem a primeira, escolher SQLite depois de marcar postgres deixaria salvo um estado
   que a tela não mostra mais.
 
-**Idiomas** — `bancos.campoTls` (hoje `locales/pt-BR.json:1968` e
-`locales/en-US.json:1968`) e `erros.bancoSemTls` (`:1059` nos dois à época; a chave já
+**Idiomas** — `bancos.campoTls` (hoje `locales/pt-BR.json:1969` e
+`locales/en-US.json:1969`) e `erros.bancoSemTls` (`:1059` nos dois à época; a chave já
 saí, como conta o fim do parágrafo).
 Passam nos testes de paridade (`todos_os_idiomas_tem_exatamente_as_mesmas_chaves`,
 `idiomas.rs:196`; `toda_chave_pedida_pelo_codigo_existe_em_todo_idioma`,
@@ -297,7 +297,7 @@ recebe o «próximo» como fecho, não o cursor, para que a medida exista sem
 servidor: `o_teto_de_leitura_deixa_uma_linha_de_barriga` (`motor/mod.rs:753`, com o
 `saturating_add` nos dois cantos), `a_leitura_pede_uma_linha_de_barriga`
 (`mysql.rs:775`, o SQL termina em `LIMIT 21` para limite 20 e `LIMIT 1` para
-limite 0), `a_leitura_para_no_teto_e_avisao_quando_sobra_linha` (`sqlite.rs:719`,
+limite 0), `a_leitura_para_no_teto_e_avisao_quando_sobra_linha` (`sqlite.rs:720`,
 cortou-e-avisou e acabou-na-quinta-e-não-avisou), `a_leitura_para_no_teto…` no
 mongo por `.limit(teto_de_leitura(limite))` (`mongo.rs:523`).
 
@@ -332,7 +332,7 @@ banco.
 
 Os três testes que conferem filtro e ordem na mesma viagem existem porque o prazo
 e o teto só valem se o identificador continua vindo do esquema e o valor do
-parâmetro: `a_fonte_e_a_coluna_volvem_na_caixa_do_banco` (`sqlite.rs:825`),
+parâmetro: `a_fonte_e_a_coluna_volvem_na_caixa_do_banco` (`sqlite.rs:826`),
 `o_filtro_vai_na_mesma_viagem_com_o_valor_ligado` (`sqlite.rs:880`),
 `o_nulo_do_filtro_e_is_null_na_mesma_viagem` (`sqlite.rs:905`),
 `o_nome_que_se_pede_ao_dicionario_e_cru` (`oracle.rs:946`) e
@@ -513,18 +513,18 @@ ter ficado de fora:
   reescrito é estrago em dados.
 
 O que mudou é o contrato do erro, no mesmo padrão de
-`erros.bancoCampoInvalido` (`locales/pt-BR.json:1765`, que cita `bancos_colunas`):
+`erros.bancoCampoInvalido` (`locales/pt-BR.json:1766`, que cita `bancos_colunas`):
 `erros.bancoSqlSemNome` agora diz que no SQL Server toda expressão precisa de
 apelido e dá o exemplo `SELECT COUNT(*) AS total FROM vendas`
-(`locales/pt-BR.json:1744`, `locales/en-US.json:1744`). Uma consulta errada custa
+(`locales/pt-BR.json:1745`, `locales/en-US.json:1745`). Uma consulta errada custa
 uma correção em vez de terminar a conversa. Prova: `a_coluna_sem_apelido_diz_como_apela`
 (`mssql.rs:730`).
 
 A mesma régua entra antes do erro, na descrição que o modelo lê: `bancosSql` passa
 a dizer que no SQL Server toda expressão pede `AS`
-(`locales/pt-BR.json:785`, `locales/en-US.json:785`), e `bancosConsultar` passa a
+(`locales/pt-BR.json:786`, `locales/en-US.json:786`), e `bancosConsultar` passa a
 dizer que num banco de documentos a coluna aceita caminho pontuado
-(`locales/pt-BR.json:765`, `locales/en-US.json:765`) — o caminho que o item 1
+(`locales/pt-BR.json:766`, `locales/en-US.json:766`) — o caminho que o item 1
 desta frente acabou de ensinar o leitor a percorrer.
 
 ### Verde medido (o valor)
@@ -665,7 +665,7 @@ O próprio `ssl_do_dono` (`mysql.rs:227-238`) diz o contrário e explica por qu�
 `disable_built_in_roots`, e com ele em `false` as raízes são o pacote Mozilla
 embutido no crate. O comentário foi corrigido para o que o código faz, e a
 consequência para o dono está escrita em dois lugares — `bancos.dicaTlsMysql`
-(`locales/pt-BR.json:1996`, `locales/en-US.json:1996`) na tela
+(`locales/pt-BR.json:1997`, `locales/en-US.json:1997`) na tela
 e `CONEXAO-BANCO.md` na doc: CA da
 rede local só entra com a marca desligada.
 

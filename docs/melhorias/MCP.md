@@ -274,7 +274,7 @@ módulo local sem saber o que é turno:
   `:157`), que derruba a lista inteira de uma vez; o `taskkill /T /F` de antes abortava no
   primeiro processo que não matava e deixava um `npm` rodando escondido.
 - Devolver `Err(erros.pedidoCancelado)` (`local/terminal.rs:303-305`) em vez de um campo
-  `cancelado` em `Vista::Comando`: a chave `erros.pedidoCancelado` já existe (`locales/pt-BR.json:1448`), o
+  `cancelado` em `Vista::Comando`: a chave `erros.pedidoCancelado` já existe (`locales/pt-BR.json:1449`), o
   contrato da frente não muda, e o cartão não corre o risco de desenhar como
   resultado uma saída lida pela metade — os tubos nem são drenados nesse ramo.
 - A fiação: o token do turno vira `parada` (`execucao.rs:523`)
@@ -630,7 +630,7 @@ o painel é lido pelo DOM, não por captura de tela).
   o botão fica desligado com o campo vazio e ligado com texto. Premido com o
   servidor de pé ele marca «Perguntando…», e a rota devolveu `ok` no
   `pre.server-log`. Antes disso, premido com a rota apenas conferida, saiu a
-  faixa de erro `erros.opencodeServidorParado` (`locales/pt-BR.json:1808`) — foi
+  faixa de erro `erros.opencodeServidorParado` (`locales/pt-BR.json:1809`) — foi
   essa medida que mudou o portão. O servidor foi levantado pelo próprio botão da
   tela e derrubado no fim: nada ficou de pé.
 - **Voz.** O campo aparece, o botão desliga com o texto vazio e liga com texto
@@ -943,7 +943,7 @@ estivesse dentro de uma string JSON.
 sequência é legítima dentro de `powershell -Command "…\"…\"…"`, onde a barra faz parte da
 gramática do `PowerShell`, e o laço já tem quem decida o que executar — o modelo, com o cartão
 de aprovação mostrando a linha inteira. O conserto é dizer a regra onde ela é lida:
-`argumentos.comandoDescricao` nos dois idiomas (`locales/pt-BR.json:872`, `locales/en-US.json:872`)
+`argumentos.comandoDescricao` nos dois idiomas (`locales/pt-BR.json:873`, `locales/en-US.json:873`)
 promete que a linha vai crua ao `cmd` e que aspas entram sem barra.
 
 **As três guardas.** `a_mensagem_que_o_console_escreve_na_pagina_oem_volta_acento`
@@ -1023,8 +1023,8 @@ O que a corrida **não** mede, dito com todas as letras:
   ao modelo, e a vista estruturada continua limpa para quem só quer a saída crua; a folha registra a
   assimetria em vez de chamá-la de bug.
 - «argumentos na tela: (sem .approval-args)» é efeito do instrumento, não do aplicativo. O cartão só
-  mostra a linha quando `requests[approval.id]` tem entrada (`src/App.tsx:2353`), e esse mapa é
-  alimentado pelo evento `approvalRequested` de um turno de conversa (`src/App.tsx:414-419`), porque
+  mostra a linha quando `requests[approval.id]` tem entrada (`src/App.tsx:2361`), e esse mapa é
+  alimentado pelo evento `approvalRequested` de um turno de conversa (`src/App.tsx:933-941`), porque
   o `pending_approvals` não devolve os argumentos. Aqui o pedido foi disparado direto pela IPC da
   página, então o bloco condicional de `src/components/ApprovalCard.tsx:47-64` não tinha o que renderizar.
   Num turno real o argumento aparece; esta corrida não provou isto — as duas portas foram corridas

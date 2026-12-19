@@ -92,7 +92,7 @@ aberto. A ordem dentro dela é deliberada:
 `ide_fechar` (`:3481`) fecha o projeto e deixa as pastas concedidas onde o dono as
 deixou — fechar a janela não é revogar a permissão que ele deu. A poda do
 a raiz do app sai da lista em `podar_proprio` no arranque ([`lib.rs:60`](file:///C:/Aether%20AI/src-tauri/src/lib.rs#L60),
-`ide::podar_proprio` em [`ide/mod.rs:73`](file:///C:/Aether%20AI/src-tauri/src/ide/mod.rs#L73))
+`ide::podar_proprio` em [`ide/mod.rs:75`](file:///C:/Aether%20AI/src-tauri/src/ide/mod.rs#L75))
 tira do estado salvo o projeto que é o checkout, porque um `ide.json` de versão
 antiga acordaria a IDE na própria casa do Aether.
 
@@ -101,7 +101,7 @@ antiga acordaria a IDE na própria casa do Aether.
 - **A porta da conversa.** `Ide` recebe `pasta: string | null`
   ([`Ide.tsx:43`](file:///C:/Aether%20AI/src/components/Ide.tsx#L43)) do App, que a
   lê da ficha da conversa vista
-  ([`App.tsx:2297`](file:///C:/Aether%20AI/src/App.tsx#L2297)). O efeito de
+  ([`App.tsx:2305`](file:///C:/Aether%20AI/src/App.tsx#L2305)). O efeito de
   acompanhamento ([`Ide.tsx:615-623`](file:///C:/Aether%20AI/src/components/Ide.tsx#L615))
   só chama `ide_seguir` quando a pasta da conversa é outra que a raiz atual, e um
   `erro !== null` cai na barra de status como selo com o motivo no `title`
@@ -118,7 +118,7 @@ antiga acordaria a IDE na própria casa do Aether.
 - **O aviso de que a lista mudou.** `abrirProjeto` chama `onPasta()`
   ([`Ide.tsx:723`](file:///C:/Aether%20AI/src/components/Ide.tsx#L723)) depois do
   `ide_abrir` bem-sucedido, e o App relê só as conversas
-  ([`App.tsx:2009`](file:///C:/Aether%20AI/src/App.tsx#L2009)), preservando a
+  ([`App.tsx:2050`](file:///C:/Aether%20AI/src/App.tsx#L2050)), preservando a
   conversa da tela. **Isto nasceu de medir, não de prever**: sem o aviso a janela
   ficava mostrando o cartão da pasta antiga depois de abrir um projeto — o disco
   dizia `aether-area-um`, a lista dizia `aether-area-dois` (medido na §7, antes e
@@ -159,7 +159,7 @@ deletar linhas desloca o `assert`, e o nome do teste é o que não muda.
 
 | # | Mutante | Caiu | O que ele disse |
 |---|---|---|---|
-| M-P1 | `ficha()` com `pasta: None` no lugar de `self.pasta.clone()` | `a_pasta_da_conversa_volta_do_disco_e_vai_para_o_indice` (conversas.rs:685) | `assertion 'left == right' failed — left: None, right: Some("C:\\projetos\\landing")` |
+| M-P1 | `ficha()` com `pasta: None` no lugar de `self.pasta.clone()` | `a_pasta_da_conversa_volta_do_disco_e_vai_para_o_indice` (conversas.rs:678) | `assertion 'left == right' failed — left: None, right: Some("C:\\projetos\\landing")` |
 | M-P2 | Guarda do "sem mudança não há escrita" fora (conversas.rs:424-429) | `reapontar_a_mesma_pasta_nao_reescreve_a_conversa` :711✱ (pristine :717) | `a mesma pasta apontada de novo não pode regravar a conversa` — com os dois `SystemTime` impressos |
 | M-P3 | `id_valido` fora de `definir_pasta` | **sobreviveu** na primeira série (31/31 verdes) | o índice recusava o id antes da guarda; a série fechou o buraco com `um_id_forasteiro_no_indice_nao_escreve_fora_da_pasta_das_conversas` (conversas.rs:778) e o `definir_pasta` no laço de ids de `um_id_com_caminho_e_recusado` — re-medido: :802✱ (pristine :805), **31 passed; 1 failed** |
 | M-P4 | Cerca do `Abertura::Seguindo` fora (commands.rs:3875-3880) | `a_ide_que_segue_a_conversa_nao_reconcede_nada` :4067✱ | só essa linha vermelha, 8/9 |
