@@ -1821,8 +1821,8 @@ prova não depende de quem chama: para cada par, cada buraco recebe `"1"`, depoi
 `AgentesDialog.tsx:136`, `CanaisDialog.tsx:167`). A substituição é exata porque as chaves
 velhas diziam o que a irmã diz — «1 volta»/«1 turn», «1 sessão»/«1 session», byte por byte
 nos dois idiomas. As duas que ficaram (`agenda.umaVez`, `ide.umaAba`) são rótulo e frase que
-junta o número na mão, e estão numa censo com o motivo (`idiomas.rs:470`): uma quinta forma
-à mão quebra o teste e nomeia a chave.
+junta o número na mão, e estão numa censo com o motivo (`src-tauri/src/idiomas.rs:469`): uma
+quinta forma à mão quebra o teste e nomeia a chave.
 
 **Prova de que os guardas não são enfeite.** Oito braços corridos, cada um com a volta
 byte-idêntica provada por `sha256sum -c` contra snapshot gravado antes. Renomear uma irmã
@@ -1854,7 +1854,8 @@ gramatical, numa frase de erro, e a causa vem de dado de fora. (3) `agentes.umaV
 `canais.umaSessao` ficaram mortas no catálogo: nenhum literal nos dois lados, e as famílias
 montadas em runtime não produzem esses nomes — remover é mudança de catálogo, e as provas
 foram corridas contra os bytes medidos, então fica registrado em vez de apagado às
-escondidas.
+escondidas. O registro foi fechado na roda seguinte: as duas linhas saíram dos dois JSON e a
+censo foi reprovada depois da remoção, medida na parte 10 desta leva.
 
 ## Passagem do maintainer sobre a vigésima quarta leva: o par de versões se encontra (medido 2026-12-17)
 
@@ -3049,5 +3050,84 @@ de fonte e mexeu-se em documentos.
 (4) A cronologia vem de `git log -S` e `git show` de dois commitos de 2026-11-20, medidos
 acima. O que isso **não** prova é que nenhuma outra folha ficou dizendo o contrário do
 fonte: conferi `CONC.md`, `CONC2.md` e `CONTRIBUTING.md` sobre o motor, não as 26 folhas.
-(5) Dos 116 ponteiros que sobram, conferi por conteúdo os 36 que esta roda tocou. Os
-restantes continuam na fila como estavam, com a numeração desta árvore.
+(5) Dos 114 ponteiros que sobram na conta final, conferi por conteúdo os 36 que esta roda
+tocou. Os restantes continuam na fila como estavam, com a numeração desta árvore.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 10: as duas chaves mortas saem do catálogo, e a censo é reprovada depois (medido 2026-12-19)
+
+### Por que esta passagem existe
+
+`I18N.md`, item 3 do follow-up da passagem do plural, deixava duas chaves mortas no catálogo e
+dizia por quê: remover é mudança de catálogo, e as provas daquela passada foram corridas contra
+os bytes medidos — ficava registrado em vez de apagado às escondidas. O registro era correto e a
+conta também: as duas chaves não têm literal em parte nenhuma dos dois lados, e nenhuma das
+famílias montadas em runtime produz esses nomes. O que mudou desde então é que aquelas provas já
+não precisam dos bytes velhos. A remoção é esta roda.
+
+### O que foi medido antes de apagar
+
+| Conferência | Medida |
+|---|---|
+| `git grep -n umaVolta` / `umaSessao` em `src`, `src-tauri`, `scripts`, `locales` antes da edição | 4 acertos: os dois JSON e as duas linhas da censo que as nomeava mortas. Nenhum chamado |
+| os dois JSON hoje | 2 245 linhas cada (eram 2 247): caiu a linha 231 `"umaSessao"` e a linha 1048 `"umaVolta"` de cada arquivo, e os dois reabrem por `require` sem erro |
+| irmãs flexionadas | `agentes.voltasN` + `agentes.voltasN.um` e `canais.sessoesN` + `canais.sessoesN.um` continuam nos dois idiomas. Lidos os valores: «{n} volta»/«{n} turn» e «{n} sessão»/«{n} session» — com `n = 1` é byte por byte o que a forma escrita à mão dizia |
+| chamados vivos | três, e os três já chamavam a flexionada: `src/components/ToolCard.tsx:543`, `src/components/AgentesDialog.tsx:136`, `src/components/CanaisDialog.tsx:167` |
+| contagem fixa em teste | nenhum assert fija o tamanho do catálogo. Os dois pisos que existem — `irmas >= 65` em `src-tauri/src/idiomas.rs:446` e `chamadas > 300` em `src-tauri/src/idiomas.rs:627` — não contam singular escrito à mão, e passaram |
+| `git grep` dos dois nomes depois | 1 acerto: o comentário em `src-tauri/src/idiomas.rs:459`, que explica por que saíram |
+
+### O que entrou
+
+`locales/pt-BR.json` e `locales/en-US.json` perdem duas linhas cada. A censo `FORMAS_A_MAO`
+(`src-tauri/src/idiomas.rs:469`) perde as duas entradas «morta» e fica com `agenda.umaVez` e
+`ide.umaAba`; o comentário por cima passa a descrever o catálogo como ele é depois da remoção,
+com a conta de por que ela não custa frase nenhuma. `I18N.md` fecha o item 3 com a data desta
+roda e o item (3) do ALEGADO da parte 8 ganha o ponteiro de fecho. Diff dos três arquivos: 11
+inserções, 18 remoções.
+
+A folha `I18N.md` levou dois ponteiros re-derivados na mesma roda, os dois caindo em linha em
+branco: a união `OPERACOES` hoje está em `src/components/BancosDialog.tsx:23` e o `nome` de
+`erros.lacoRepetido` sai do args em `src-tauri/src/ai/session.rs:524`. Nenhum dos dois mudou de
+sentido — é deriva de arquivo, não reescrita de conclusão.
+
+### Bateria J: a censo continua segurando depois da remoção
+
+Guardar uma regra que ninguém mais violaria não é instrumento, então a pergunta depois de apagar
+é se o teste ainda vê o que via. Corrida da raiz do repo com `python -u scratch/mut-censo.py`:
+cada caso insere a linha morta no JSON pelo `\n` do próprio arquivo, roda
+`cargo test --lib o_singular_escrito_a_mao_tem_de_estar_na_censa`, restaura o texto original e
+confere por `sha256`.
+
+| caso | mutação | painel |
+|---|---|---|
+| J1 | reinserir `agentes.umaVolta` nos dois idiomas | VERMELHO, exit 101 — «formas de singular escritas à mão fora da censo — se contam alguma coisa, o lugar é a irmã `.um`» |
+| J2 | reinserir `canais.umaSessao` só em `pt-BR` | VERMELHO, exit 101, a mesma linha de assert |
+
+Os dois voltam vermelhos contra a censo atual, e essa é a prova de que a remoção não deixou um
+buraco onde uma chave morta pode morar sem ser nomeada: o guarda não estava segurando as duas
+entradas «morta», estava segurando o princípio. `restaurado=True` nos dois casos e `integridade
+final: True` — os JSON voltaram byte por byte ao estado medido acima. Antes da bateria, o teste
+sozinho contra os bytes novos: `1 passed; 0 failed`.
+
+### Gates
+
+| Gate | Medida |
+|---|---|
+| `node scripts/chaves.mjs` | «chaves do front: 664 escritas à mão em 78 arquivos, 14 famílias montadas em runtime, conferidas em 2 idiomas (en-US, pt-BR) — tudo presente, nenhuma família divergente» |
+| `npx tsc --noEmit` | exit 0, sem saída |
+| `npm run build` | construído em 411 ms; chunk de entrada 121 580 B ≤ teto 160 000 B |
+| `cargo test --lib` | 1 547 passed; 0 failed; 35 ignored; 10,80 s |
+| `cargo check --all-targets` com `touch src/idiomas.rs` | concluído, zero linhas `warning` |
+| `python scratch/audita-ponteiros.py` | corrida duas vezes nesta roda: TOTAL 114 com `I18N.md` devendo 4, e TOTAL 110 com a folha fora da lista depois de os dois ponteiros voltarem a resolver. Além-do-fim 0 nas duas, 159 ambíguos nas duas |
+
+### ALEGADO, não medido
+
+(1) Não abri o aplicativo nativo nesta passada: a mudança é de catálogo e de documento, e o que
+prova a remoção é a censo, não uma tela. (2) As contagens de linha são `wc -l` dos JSON, e cada
+chave do catálogo ocupa uma linha neles — foi por isso que a conta baixou de duas; a paridade e a
+censo comparam nomes, não tamanho. (3) A equivalência entre «1 volta» e «{n} volta» com `n = 1`
+foi medida lendo os dois JSON e a regra do plural, não observando um contador na tela. (4) A
+bateria J cobre as duas chaves que saíram; não cobre uma terceira forma à mão que alguém invente
+sem mexer nos JSON, e essa continua sendo o caso que o item 2 do mesmo follow-up descreve.
+(5) Dos 110 ponteiros que sobram na conta final, esta roda escreveu e conferiu por conteúdo os
+que a própria parte 10 cita, mais os dois que consertou em `I18N.md`. Os demais continuam na
+fila como estavam.

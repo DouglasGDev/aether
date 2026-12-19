@@ -447,31 +447,28 @@ mod tests {
         }
     }
 
-    /// As quatro formas de singular escritas à mão que o catálogo ainda carrega, medidas
-    /// chave a chave (as mesmas em `pt-BR` e em `en-US`, pela paridade).
+    /// As duas formas de singular escritas à mão que o catálogo carrega, medidas chave a
+    /// chave (as mesmas em `pt-BR` e em `en-US`, pela paridade).
     ///
-    /// Duas são rótulo e não contam nada: `agenda.umaVez` é «Uma vez»/«Once», o chip de
-    /// quem não repete e o placeholder do campo de recorrência
+    /// Nenhuma das duas conta nada: `agenda.umaVez` é «Uma vez»/«Once», o chip de quem não
+    /// repete e o placeholder do campo de recorrência
     /// (`src/components/AgendaDialog.tsx:167` e `:252`); `ide.umaAba` é «1 aba»/«1 tab»
     /// numa frase que junta o número na mão, porque o plural ali é `ide.abas`, substantivo
     /// solto sem `{n}` (`src/components/Ide.tsx:1304`).
     ///
-    /// As outras duas morreram nesta passagem. `agentes.umaVolta` e `canais.umaSessao`
-    /// diziam exatamente o que a irmã `.um` diz — «1 volta»/«1 turn» e «1 sessão»/«1
-    /// session», byte por byte nos dois idiomas, medido em `scratch/prova-plural.mjs` — e
-    /// os três chamados que as usavam (`ToolCard.tsx`, `AgentesDialog.tsx`,
-    /// `CanaisDialog.tsx`) passaram a chamar a chave flexionada. Ficaram no catálogo por
-    /// ora: removê-las é mudança de catálogo, e as provas desta passagem foram corridas
-    /// contra os bytes que estão medidos aqui.
+    /// As outras duas — `agentes.umaVolta` e `canais.umaSessao` — diziam byte por byte o
+    /// que a irmã flexionada já dizia, «1 volta»/«1 turn» e «1 sessão»/«1 session», medido
+    /// em `scratch/prova-plural.mjs`. Os três chamados que as usavam (`ToolCard.tsx`,
+    /// `AgentesDialog.tsx`, `CanaisDialog.tsx`) passaram a chamar a chave flexionada na
+    /// passagem que as nomeou mortas, e a remoção veio na roda de 2026-12-19: ficar com chave
+    /// que nenhuma tela chama é pagar bytes de `locales` por uma verdade que ninguém lê.
     ///
-    /// A guarda existe contra um segundo mecanismo. Quem acrescentar uma quinta forma à
+    /// A guarda existe contra um segundo mecanismo. Quem acrescentar uma terceira forma à
     /// mão é obrigado a nomeá-la aqui com o motivo, e aí a revisão vê se ela conta alguma
     /// coisa — e, se conta, que o lugar dela é a irmã `.um`.
     const FORMAS_A_MAO: &[(&str, &str)] = &[
         ("agenda.umaVez", "rótulo «Uma vez»/«Once», não contagem"),
         ("ide.umaAba", "o plural é `ide.abas`, substantivo solto sem `{n}`"),
-        ("agentes.umaVolta", "morta: o chamado virou `agentes.voltasN`"),
-        ("canais.umaSessao", "morta: o chamado virou `canais.sessoesN`"),
     ];
 
     #[test]
