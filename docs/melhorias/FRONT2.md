@@ -430,7 +430,7 @@ número da tabela não fecha redondo.
   componentes são exports nomeados, então cada `lazy` recebe
   `.then((m) => ({ default: m.X }))`: é o adaptador que o `React.lazy` exige, não
   um invólucro decorativo — o chunk continua sendo o módulo próprio.
-- `src/App.tsx:158-181` — `FronteiraDeCarregamento`: import dinâmico é leitura de
+- `src/App.tsx:162-185` — `FronteiraDeCarregamento`: import dinâmico é leitura de
   disco, e um chunk que não vem produz throw no render; sem borda, o React
   desmonta a árvore e a tela fica branca no meio de um turno. A borda devolve
   `message(cause)` na `.fault-bar` que o app já usa (a mesma de `App.tsx:172`),
@@ -542,15 +542,15 @@ reutilizadas, conferidas nos dois arquivos:
 | `ligacoes.aether` | `Aether` | `Aether` | a chave `ligacoes.aether` em `App.tsx:2264`, no cabeçalho |
 | `geral.carregando` | `Carregando` | `Loading` | a chave `geral.carregando` em `App.tsx:2316`, no fallback |
 
-Uma chave ficou **órfã** por causa do FU1: `servidores.catalogoNota`
-(`locales/pt-BR.json:190`, `locales/en-US.json:190`). Não a apaguei — locale não
-é meu. Se o maintainer preferir mantê-la viva, o lugar dela é o README (a
-alegação já está em `README.md:3-5`).
+Uma chave ficou **órfã** por causa do FU1: `servidores.catalogoNota` — e já não
+está em lugar nenhum: `824d98d` cortou a prosa que tinha saído da tela e levou a
+chave dos dois JSON junto com o `.sheet-hint` do CSS. A paridade dos idiomas é
+medida por `todos_os_idiomas_tem_exatamente_as_mesmas_chaves` (`idiomas.rs:196`).
 
 ## O que ficou como follow-up honesto
 
-1. `servidores.catalogoNota` órfã nos dois locales + `.sheet-hint` órfão em
-   `src/styles.css:1436` (FU1).
+1. ~~`servidores.catalogoNota` órfã nos dois locales + `.sheet-hint` órfão no CSS~~
+   **fechados em `824d98d`**, que tirou a chave dos dois JSON e a classe da folha de estilo (FU1).
 2. ~~`connector_tools`, `tool_catalog`, `resolve_intent`, `chat_history` seguem
    registrados em `src-tauri/src/lib.rs:153,154,155,191` sem chamador na frente
    (FU6; é o terreno da frente A9/dead code no Rust).~~ **Fechado no núcleo em

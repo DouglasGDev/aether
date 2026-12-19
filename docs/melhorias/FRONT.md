@@ -42,10 +42,10 @@ copiada desta página.
   (`:1255`) e `aoAbrir` é hoje `useCallback` com `[abrirConversa]` (`:2016-2021`), então
   não há closure velho.
 - **Por quê:** o handler de chat-event (`App.tsx:663-841`) anexa cada delta ao
-  "último turno assistant" do buffer vivo. `abrirConversa` substitui `turns`
-  (`App.tsx:1246`); trocar no meio do turno faria o handler escrever na história de
+  "último turno assistant" do buffer vivo. `abrirConversa` substitui a lista `turns` com
+  `setTurns` (`App.tsx:1246`); trocar no meio do turno faria o handler escrever na história de
   OUTRA conversa. O núcleo já recusa a troca com o motor ocupado.
-- **Verificação:** leitura do fluxo `ocupado={talking || calling}` (`App.tsx:2241`) →
+- **Verificação:** leitura do fluxo `ocupado={talking || calling}` (`App.tsx:2249`) →
   Chats; `talking` ligado no topo de `submitQuery` (`App.tsx:1773-1803`) e desligado no
   `finally` (`App.tsx:1826`). A guarda usa `talking` (não `calling`): só o turno de chat emite
   deltas para `turns`; uma chamada direta de ferramenta (`calling`) não anexa ao
@@ -80,8 +80,8 @@ copiada desta página.
   A guarda no catch evita que a falha de um pedido já superado acenda a faixa de erro
   quando um refresh mais novo teve sucesso.
 - **Verificação:** leitura de todos os chamadores (`void refresh()` e `await refresh()`,
-  inclusive `RuntimeDialog onChange={refresh}` — `App.tsx:2618`). Todos passam pela
-  mesma função guardada. `useCallback([])` inalterado (`App.tsx:454`); ref estável. tsc OK.
+  inclusive `RuntimeDialog onChange={refresh}` — `App.tsx:2629`). Todos passam pela
+  mesma função guardada. `useCallback([])` inalterado (`App.tsx:461`); ref estável. tsc OK.
 
 ### F4 [MED] `message()` mostrava `"{}"` para um `Error`
 - `src/lib/api.ts:524-530` — trata `string`, depois `Error` (`error.message`), depois

@@ -256,7 +256,7 @@ Comparação explícita, rodada a rodada (**MEDIDO** vs **ALEGADO**):
 | Recalculado numa rodada que **diverge** no meio | — | **15.924 (100 %)**, `recorte_recusado=true` | **MEDIDO: o pré-cache continua literal para re-tentativas** |
 | Saída | 3.023 no laço real | 11 / 108 / 128 por rodada na sonda | **números diferentes, não comparáveis**: a sonda gera 3 rodadas sintéticas, não o laço de 4 rodadas do app |
 
-**O que passou de "medido" para "não mais verdadeiro":** a palavra **"recalculado"**. Os 29.777 **foram** medidos nesta máquina como **contagem de tokens** e continuam valendo como o que **entra** no laço. O que a medição de 2026-11-27 derruba é a afirmação de que isso é **recalculado inteiro a cada rodada**: no caminho ggml, numa rodada de append, **99,87 % do prompt não passou pela placa**. `ffi.rs:228` e `bancada.rs:8` já se autolimitam ("antes do cache de prefixo") e por isso **não estão errados** — estão **desatualizados como retrato do custo atual**, e é assim que devem ser lidos daqui em diante.
+**O que passou de "medido" para "não mais verdadeiro":** a palavra **"recalculado"**. Os 29.777 **foram** medidos nesta máquina como **contagem de tokens** e continuam valendo como o que **entra** no laço. O que a medição de 2026-11-27 derruba é a afirmação de que isso é **recalculado inteiro a cada rodada**: no caminho ggml, numa rodada de append, **99,87 % do prompt não passou pela placa**. `src-tauri/src/ai/ggml/ffi.rs:228` e `bancada.rs:8` já se autolimitam ("antes do cache de prefixo") e por isso **não estão errados** — estão **desatualizados como retrato do custo atual**, e é assim que devem ser lidos daqui em diante.
 
 **O que a medição não autoriza dizer (e o TEC §2.3 já avisava):** transformar isto em "o turno caiu de 29.777 para X tokens" **é extrapolação, não medição**. O laço real tem 4 rodadas, ferramentas reais, e um prompt construído pelo app com template de chat — a sonda usou **texto cru, sem template de chat** (`engine.generate` recebe `ids` do prompt puro, `engine_probe.rs:1667`) e um histórico de um mesmo bloco repetido 81×, que é o jeito do instrumento encher a janela, não a forma do laço. **ALEGADO continua sendo o valor absoluto do laço real.** O que virou MEDIDO é o **mecanismo e a sua magnitude por rodada de append**.
 
@@ -415,7 +415,7 @@ C vs R: None
   logo não há célula além do ponto de retorno. **REFUTADA por construção, e a rota `C` (recorte zero,
   `reaproveitados=0`) reproduz o flip sozinha.**
 - Na rodada 3, que **é** onde o recorte é pedido, a memória recusou (`recusado=true` → `k=0` →
-  `limpar()`, `mod.rs:404-412`) e os dois braços fizeram prefill inteiro **idêntico**: a gate nunca
+  `limpar()`, `src-tauri/src/ai/ggml/mod.rs:439-441`) e os dois braços fizeram prefill inteiro **idêntico**: a gate nunca
   acusou a rodada 3 (`MEDICAO-19` §7, e reproduzido na corrida de confirmação §12.7). Ou seja: a
   rodada com recorte é a única em que os braços **concordam**. É o inverso do que a hipótese #2 previa.
 
@@ -481,8 +481,8 @@ P vs C (só o fatiamento, zero cache): primeiro argmax diferente em None de 109 
 0,30 para 0,42 e o pico foi a 6,117** (contra 2,750 ligado). Desligar a FA não torna o motor
 invariante; só troca **qual** passo fino aparece primeiro nesta trajetória. Logo a FA é um dos botões
 que mexem o arredondamento, **não a causa**. E o `tipo_k`/`type_v` está refutado por código: os campos
-existem na ABI (`ffi.rs:317-318`), **nunca são atribuídos** em lugar nenhum do crate — o único
-`params_contexto` que o app chama escreve `n_ctx` e `flash_attn_type` (`ffi.rs:672-690`). KV em f16
+existem na ABI (`src-tauri/src/ai/ggml/ffi.rs:324-325`), **nunca são atribuídos** em lugar nenhum do crate — o único
+`params_contexto` que o app chama escreve `n_ctx` e `flash_attn_type` (`src-tauri/src/ai/ggml/ffi.rs:716-723`). KV em f16
 padrão da biblioteca nos dois braços. **ALEGADO→confirmado por leitura: não há KV quantizado aqui.**
 
 ### 12.7 A prova sem cache nenhum: rota `P` contra ela mesma
@@ -530,7 +530,7 @@ execuções com contadores idênticos: 15.898 / 108 / Eos contra 15.918 / 128 / 
 
 ### 12.8 O mecanismo, escrito por extenso
 
-1. `passo_interno` fatia o prompt em lotes de `n_batch` (`mod.rs:324`) e o braço A do `prefixo:` **não**
+1. `passo_interno` fatia o prompt em lotes de `n_batch` (`src-tauri/src/ai/ggml/mod.rs:341`) e o braço A do `prefixo:` **não**
    refaz nada disso: ele chama `llama_decode` uma vez por rodada. O braço B refaz o prompt inteiro,
    então o **último lote do braço A cobre 20 posições e o do braço B cobre 1.582**.
 2. Numa placa, um `llama_decode` não é uma função matemática: é um grafo Vulkan com tiling, acumulador
@@ -555,7 +555,7 @@ execuções com contadores idênticos: 15.898 / 108 / Eos contra 15.918 / 128 / 
 | 1 | posição dos 20 tokens recalculados | **REFUTADA** — `15887+11=15898`, posições contíguas e corretas | §12.5, corrida 1 |
 | 2 | células velhas depois do ponto de retorno | **REFUTADA** — na rodada 2 não há recorte (`k == cached.len()`); e a rodada que recorta é a que **concorda** | `src-tauri/src/ai/ggml/mod.rs:420`; §7; corrida 5 |
 | 3 | estado recorrente do híbrido | **REFUTADA como causa** — o Granite denso falha a mesma gate e o mesmo `P×C` | corrida 2a/2b. *Sobrevive como explicação da recusa do `seq_rm` (§9.1), não da divergência* |
-| 4 | flash-attention / tipo de KV | **REFUTADA como causa** — com FA off o desvio mediano é maior (0,42); `tipo_k`/`tipo_v` nunca são atribuídos | corrida 3; `ffi.rs:672-690` |
+| 4 | flash-attention / tipo de KV | **REFUTADA como causa** — com FA off o desvio mediano é maior (0,42); `tipo_k`/`tipo_v` nunca são atribuídos | corrida 3; `src-tauri/src/ai/ggml/ffi.rs:672-690` |
 | — | **não-associatividade do lote (`llama_decode`/ubatch) × margem fina do argmax** | **CONFIRMADA** | corrida 1 (`P×C` passo 52), 2a (`P×C` passo 78), 4 (rota `P` contra ela mesma) |
 
 ### 12.10 O que isto muda na recomendação nº 1 do TEC §7

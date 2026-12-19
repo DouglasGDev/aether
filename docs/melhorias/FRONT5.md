@@ -28,7 +28,7 @@ seria inverter a camada para cima do registro.
 
 - `telas.ts:3` `TelaAjuste` — as treze telas.
 - `telas.ts:28` `SECOES` — as quatro seções do menu, 13 itens.
-- `telas.ts:67` `TELAS` — `SECOES.flatMap(...)`: a mesma lista, em fila, sem
+- `telas.ts:77` `TELAS` — `SECOES.flatMap(...)`: a mesma lista, em fila, sem
   seção. É daqui que a folha do `/` nasce.
 - `AppMenu.tsx:3` importa `SECOES` e `TelaAjuste` de `../lib/telas`; `App.tsx:4`
   importa só o tipo. O menu continua desenhando `SECOES` como desenhava.
@@ -45,7 +45,7 @@ menu. Agora ela deriva (`atalhos.ts:45`) uma porta por tela de `TELAS`, menos
 `grafo`) continuam listadas uma a uma porque cada uma chama uma `Mãos` diferente.
 
 `bancada` fica de fora da derivação porque o nome é da ação de rodar, não da
-tela: `rodarBancada()` entra na mão de `/` em `App.tsx:1627`. A folha da bancada tem
+tela: `rodarBancada()` entra na mão de `/` em `App.tsx:1635`. A folha da bancada tem
 abridor próprio — `setShowBancada` em `App.tsx:1615` — e continua sem nome na barra — quem quer a
 janela aperta o menu; quem aperta `/bancada` quer o botão. Isso é escolha, não
 descuido, e está escrito no comentário de `atalhos.ts:38-43`.

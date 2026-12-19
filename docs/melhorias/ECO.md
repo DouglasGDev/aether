@@ -15,7 +15,7 @@ guarda em `:446-481` (os dois números em `:465-466`, `prefixo_comum` em `:469`,
 `eco` em `:474`, a regra em `:479`) e a fiação no laço do turno em `:1383-1391`.
 Os três testes novos estão em `:2647`, `:2667` e `:2788`, com as asserções em
 `:2653` e `:2833`. Duas chaves novas, uma por língua: `erros.respostaEco`
-(`locales/pt-BR.json:1359` e `locales/en-US.json:1359`). A suíte depois da frente
+(`locales/pt-BR.json:1459` e `locales/en-US.json:1459`). A suíte depois da frente
 é **1.417 passaram, 0 falharam, 34 ignorados** — mais três que antes. A árvore
 fechada tem md5 `73891bf32d245cbed2a4da2955fbbbf9`.
 

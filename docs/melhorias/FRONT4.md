@@ -87,7 +87,7 @@ O campo ganhou `aria-expanded` / `aria-autocomplete="list"` /
 Clique na linha abre a **folha que já existia** (`onAbrirRodada` →
 `setShowBancada(true)`); o × só esconde a linha (`rodadaOculta`, `App.tsx:241`) —
 a medição continua na folha e o próximo `iniciou` faz a linha voltar
-(`App.tsx:498`).
+(`App.tsx:885`).
 
 **Fonte de verdade: uma só.** A linha lê `BancadaRodada` do estado
 `bancada` (`App.tsx:257`), alimentado apenas pelo ouvinte `onBancadaEvent` que já

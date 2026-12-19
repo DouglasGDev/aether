@@ -175,7 +175,7 @@ gerente inteiro (`lib.rs:278`) e o servidor MCP é uma das coisas que ele derrub
 **Correção.** O conjunto de conexões passa a ser do laço, e o laço é esperado:
 
 - `conexoes: tokio::task::JoinSet<()>` criado no topo do `aceitar`
-  (`servidor.rs:430`) e dreno antes de devolver (`servidor.rs:444`);
+  (`servidor.rs:430`) e `drenar` antes de devolver (`servidor.rs:444`);
 - `conectar` (`servidor.rs:451`) registra em vez de soltar: `conexoes.spawn`
   (`servidor.rs:466`). Um erro de aceitação continua sendo um pacote fora do
   lugar, não a morte do servidor: o `let Ok(..) else { return }` dentro do
@@ -932,8 +932,8 @@ chegando crua exatamente como `raw_arg` entrega:
 
 Ou seja: a aspa limpa funciona e o `\"` morre — e não há mão nossa no meio do caminho. Há um
 único ponto de produção que spawninga `cmd` (`local/terminal.rs:231-249`), ele usa `raw_arg`
-desde a leitura anterior, e os outros `Command::new("cmd")` do fonte são fixtures com `argv`
-literal (`ide/problemas.rs:836`, `ai/opencode.rs:3154`). O parser também não inventa barra:
+desde a leitura anterior, e os outros `Command::new("cmd")` do fonte são fixtures com `args`
+literal (`ide/problemas.rs:836`) e `args` em `ai/opencode.rs:3208`. O parser também não inventa barra:
 `parse_argument` (`ai/chat.rs:431`) decodifica JSON quando o valor inteiro é uma string JSON —
 e aí o `\"` vira `"` corretamente — e devolve o texto cru quando não é, cru do jeito que o
 modelo escreveu. As barras vieram do texto do modelo, que escreveu o comando como se ainda
@@ -966,7 +966,7 @@ nomeia as próprias aspas mas não nomeia o defeito da escrita, então a convers
 nenhuma volta dissesse o que mudar. A linha nova entra na montagem de `para_modelo`, depois do
 código de saída (`local/terminal.rs:331-340`): se o processo é Windows, se o código veio
 diferente de zero, e se a linha contém a sequência barra-aspa, acrescenta `erros.comandoAspasEscapadas`
-(`locales/pt-BR.json:1508`, `locales/en-US.json:1508`) — «escreva a aspa sem a barra». As três
+(`locales/pt-BR.json:1523`, `locales/en-US.json:1523`) — «escreva a aspa sem a barra». As três
 condições são a régua: dentro de um `powershell -Command "…\"…\""` a barra é gramática legítima,
 e uma linha que executou bem não tem o que ouvir. Não se retrata a linha antes de executar
 (por quê, logo acima); diz-se o defeito depois, no turno em que ele custou.
@@ -1289,7 +1289,7 @@ guarda fica onde o efeito é decidido:
   para duas entregas simultâneas não passarem ambas pelo «não tem».
 - `src-tauri/src/mcp/execucao.rs:261-298` — o ramo `Ask` pendura por ela; a cópia não ganha cartão, não dispara
   evento, desamarra o próprio `waiter` (`src-tauri/src/mcp/approval.rs:79`) e sai recusada com o veredicto novo `duplicada`
-  (`src-tauri/src/registro.rs:139`, com o nome em 161), que aparece na folha e no filtro da tela.
+  (`src-tauri/src/registro.rs:161`; a variante `Duplicada` está em `src-tauri/src/registro.rs:139`), que aparece na folha e no filtro da tela.
 
 `a_entrega_repetida_nao_abre_segundo_cartao_nem_segunda_escrita` (`mcp/execucao.rs:1121`) segura
 os dois lados da moeda: a cópia é recusada sem abrir ficha nem escrever duas vezes, **e** repetir

@@ -425,7 +425,7 @@ o que não mediu antes (#36), a regra passou a ser o portão:
 - `censo_do_arquivo` (`ai/catalog.rs:514`) — a leitura, `None` para o arquivo que
   ninguém abriu;
 - `censo_medido_de_todo_arquivo_oferecido_e_aberto_pelo_leitor`
-  (`catalog.rs:814`) — cada arquivo do catálogo e dos codificadores tem de ter
+  (`catalog.rs:1238`) — cada arquivo do catálogo e dos codificadores tem de ter
   linha medida, nenhum nome pode se repetir (é a chave), e cada tipo da linha tem
   de ter conta de bloco no leitor. Este teste substituiu o de etiquetas;
 - `granites_sao_executaveis_pelo_caminho_de_cpu` (`catalog.rs:1273`) — a parte que
@@ -488,7 +488,7 @@ BF16 da série não é arquivo único: `BF16/Qwen3.5-35B-A3B-BF16-00001-of-00002
 follow-up 4.
 
 `routable: false` nos três, e a regra passou a estar escrita: `SO_PARA_BAIXAR`
-(`catalog.rs:866`) é a lista de séries sem quant escolhível, cada uma com o
+(`catalog.rs:1293`) é a lista de séries sem quant escolhível, cada uma com o
 motivo, e `every_size_has_a_routable_baseline` confere os dois lados — série nova
 sem escolhível precisa entrar lá com o motivo, e uma série listada que passou a
 ter escolhível tem de sair. O motivo escrito então foi o número: 22 GB de pesos
@@ -606,7 +606,7 @@ distingue 50 de 52; foram **58 janelas offset-a-offset** que reprovaram a 52 (em
 errada pediria 40.894.464). `q6_k` estava em 208 e com 210 batem os arquivos IBM
 que estavam saindo curtos em 163.840 e 409.600 bytes. As duas correções hoje têm
 tripwire em `a_tabela_de_blocos_e_a_medida_e_nao_uma_lista_de_desejos`
-(`cabecalho.rs:601`), que também confere os bpw dos quatro tipos que o candle
+(`cabecalho.rs:625`), que também confere os bpw dos quatro tipos que o candle
 recusava (`iq2_xxs` 2,0625, `iq3_xxs` 3,0625, `iq4_xs` e `mxfp4` 4,25).
 
 **O que ficou de fora, e por quê.** Um tipo só entra com bloco medido em arquivo
@@ -640,7 +640,7 @@ degrau abaixo dela.
 **A troca não muda um número de arquivo que já tinha veredito.** O candle não
 expõe `GgmlDType::from_u32` (é `pub(crate)`), mas `block_size()` e `type_size()`
 são `pub`, e a régua chama os dois: `a_conta_nova_bate_com_a_do_parser_antigo`
-(`cabecalho.rs:1129`) percorre as 23 linhas e, para os **13 tipos que os dois
+(`cabecalho.rs:1153`) percorre as 23 linhas e, para os **13 tipos que os dois
 leitores conhecem**, confere `bloco.elementos == block_size`, `bloco.bytes ==
 type_size` e `Tensor::bytes() ==` a conta antiga, em **9 formas** (1, 31, 32, 33,
 255, 256, 257, 1024 e 4096×4096 — as que não fecham bloco, inclusive). **117
@@ -651,7 +651,7 @@ aqui continuam recusa (9 e 15) estão logo abaixo, com a afirmação de que a co
 antiga daria um número — e é justamente por isso que não dá para confiar nela.
 
 **A mesma identidade, agora no disco.** `o_peso_lido_no_disco_bate_com_o_tamanho_do_arquivo`
-(`cabecalho.rs:1186`) varre os 60 specs do catálogo, abre o que está em
+(`cabecalho.rs:1219`) varre os 60 specs do catálogo, abre o que está em
 `%LOCALAPPDATA%\ai.aether.core\models` **com o tamanho publicado inteiro** (um
 `.part` não fecha por definição, então não entra) e confere
 `inicio_dos_dados + Σ fichas == tamanho do arquivo` e `pesos() == Σ`. Rodado
@@ -700,7 +700,7 @@ leitura feita onze vezes, e ela é o que autoriza as linhas do catálogo.
 No código, o que mudou: `SHA256_QWEN35_35B_A3B_GGUF` passou de 3 para **14**
 linhas (`catalog.rs:338`), `CENSO` de 49 para **60** (`:449`), `CATALOG` de 47
 para **58** (`:526`) com os onze `qwen35moe!` (`:204`), e a constante `DA_FICHA`
-— os 15 nomes copiados do candle — **saiu**: o gate (`catalog.rs:1258`) agora
+— os 15 nomes copiados do candle — **saiu**: o gate de `numero_do_nome` (`catalog.rs:1258`) agora
 pergunta `cabecalho::numero_do_nome(tipo)`, que é a tabela medida, não a lista de
 outro programa. O motivo de `routable: false` na série também foi reescrito em
 `SO_PARA_BAIXAR` (`catalog.rs:1293-1296`): não é mais "22 GB não cabem numa placa",
@@ -877,7 +877,7 @@ pode ser chamado de medida. A sonda continua imprimindo o delta, mas ao lado das
 duas leituras que o produzem (`livre {} → {}`), para que ele se descreva sozinho
 como o que é: uma diferença entre duas contas do estado da placa inteira, e não
 uma medição do nosso processo. Está registrado no doc-comment de `alojamento()`
-(`bin/engine_probe.rs:234-247`).
+(`bin/engine_probe.rs:266-278`).
 
 Há um corolário que ainda não tem instrumento: o `livre` que o **aplicativo** vê
 antes de carregar é essa mesma leitura, feita por um processo que ainda não alocou

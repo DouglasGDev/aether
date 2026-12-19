@@ -125,7 +125,7 @@ Base factual local (não é web): `src-tauri/vendor/README.md` prende o motor à
 |---|---|---|---|
 | 1.1 Coop-matrix Vulkan | build do vendor já é Vulkan; controle fino não visível no header | não (só RX 7900-class, qualitativo) | medir primeiro |
 | 1.2 nag / MMNG | não encontrei | **não achei fonte** | descartar |
-| 1.3 Flash-attention Vulkan | **sim** — `llama.h:193`, já usado em `ffi.rs:656/678/705` | alegado, discordante | adotar/confirmar + medir |
+| 1.3 Flash-attention Vulkan | **sim** — `llama.h:193`, já usado em `src-tauri/src/ai/ggml/ffi.rs:656/678/705` | alegado, discordante | adotar/confirmar + medir |
 | 1.4 int8 / w8a8 | não visto em `llama.h` | não | descartar |
 | 1.5 `--n-cpu-moe` | só o equivalente `moe_cache_size`/`moe_cache_cpu_share` `[EXPERIMENTAL]` (`llama.h:408-409`) | não, e há TDR na 9060 XT | descartar hoje (peso denso) |
 | 1.6 `--numa` | não é superfície FFI | n/a | descartar (NUMA único) |

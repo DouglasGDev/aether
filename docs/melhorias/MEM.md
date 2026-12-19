@@ -27,12 +27,12 @@ O defeito: uma conversa cortada pelo teto LIMITE_TRECHOS no meio do laço era
 salva no índice com a prova COMPLETA. conversa_vista então a marcava como lida
 para sempre, e os trechos que faltaram nunca voltavam a ser indexados.
 
-- src-tauri/src/ai/memoria.rs:1275 substituir_conversa ganhou o quarto parâmetro truncada: bool (:1280); a
-  FichaConversa guarda truncada (src-tauri/src/ai/memoria.rs:549, com #[serde(default)] em :548) para o
-  índice antigo no disco continuar lendo, e a escrita da ficha está em :1300.
-- O scan de custódia (src-tauri/src/ai/memoria.rs:3195, com `total_lidas` em :3228) passa truncada = prontas.len()
-  < total_lidas (:3242): só o que coube inteiro é marcado visto.
-- O caminho de leitura agora exige !truncada junto da prova, então a conversa
+- src-tauri/src/ai/memoria.rs:1278 `substituir_conversa` ganhou o quarto parâmetro `truncada: bool` (:1283); a
+  `FichaConversa` guarda `truncada` (src-tauri/src/ai/memoria.rs:552, com #[serde(default)] em :551) para o
+  índice antigo no disco continuar lendo, e a escrita da ficha está em :1299.
+- O scan de custódia (src-tauri/src/ai/memoria.rs:3229, com `total_lidas` em :3262) marca `truncada` como
+    `prontas.len() < total_lidas` (:3276): só o que coube inteiro é marcado visto.
+- O caminho de leitura exige `!ficha.truncada` (src-tauri/src/ai/memoria.rs:947) junto da prova em `conversa_vista` (src-tauri/src/ai/memoria.rs:943), então a conversa
   truncada volta a ser trabalho no próximo turno.
 
 Reparações de teste: os cinco sítios de teste que ainda chamavam
@@ -44,14 +44,14 @@ conversas completas) para destravar a compilação do gate central.
 O defeito: no carregar, a checagem blob.len() == trechos.len() * dimensao * 4 era
 multiplicação sem checagem. Em release um dimensao danificado no cabeçalho fazia
 o produto embrulhar até casar com um blob curto, o índice carregava torto, e a
-fatia vetores[inicio..inicio+dimensao] (src-tauri/src/ai/memoria.rs:1173, 1356) entrava em pânico
+fatia `vetores[inicio..inicio+dimensao]` (src-tauri/src/ai/memoria.rs:1176, 1359) entrava em pânico
 OOB mais tarde, por exemplo via revogar.
 
-- src-tauri/src/ai/memoria.rs:2013 a conta virou uma cadeia checked_mul; overflow ou tamanho que
+- src-tauri/src/ai/memoria.rs:2016 a conta virou uma cadeia `checked_mul`; overflow ou tamanho que
   não bate devolve None — o mesmo caminho honesto de um índice que não bate
   consigo mesmo (indexar de novo).
 - Vermelho-primeiro: uma_dimensao_que_estoura_a_conta_nao_carrega
-  (src-tauri/src/ai/memoria.rs:4054) — grava um índice de três peças, mente uma dimensão gigante
+  (src-tauri/src/ai/memoria.rs:4104) — grava um índice de três peças, mente uma dimensão gigante
   (1 << 62) com blob vazio (a colisão que embrulhava para zero) e exige None.
 
 ## FEITO — M1 [HIGH] estado() não congela a UI durante a varredura
@@ -152,7 +152,7 @@ some o histórico inteiro, sem erro nenhum.
   arquivo da conversa.
 
 Vermelho-primeiro: `um_sumario_corrompido_nao_apaga_as_conversas`
-(conversas.rs:924) grava uma conversa, pisa só no `indice.json` com `b"{"` e
+(src-tauri/src/conversas.rs:1202) grava uma conversa, pisa só no `indice.json` com `b"{"` e
 exige que a reabertura liste a conversa, com o título certo, e que `abrir`
 devolva o histórico do arquivo.
 
@@ -174,7 +174,7 @@ turno.
   determinístico.
 
 Vermelho-primeiro: `renomear_e_gravar_concorrentes_nao_se_atropelam`
-(conversas.rs:944) — 150 rodadas, cada uma semeando a conversa e soltando um
+(src-tauri/src/conversas.rs:1222) — 150 rodadas, cada uma semeando a conversa e soltando um
 `renomear` e um `gravar` no mesmo id por `Barrier`, exigindo os dois efeitos no
 arquivo final. Verde: 0 perdidas. Vermelho medido com o lock de volta só no
 sumário: as 150 rodadas perderam efeito, e o sintoma foi pior que o previsto —

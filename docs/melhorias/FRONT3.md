@@ -107,7 +107,7 @@ mudar o desenho de nenhum:
 - `mostrar` (`:162`) — o número na linha do rótulo quando o cursor não anda
   sobre ele. A janela de contexto sobe por degraus: o `value` do cursor é o
   índice, o que a pessoa lê é `ajustes.contexto`
-  (`GeracaoDialog.tsx:262-264`, `mostrar={ajustes.contexto}` com
+  (`GeracaoDialog.tsx:282-284`, `mostrar={ajustes.contexto}` com
   `valor={degrauAtual}`).
 - `extra` (`:124`, usado em `GeracaoDialog.tsx:290`) — o chip "janela inteira"
   e o botão que a usa. **Com `extra` o invólucro deixa de ser `<label>` e passa

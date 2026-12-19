@@ -100,7 +100,7 @@ allowlist que o usuário edita deixa de ser allowlist.
 
 Os dois são terceiros e nada aqui verifica o que eles respondem; por isso o
 cartão diz de onde os bytes vieram (item 7). `a_lista_de_hosts_e_a_que_o_codigo_usa`
-(`web.rs:2030`) amarra a lista exibida no cartão à lista usada no código, e
+(`web.rs:2043`) amarra a lista exibida no cartão à lista usada no código, e
 `o_limite_do_pedido_e_o_teto_da_ferramenta` (`web.rs:1858`) confere que o limite
 pedido vira `gsrlimit` no pedido.
 
@@ -178,7 +178,7 @@ todos os outros arquivos do aplicativo.
   `buscar_na`, que recusa antes de ler argumento — chamada em `web.rs:941`, a recusa nas `:958-960`).
   `a_rede_explicitamente_desligada_recusa_a_ferramenta` (`web.rs:2055`) e
   `chamar_a_rede_pelo_nome_com_a_porta_desligada_devolve_a_recusa`
-  (`local/mod.rs:529`) conferem as duas últimas;
+  (`local/mod.rs:726`) conferem as duas últimas;
   `a_rede_ligada_e_a_unica_escolha_que_tira_ferramenta_do_catalogo`
   (`local/mod.rs:667`) confere 32 → 34 e que a diferença são as duas
   ferramentas web.

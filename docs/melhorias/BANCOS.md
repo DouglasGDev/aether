@@ -1293,7 +1293,7 @@ morrendo. A alternativa escrita em SQL (`select pg_cancel_backend(pid)`) precisa
 de uma segunda conexão viva e de um pid lido a mão — o que o `CancelToken` já traz.
 
 **MySQL — o motorista não tem nada.** `mysql_async` 0.35.1 não tem API de
-cancelamento; tem `Conn::id()` (conn/mod.rs:195), lido na abertura, e a alça abre
+cancelamento; tem o identificador da conexão (`Conn::id()` do crate, lido na abertura), e a alça abre
 uma conexão nova só para escrever `KILL QUERY <id>` com cinco segundos de teto. O
 `KILL QUERY` derruba o statement e deixa a sessão de pé, que é o que se quer: a
 conexão do turno já foi abandonada pelo cliente, mas o servidor para de trabalhar.

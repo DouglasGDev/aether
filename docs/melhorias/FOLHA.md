@@ -269,7 +269,7 @@ momento, hoje `:2439` com as quatro linhas da guarda dentro.
 Mecanismo provado em vez de invocado. O `pasta(nome)` daquele módulo montava
 `aether-provedores-{pid}-{nome}` e fazia `create_dir_all` **sem tirar o arquivo do
 caminho** — o único dos oito auxiliares de *scratch* do crate que não o fazia (os outros
-sete, em `adaptadores.rs:527`, `base.rs:508`, `catalog.rs:1564`, `compactacao.rs:317`,
+sete, em `adaptadores.rs:527`, `src-tauri/src/ai/base.rs:508`, `catalog.rs:1564`, `compactacao.rs:317`,
 `download.rs:1274`, `instalador.rs:565` e `src-tauri/src/registro.rs:1304`, removem primeiro;
 `derrame.rs:317` chama `limpar` no início de cada teste). Como o pid é reentregue quando um
 processo morre, uma corrida pode herdar o `provedores.json` que a anterior deixou ali. Para

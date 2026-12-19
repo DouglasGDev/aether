@@ -40,8 +40,8 @@ e a lista de conversas a esse lugar. As três regras que sustentam isto:
    chave e abre normal — é o que `uma_conversa_de_antes_da_pasta_abre_e_ainda_recebe_uma`
    (`:722`) segura.
 2. **Abrir um projeto é conceder, seguir a conversa não concede nada.** As duas
-   intenções entram por `abrir_pasta` com uma `Abertura`
-   ([`commands.rs:3365`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L3365)) e
+   intenções entram por `abrir_pasta` (`commands.rs:3889`) com uma `Abertura`
+   ([`commands.rs:3839`](file:///C:/Aether%20AI/src-tauri/src/commands.rs#L3839)) e
    é ela que decide se a pasta entra no `pastas.json` junto.
 3. **O fonte do aplicativo nunca é projeto.** A guarda antiga deixava abrir e
    marcava cada aba como somente-leitura; o que isso produziu foi medido — a
@@ -116,7 +116,7 @@ antiga acordaria a IDE na própria casa do Aether.
   (`conversas.pasta`), e some quando a conversa não tem lugar — `pasta()` (`:46`) é
   o basename, `null` é "sem pasta".
 - **O aviso de que a lista mudou.** `abrirProjeto` chama `onPasta()`
-  ([`Ide.tsx:581`](file:///C:/Aether%20AI/src/components/Ide.tsx#L581)) depois do
+  ([`Ide.tsx:723`](file:///C:/Aether%20AI/src/components/Ide.tsx#L723)) depois do
   `ide_abrir` bem-sucedido, e o App relê só as conversas
   ([`App.tsx:2009`](file:///C:/Aether%20AI/src/App.tsx#L2009)), preservando a
   conversa da tela. **Isto nasceu de medir, não de prever**: sem o aviso a janela

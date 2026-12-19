@@ -22,7 +22,7 @@ fora, feita depois do lote.
 `Embutidor::novo` chamava `ggml.params_modelo(ffi::CAMADAS_NA_GPU)` — o sentinela
 do llama.cpp para "todas as camadas" — com o comentário de que "o embutidor vai
 inteiro para a placa: são dezenas de megabytes, e a conta de dividir é do LLM,
-não dele" (mod.rs:511-514 na HEAD). O veredito medido já existia para o LLM
+não dele" (as linhas 511-514 da HEAD). O veredito medido já existia para o LLM
 (`engine.rs:514-517` usa `alojamento::despacho`, com `CAMADAS_NA_GPU` apenas como
 saída de "não houve medida"). O codificador não passava por nada disso: o número
 era uma prescrição do arquivo, e a frase "dezenas de megabytes" nunca foi lida do
@@ -100,14 +100,14 @@ HEAD:src-tauri/src/ai/ggml/mod.rs:413:        self.ggml.versao()
 
 O único chamador de `.versao()` no crate inteiro era o corpo de `Motor::versao`,
 que é o outro lado do par. `llama_version` aparecia só no registro do símbolo
-(`ffi.rs:309` na HEAD) e no cabeçalho vendorizado. Nada em `engine.rs`,
+(a linha 309 da HEAD) e no cabeçalho vendorizado. Nada em `engine.rs`,
 `state.rs`, `commands.rs`, `bancada.rs`, `memoria.rs` ou `src/bin/engine_probe.rs`
 lê a versão da biblioteca; a interface (`src/`) não chama Rust diretamente.
 
 Liguei a um consumidor? Não, e o motivo é de posse, não de gosto: o lugar onde o
 usuário vê a carga do motor é `Acelerador` (`engine.rs:372-401`) no caminho de
-conversa e `InfoMotor` → `Estado` (`memoria.rs:1537-1543`, `memoria.rs:1483-1516`)
-no caminho de memória. Os três arquivos estão fora da minha posse neste lote, e a
+conversa e `InfoMotor` (`src-tauri/src/ai/memoria.rs:2540-2551`); no caminho de memória ela vira
+`Estado` (`src-tauri/src/ai/memoria.rs:2457-2497`). Os três arquivos estão fora da minha posse neste lote, e a
 regra do task é não tocar neles. Sem um consumidor dentro de `ai/ggml/`, a
 alternativa honesta era remover. Feito:
 
@@ -129,7 +129,7 @@ DLL. Se a versão da biblioteca um dia aparecer na tela, o caminho está em
 
 ## A8 — o pino das DLLs devolve o erro do carregador
 
-O `expect` de `ffi.rs:269-271` na HEAD (`"llama.dll já abriu nesta chamada"`) não
+O `expect` das linhas 269-271 da HEAD (`"llama.dll já abriu nesta chamada"`) não
 estava protegendo um `Mutex`: estava dentro do fechamento de um
 `OnceLock::get_or_init`. Isso piora o defeito em vez de atenuá-lo:
 
@@ -140,7 +140,7 @@ estava protegendo um `Mutex`: estava dentro do fechamento de um
    ("OnceLock instance failed to initialize"), e a falha transitória do
    carregador vira um motor quebrado até o fim da sessão.
 
-O que o guard protege, lido do próprio módulo (ffi.rs:246-260): manter os três
+O que o guard protege, lido do próprio módulo (src-tauri/src/ai/ggml/ffi.rs:501-505): manter os três
 mapeamentos acima de zero para que o `set_terminate` pendurado pela
 `ggml-base.dll` da release b12387 nunca aponte para código descarregado
 (ggml-org/llama.cpp#15752, `0xC0000409`). Estado envenenado não existe aqui — o
@@ -150,14 +150,14 @@ zero. Logo, `into_inner` não tem o que consertar: o que a realidade permite é
 
 Feito:
 
-- `ffi.rs:262-301` — `segurar_no_processo` devolve `Result<(), String>`. Sai de
+- `src-tauri/src/ai/ggml/ffi.rs:495-498` — `segurar_no_processo` devolve `Result<(), String>`. Sai de
   dentro de `get_or_init`: abre as três bibliotecas, devolve o erro com a chave
   existente `erros.motorDllNaoAbriu` (mesmo texto que `Ggml::abrir` já usa para o
   mesmo evento, com `pino de {rotulo}: {erro}` no `{detalhe}`) e só faz
   `PIN.set(pin)` no fim. `set` não panic, então o `OnceLock` nunca entra em
   estado de inicialização falhada. Atalho no topo (`PIN.get().is_some()`) preserva
   o comportamento de antes: prendido uma vez, nada reabre.
-- `ffi.rs:329-341` — em `Ggml::abrir`, se o pino falhar os três handles da própria
+- `src-tauri/src/ai/ggml/ffi.rs:560-590` — em `Ggml::abrir`, se o pino falhar os três handles da própria
   chamada são esquecidos (`std::mem::forget`) antes do `return Err(motivo)`. Sem
   isso, o caminho de erro que eu mesmo acabei de criar descarregaria os módulos
   que o pino existe para nunca descarregar: o `Drop` dos três `Library` levaria o
@@ -165,8 +165,8 @@ Feito:
   com `0xC0000409` — o defeito original reintrozuído pela correção. O erro real
   vai para a tela e o estado segura continua seguro.
 
-Vermelho-primeiro: `prender_dlls_devolve_o_motivo_e_nao_envenena_o_processo`
-(`ffi.rs:748-789`). Rodado contra o corpo antigo (mesma assinatura, mesmo
+Vermelho-primeiro: `prender_dlls_recusadas_devolve_o_motivo_do_carregador_sem_panico`
+(`src-tauri/src/ai/ggml/ffi.rs:1148-1180`). Rodado contra o corpo antigo (mesma assinatura, mesmo
 `get_or_init` + `expect` de antes) ele falha com o pânico medido; contra o corpo
 novo passa, e a segunda chamada devolve o erro do carregador de novo em vez de
 panicar. Comandos e saídas em *Medições do lote*.
@@ -196,12 +196,12 @@ novo:
 
 - `Despacho` entra para o serde com o mesmo camelCase do resto
   (`src-tauri/src/ai/ggml/mod.rs:584`);
-- `InfoMotor` ganha `despacho: Despacho` (`memoria.rs:1552`), copiado de
+- `InfoMotor` ganha `despacho: Despacho` (`src-tauri/src/ai/memoria.rs:2550`), copiado de
   `c.embutidor.despacho` no mesmo bloco que já copia o dispositivo, no instante
-  da carga (`memoria.rs:1762`) — a ordem `carregado` → `info_motor` do task #40
+  da carga (`src-tauri/src/ai/memoria.rs:2464`) — a ordem `carregado` → `info_motor` do task #40
   está preservada, porque a cópia continua dentro do `if let Some(c)`;
-- `Estado` ganha `despacho: Option<Despacho>` (`memoria.rs:1514`), lido do
-  espelho (`memoria.rs:2112`) e nunca do lock do motor — a lição de #40 continua
+- `Estado` ganha `despacho: Option<Despacho>` (`src-tauri/src/ai/memoria.rs:2497`), lido do
+  espelho (`src-tauri/src/ai/memoria.rs:2112`) e nunca do lock do motor — a lição de #40 continua
   valendo: `estado()` não espera a varredura;
 - a frente espelha o contrato: `Despacho` em `types.ts:430`, `despacho` em
   `EstadoMemoria` (`types.ts:1342`);
@@ -214,7 +214,7 @@ novo:
 - `MemoriaDialog.tsx:296-300` mostra o chip ao lado do de dispositivo: veredito
   lido → a frase de sempre; veredito ausente → o motivo do núcleo, com o ícone de
   aviso e a classe `memoria-chip aviso` que o `AdaptadoresDialog.tsx:235` já usa
-  para "aparece, mas não se faz de capacidade" (`styles.css:4135`).
+  para "aparece, mas não se faz de capacidade" (`styles.css:4863`).
 
 Nenhuma chave de i18n nova, nenhum texto inventado: quando a conta não pôde ser
 feita a tela repete o erro real que `alojamento::fichar` devolveu, já traduzido
@@ -222,7 +222,7 @@ pelas chaves do próprio parser.
 
 **Medido.** Vermelho desta vez é compilação, não asserção: sem o campo não havia
 o que conferir, e o teste novo (`o_despacho_do_codificador_aparece_no_estado`,
-`memoria.rs:2591`) não existia antes dele. O que o teste confere, agora:
+`src-tauri/src/ai/memoria.rs:2591`) não existia antes dele. O que o teste confere, agora:
 
 - carga nenhuma → `despacho` é `None`, e a tela não tem o que inventar;
 - o espelho escrito com um `Dividida` de 10 de 24 camadas → o `estado()` devolve
@@ -239,7 +239,7 @@ falharam, finished in 0.41 s**; `cargo test --lib` → **560 passaram, 0 falhara
 `npm run build` → **OK, `✓ built in 182 ms`**, sem aviso de chunk.
 
 **ALEGADO, não medido aqui:** (1) a linha que copia o despacho na carga
-(`memoria.rs:1762`) só roda quando um codificador entra na memória — pesos,
+(`src-tauri/src/ai/memoria.rs:1762`) só roda quando um codificador entra na memória — pesos,
 `llama.dll` e placa, tudo proibido nesta passagem; o que está provado é o trecho
 espelho → estado → JSON, e a cópia é leitura de código. (2) O chip nunca foi visto
 num navegador: sem abrir o aplicativo não há render. O que se sabe dele é o CSS
@@ -334,7 +334,7 @@ pointer but is not marked `unsafe`
 - `cargo check --lib`: **zero** avisos.
 - Braço de mutação **M-U1** (`scratch/muta-unsafe.py`, corrida em
   `scratch/muta-unsafe.log`): apagar a linha `# Segurança` de `dimensao_do_vetor`
-  deixa o guarda **vermelho** citando `ffi.rs:783 pub unsafe fn
+  deixa o guarda **vermelho** citando `src-tauri/src/ai/ggml/ffi.rs:783 pub unsafe fn
   dimensao_do_vetor(&self, modelo: *const c_void) -> usize {`, e a volta é
   byte-idêntica — sha256 `b8ba67b7668fee5f8355832213f7689f69b4ddabafc8fc16a599e11e72c14d55`
   antes e depois.
@@ -393,9 +393,9 @@ pointer but is not marked `unsafe`
   DLLs e chama `llama_backend_init`, que enumera as placas Vulkan: é tocar a GPU,
   então nenhum teste deste lote a chama. As `Capacidade` dos testes de decisão são
   entradas injetadas, marcadas como tal, e o `total: 16 GiB` é o da máquina de
-  referência já usada nos testes existentes deste arquivo (mod.rs:634 na HEAD).
+  referência já usada nos testes existentes deste arquivo (a linha 634 da HEAD).
 - **O caminho de erro do pino com DLLs reais** (`mem::forget` em
-  `ffi.rs:329-341`) não é exercitável sem as três bibliotecas em disco: o teste
+  `src-tauri/src/ai/ggml/ffi.rs:582-590`) não é exercitável sem as três bibliotecas em disco: o teste
   usa um caminho que não existe, que é como se obtém o erro real do
   `LoadLibraryW` sem mapear módulo nenhum. A ramificação do esquecimento em si
   continua não executada — ela exige que o carregador recuse um módulo que acabou
@@ -417,7 +417,7 @@ motivo do pino; o motivo do codificador sem ficha é o texto que o próprio
 
 1. ~~**`src/ai/memoria.rs` 1537 (`struct InfoMotor`) e 1483 (`struct Estado`)**~~
    — **fechado pelo maintainer**, na seção "#39 (continuação)" acima. Hoje o
-   `InfoMotor` está em `memoria.rs:2540`, e o `Estado` em 2457. Os campos vieram como um
+   `InfoMotor` está em `src-tauri/src/ai/memoria.rs:2540`, e o `Estado` em 2457. Os campos vieram como um
    `Despacho` inteiro (`Option<Despacho>` no `Estado`), não como
    `previsto` + `motivo` soltos: é a mesma estrutura que o núcleo já calcula, e a
    frente não precisa de duas declarações para uma coisa só. Nenhuma chave nova.
@@ -426,7 +426,7 @@ motivo do pino; o motivo do codificador sem ficha é o texto que o próprio
    campo próprio, e o `erro` da tela de memória continua sendo só o da varredura.
    Misturar os dois faria uma recusa de placa parecer falha de índice.
 3. **Versão da biblioteca na tela** — se a opção ligada do A9 for desejada, o
-   lugar é `Acelerador` (engine.rs:372) e `InfoMotor` (memoria.rs:1537), com o
+   lugar é `Acelerador` (`src-tauri/src/ai/engine.rs:372`). É `InfoMotor` (`src-tauri/src/ai/memoria.rs:2540`), com o
    `llama_version` voltando como campo de `Ggml`. Eu removi porque, sem esses dois
    edits, ele seria dead code de novo.
 4. **`engine.rs:391-394`** — o caminho do LLM continua escolhendo o device com

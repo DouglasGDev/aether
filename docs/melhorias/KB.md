@@ -35,49 +35,49 @@ codificador instalado.
 ## 1. A loja: `base/` é a verdade, e o arquivo carrega a decisão
 
 `ai/base.rs` não tem banco, não tem índice lateral, não tem arquivo de
-metadados ao lado do `.md`. A nota É o arquivo: `PASTA = "base"` (`base.rs:45`),
-`EXTENSAO = "md"` (`base.rs:50`), e o que decide se ela entra em todo turno é
-uma linha dentro dele — `FIXADA = "<!-- aether:fixada -->"` (`base.rs:56`). Um
+metadados ao lado do `.md`. A nota É o arquivo: `PASTA = "base"` (`src-tauri/src/ai/base.rs:45`),
+`EXTENSAO = "md"` (`src-tauri/src/ai/base.rs:50`), e o que decide se ela entra em todo turno é
+uma linha dentro dele — `FIXADA = "<!-- aether:fixada -->"` (`src-tauri/src/ai/base.rs:56`). Um
 estado gravado em dois lugares é dois estados que um dia divergem; aqui a
 divergência é impossível por construção, e `fixar_e_solta_mora_no_arquivo_e_nao_em_lugar_nenhum_outro`
-(`base.rs:620`) confere isso lendo o bytes do disco, não a struct.
+(`src-tauri/src/ai/base.rs:620`) confere isso lendo o bytes do disco, não a struct.
 
 As regras que o fonte aplica, cada uma com o teste que a pinça:
 
 | regra | onde | teste |
 | --- | --- | --- |
-| o id vem do título, sem acento, em minúsculo, com hífens | `slug` `base.rs:163` | `o_slug_e_minusculo_sem_acento_e_com_hifens` |
+| o id vem do título, sem acento, em minúsculo, com hífens | `slug` `src-tauri/src/ai/base.rs:163` | `o_slug_e_minusculo_sem_acento_e_com_hifens` |
 | título que não gera slug não gera arquivo sem nome | `slug` | `um_slug_vazio_nao_produz_arquivo_sem_nome` |
-| o id dito pelo modelo não vira caminho fora da pasta | `conferir_id` `base.rs:209` | `um_id_do_modelo_nao_vira_caminho_de_fora_da_pasta` |
-| pasta ausente é base vazia, não erro | `ids` `base.rs:309` | `uma_pasta_que_nao_existe_e_uma_base_vazia_e_nao_um_erro` |
-| título em branco não escreve | `escrever` `base.rs:394` | `titulo_vazio_nao_cria_arquivo` |
+| o id dito pelo modelo não vira caminho fora da pasta | `conferir_id` `src-tauri/src/ai/base.rs:209` | `um_id_do_modelo_nao_vira_caminho_de_fora_da_pasta` |
+| pasta ausente é base vazia, não erro | `ids` `src-tauri/src/ai/base.rs:309` | `uma_pasta_que_nao_existe_e_uma_base_vazia_e_nao_um_erro` |
+| título em branco não escreve | `escrever` `src-tauri/src/ai/base.rs:394` | `titulo_vazio_nao_cria_arquivo` |
 | colisão de título ganha sufixo — e só quando colide | `escrever` | `a_colisao_de_titulo_ganha_sufixo_e_nao_por_nada_no_lugar` |
 | reescrever pelo id é a mesma nota, com título novo | `escrever` | `escrever_de_novo_com_o_id_mantem_a_nota_e_troca_o_titulo` |
-| um `.md` largado à mão na pasta é adotado como nota | `nota_de` `base.rs:262` | `um_md_largado_a_mao_na_pasta_e_adoptado_como_nota` |
-| a lista ordena pela nota mais mexida | `listar` `base.rs:336` | `a_lista_ve_primeiro_a_nota_mais_mexida` |
+| um `.md` largado à mão na pasta é adotado como nota | `nota_de` `src-tauri/src/ai/base.rs:262` | `um_md_largado_a_mao_na_pasta_e_adoptado_como_nota` |
+| a lista ordena pela nota mais mexida | `listar` `src-tauri/src/ai/base.rs:336` | `a_lista_ve_primeiro_a_nota_mais_mexida` |
 | nota de corpo vazio continua na lista | `listar` | `uma_nota_de_corpo_vazio_continua_na_lista` |
-| apagar um id que não existe diz qual id | `apagar` `base.rs:461` | `apagar_um_id_que_nao_existe_diz_qual_e_o_id` |
+| apagar um id que não existe diz qual id | `apagar` `src-tauri/src/ai/base.rs:461` | `apagar_um_id_que_nao_existe_diz_qual_e_o_id` |
 | escrever sem falar de presa não mexe na decisão | `escrever` | `escrever_sem_dizer_de_fixar_nao_mexe_na_decisao` |
-| o que se devolve é o que o disco respondeu depois | `Registro` `base.rs:116` | `a_escrita_devolve_os_bytes_e_as_linhas_que_o_disco_respondeu` |
+| o que se devolve é o que o disco respondeu depois | `Registro` `src-tauri/src/ai/base.rs:116` | `a_escrita_devolve_os_bytes_e_as_linhas_que_o_disco_respondeu` |
 
-O corpo tem teto (`CORPO_MAX_BYTES = 1_048_576`, `base.rs:64`) e a escrita é
-atômica no padrão da casa: `.md.tmp` e `rename` (`gravar`, `base.rs:449`), com
+O corpo tem teto (`CORPO_MAX_BYTES = 1_048_576`, `src-tauri/src/ai/base.rs:64`) e a escrita é
+atômica no padrão da casa: `.md.tmp` e `rename` (`gravar`, `src-tauri/src/ai/base.rs:449`), com
 `base.erro.escreverTemporario` nomeando o meio do caminho que falhou.
 
 ## 2. A terceira fonte: a nota não empresta a política de ninguém
 
-`Fonte::Documento` (`memoria.rs:282`) entrou ao lado de `Arquivo` e `Conversa`, e
-`Origem::Fixada` (`memoria.rs:255`, `#[serde(rename_all = "lowercase")]` →
+`Fonte::Documento` (`src-tauri/src/ai/memoria.rs:402`) entrou ao lado de `Arquivo` e `Conversa`, e
+`Origem::Fixada` (`src-tauri/src/ai/memoria.rs:375`, `#[serde(rename_all = "lowercase")]` →
 "fixada" no fio) ao lado de `vetorial`, `lexica` e `ambas`. O ponto do doc é
 outro: **cada fonte tem a sua trava, e nenhuma delas manda nas outras duas**.
 
-`Busca.documentos: &'a [String]` (`memoria.rs:559`) é a lista de ids que a
-terceira fonte obedece, e quem a enche é `procurar` (`memoria.rs:2094`), lendo o
-disco dentro da chamada (`base::ids` em `memoria.rs:2096`) — o mesmo desenho de
-`raizes` para arquivos e `ignorar` para conversas. `buscar` (`memoria.rs:2322`)
+`Busca.documentos: &'a [String]` (`src-tauri/src/ai/memoria.rs:761`) é a lista de ids que a
+terceira fonte obedece, e quem a enche é `buscar` (`src-tauri/src/ai/memoria.rs:3285`), lendo o
+disco dentro da chamada (`base::ids` em `src-tauri/src/ai/memoria.rs:3286`). É o mesmo desenho de
+`raizes` para arquivos e `ignorar` para conversas. `buscar_com_notas` (`src-tauri/src/ai/memoria.rs:3292`)
 passa `documentos: &[]` e o comentário no local diz por quê: quem responde pela
-lista é `procurar`. A regra por fonte mora no `match` de `pode`
-(`memoria.rs:1076-1090`):
+lista é quem chama. A regra por fonte mora no `match` de `liberados`
+(`src-tauri/src/ai/memoria.rs:1339`):
 
 ```rust
 Fonte::Arquivo => concedida(&trecho.arquivo, raizes),
@@ -96,24 +96,24 @@ Fonte::Documento => busca
 Ter a lista lida no disco, e não guardada na memória, é o que faz apagar o `.md`
 por fora tirar a nota da resposta na chamada seguinte — sem pedir nada a ninguém.
 O índice continua com a peça (`apagar_o_md_por_fora_tira_a_nota_da_resposta_sem_tocar_no_indice`,
-`memoria.rs:3911`): esconder da resposta não é apagar a memória.
+`src-tauri/src/ai/memoria.rs:3911`): esconder da resposta não é apagar a memória.
 
 A memória do que foi indexado é a `FichaDocumento{titulo, atualizada, fixada,
-prova, truncada}`, uma por nota (`Indice::documentos` `memoria.rs:805`,
+prova, truncada}`, uma por nota (`Indice::documentos` `src-tauri/src/ai/memoria.rs:1011`,
 `fixadas` `:812`, `nota_vista` `:818`, `notas_pendentes` `:827`, `reter_notas`
 `:842`, `substituir_documento` `:861`, `pecas_fixadas` `:899`,
 `esquecer_documento` `:797`). A prova é `{bytes: nota.para_indexar().len(),
-modificado: nota.atualizado}` (`prova_da_nota`, `memoria.rs:596`), e o título
+modificado: nota.atualizado}` (`prova_da_nota`, `src-tauri/src/ai/memoria.rs:798`), e o título
 está dentro do texto medido porque **o título também é indexado** —
-`mudar_o_titulo_e_mudar_a_nota_porque_o_titulo_tambem_indexa` (`memoria.rs:4969`)
+`mudar_o_titulo_e_mudar_a_nota_porque_o_titulo_tambem_indexa` (`src-tauri/src/ai/memoria.rs:4969`)
 confere que a troca de título rejeita a prova antiga e manda a nota de volta para
 a fila.
 
-O reindexar apaga antes de inserir (`substituir_documento`, `memoria.rs:868`),
+O reindexar apaga antes de inserir (`substituir_documento`, `src-tauri/src/ai/memoria.rs:1067`),
 então a nota reescrita não deixa peça órfã no chão (`reescrever_a_nota_troca_as_pecas_delas_e_nao_deixa_orfa`,
-`memoria.rs:3846`). E o que o teto de peças cortou fica marcado `truncada` e volta
+`src-tauri/src/ai/memoria.rs:3846`). E o que o teto de peças cortou fica marcado `truncada` e volta
 para a fila na rodada seguinte — `uma_nota_cortada_pelo_teto_volta_para_a_fila`
-(`memoria.rs:3879`) — porque perder o fim de uma nota em silêncio seria a
+(`src-tauri/src/ai/memoria.rs:4954`) — porque perder o fim de uma nota em silêncio seria a
 ferramenta sabendo de menos do que diz.
 
 ## 3. A presa: o bloco do turno e a chave que fecha as duas portas
@@ -127,19 +127,19 @@ ali. Quem chama é `commands.rs:2376`, e chama só quando
 `buscar_memoria` está ativa no grafo: a mesma chave que tira a ferramenta do
 catalogo tira o bloco do prompt.
 
-`fixados` (`memoria.rs:2377`) lê o índice e confere a pasta: `base::ids` no disco
-(`memoria.rs:2379`) filtra peça por peça. Uma presa cujo `.md` saiu da pasta não
+`fixados` (`src-tauri/src/ai/memoria.rs:3359`) lê o índice e confere a pasta: o censo vivo (`base::ids`,
+hoje `src-tauri/src/ai/memoria.rs:3360`) — e o filtro de peça por peça (`src-tauri/src/ai/memoria.rs:3371`) decide quem entra. Uma presa cujo `.md` saiu da pasta não
 entra, e entra de novo se o arquivo voltar — sem sincronização, sem pedido.
 
 Zero peça indexada não entra por nenhuma fresta: `pecas_fixadas` devolve zero
-quando a nota nunca foi vetorada (`memoria.rs:899`), então uma nota presa que o
+quando a nota nunca foi vetorada (`src-tauri/src/ai/memoria.rs:899`), então uma nota presa que o
 codificador nunca viu não aparece no cartão. Recusar isso seria escrever um
 bloco sobre texto que ninguém mediu — a mesma porta que o resto da memória já
 fecha para arquivos e conversas.
 
 `ajustes.trechos == 0` desliga tudo: a busca e as presas. É uma chave só
-(`memoria.rs:2409`), e a mutação provou que ela fecha por dois caminhos — o
-retorno antecipado e o `teto` que o laço obedece (`memoria.rs:2435`) — porque
+(`src-tauri/src/ai/memoria.rs:2409`), e a mutação provou que ela fecha por dois caminhos — o
+retorno antecipado e o `teto` que o laço obedece (`src-tauri/src/ai/memoria.rs:2435`) — porque
 abrir um dos dois ainda deixa o bloco vazio. O item 6 tem a transcrição.
 
 ## 4. A ferramenta e o catálogo: 13 desligada, 14 ligada
@@ -268,11 +268,11 @@ publica é o que saiu no dia em que ele foi escrito.
 
 | mutação | vermelha nomeada | o que a asserção diz |
 | --- | --- | --- |
-| a cadeia do bloco sem as presas (`memoria.rs:2434` → `buscados.into_iter()`) | `o_bloco_do_turno_leva_a_presa_e_o_trechos_zero_fecha_as_duas_portas`, `memoria.rs:3992` | "a nota presa não depende da busca para entrar" |
-| `pode` devolvendo verdadeiro para a terceira fonte (`memoria.rs:1086-1089`) | `apagar_o_md_por_fora_tira_a_nota_da_resposta_sem_tocar_no_indice`, `memoria.rs:3948` | a lista lida no disco é quem governa a fonte |
-| inserir sem `remover` antes (`memoria.rs:868`) | `reescrever_a_nota_troca_as_pecas_delas_e_nao_deixa_orfa`, `memoria.rs:3855` | "a peça que saiu do texto saiu do índice" |
-| `fixados` ignorando a pasta (`memoria.rs:2383` → `filter(\|_\| true)`) | `o_bloco_do_turno_…`, `memoria.rs:4008` | `assert!(…achados.is_empty())` depois do `remove_file` |
-| as duas metades do desligamento abertas (`memoria.rs:2409` → `false`, `memoria.rs:2435` → `teto + 1`) | `o_bloco_do_turno_…`, `memoria.rs:3999` | o zero fecha a busca E a presa |
+| a cadeia do bloco sem as presas (`src-tauri/src/ai/memoria.rs:3428` → só `buscados`) | `o_bloco_do_turno_leva_a_presa_e_o_trechos_zero_fecha_as_duas_portas`, `src-tauri/src/ai/memoria.rs:5038` | "a nota presa não depende da busca para entrar" |
+| a peça de documento passando sem a nota viva (`src-tauri/src/ai/memoria.rs:1345`) | `apagar_o_md_por_fora_tira_a_nota_da_resposta_sem_tocar_no_indice`, `src-tauri/src/ai/memoria.rs:4986` | a lista lida no disco é quem governa a fonte |
+| inserir sem `remover` antes (`src-tauri/src/ai/memoria.rs:1074`) | `reescrever_a_nota_troca_as_pecas_delas_e_nao_deixa_orfa`, `src-tauri/src/ai/memoria.rs:4921` | "a peça que saiu do texto saiu do índice" |
+| `fixados_com_lista` ignorando a pasta (`src-tauri/src/ai/memoria.rs:3371` → `filter(\|_\| true)`) | `o_bloco_do_turno_leva_a_presa_e_o_trechos_zero_fecha_as_duas_portas`, `src-tauri/src/ai/memoria.rs:5038` | `assert!(…achados.is_empty())` depois do `remove_file` |
+| as duas metades do desligamento abertas (`src-tauri/src/ai/memoria.rs:3397` virando sempre falso, `src-tauri/src/ai/memoria.rs:3429` virando `teto + 1`) | `o_bloco_do_turno_leva_a_presa_e_o_trechos_zero_fecha_as_duas_portas`, `src-tauri/src/ai/memoria.rs:5038` | o zero fecha a busca E a presa |
 
 A saída como ela veio, linha por linha (o `:coluna` é o que o `assert!` marca):
 
@@ -299,8 +299,8 @@ aberta só `memoria.rs:2435` (o `teto` do laço)      →  verde
 A quinta linha é a que ensinou algo: mutar só o retorno antecipado ficou verde, e
 mutar só o teto do laço ficou verde. As duas metades se mascaram porque cada uma,
 sozinha, já fecha a porta — o assert de `trechos == 0` só cai com as duas
-abertas. Isso está escrito no doc-comment de `bloco_do_turno` (`memoria.rs:2390-2396`)
-e no do teste (`memoria.rs:3955-3961`) para quem chegar depois não confundir
+abertas. Isso está escrito no doc-comment de `bloco_do_turno` (`src-tauri/src/ai/memoria.rs:3378-3394`)
+e no do teste (`src-tauri/src/ai/memoria.rs:3955-3961`) para quem chegar depois não confundir
 redundância com porta esquecida.
 
 As 27 peças novas de teste: **14** em `ai::base::testes`, **5** em
@@ -355,7 +355,7 @@ As duas linhas de cima são módulos novos, então ali o total é o acréscimo.
   afirma `estado.notas == 0` com duas notas na pasta: a tela tem de dizer as duas
   coisas separadas, e o teste não finge a terceira.
 - **A presa vive no índice.** Uma nota presa que nunca foi vetorada não entra em
-  prompt nenhum (`memoria.rs:899`). Não existe caminho de texto puro que contorne
+  prompt nenhum (`src-tauri/src/ai/memoria.rs:899`). Não existe caminho de texto puro que contorne
   o motor: a alternativa seria injetar no turno um conteúdo que nada mediu.
 - **Nenhum pixel.** Nenhuma janela foi aberta. O que o `npm run build` prova é que
   o catálogo TypeScript fecha e o chunk do diálogo compila; o cartão com os três

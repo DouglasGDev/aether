@@ -154,13 +154,13 @@ busca por conteúdo, e as duas têm tetos próprios.
 
 ## 5. O terminal é uma casca de verdade
 
-`casca` (`terminal.rs:75`) recebe duas funções — `procura_nome` e `variavel` — em vez de
+`casca` (`src-tauri/src/ide/terminal.rs:84`) recebe duas funções — `procura_nome` e `variavel` — em vez de
 ler o ambiente ele mesmo, e é por isso que a escolha é testável: procura `pwsh.exe`/`pwsh`,
 depois `$COMSPEC`, depois `powershell.exe`, depois `cmd.exe` (M-I5 arranca o primeiro
 degrau e o teste `casca_escolhe_o_powershell_moderno` vai ao vermelho).
 
 As sessões vivem num mapa `Sessoes` criado vazio em `mapa_vazio` (`ide/terminal.rs:70`) e
-registrado no estado do aplicativo (`lib.rs:55`). `abrir` (`terminal.rs:126`) usa
+registrado no estado do aplicativo (`lib.rs:55`). `abrir` (`src-tauri/src/ide/terminal.rs:135`) usa
 `portable-pty` com ConPTY no Windows; `escrever` (`:239`) e `redimensionar` (`:251`) são o
 que o xterm chama quando a pessoa digita ou arrasta a divisória; `fechar` (`:270`),
 `listar` (`:283`) e `encerrar_tudo` (`:294`) fecham a porta. `encerrar_tudo` é chamado no
@@ -221,7 +221,7 @@ sobre um `1` commitado, `Indice` responde `2\n` e `Cabeca` continua respondendo 
 A porta é uma por base: `git_original` (`commands.rs:4238`, registrado em `lib.rs:355`),
 `api.gitOriginal(caminho, base)` (`src/lib/api.ts:247`) e
 `BaseDoOriginal = "cabeca" | "indice"` (`types.ts:1723`). Do lado da tela, `lerDiff`
-(`Ide.tsx:308-343`) pede base, diff e arquivo em paralelo: o carimbo e o `somenteLeitura`
+(`Ide.tsx:536-571`) pede base, diff e arquivo em paralelo: o carimbo e o `somenteLeitura`
 vêm do `arquivo_abrir` da §2 e da §3, o `binario` vem do `show`, e o texto que não tem linhas
 a desenhar — binário, grande demais, apagado sem deixar coluna — não inventa colunas: a aba
 imprime o `git diff` unificado como ele veio (`DiffDeCodigo.tsx:251-259`), com o motivo
@@ -276,7 +276,7 @@ mais uma das coisas que a janela mostra, com a barra de pedido sempre visível a
 `app.ide` e `app.orbe`; o `palco` ide veste a classe `stage stage--ide` (`App.tsx:2255`), e é ela que libera a
 grade larga (`styles.css:4678-4683`, `max-width: none`). A segunda linha dessa grade é o que
 dá altura ao editor: `grid-template-rows: auto minmax(0,1fr) minmax(96px,26vh) auto`
-(`styles.css:4679`). Sem ela o `.stage-core` caía na linha `auto` do `.stage` (`:210`) e
+(`styles.css:4686`). Sem ela o `.stage-core` caía na linha `auto` do `.stage` (`:210`) e
 encolhia para a altura mínima do conteúdo: media **198 px** de alto, `.ide` incluso, numa
 janela de 800 px. Com a regra no lugar o par `.stage-core`/`.ide` mede **358 px** lidos no DOM
 (§11). Não é a mesma régua repetida por acaso: os 198 px de hoje são o que sobra para a merge
@@ -339,7 +339,7 @@ módulo isolado (`cargo test --lib ide::git`): 20 testes, 1 vermelho.
 | **M-I2** | o corte em `LARGURA_DA_PREVIA` (`busca.rs:139-142`) | `a_previa_de_uma_linha_enorme_e_cortada_e_marcada` — 1 vermelho, 67 verdes |
 | **M-I3** | `eh_ignorada` virando sempre falsa (`arvore.rs:80`) | `um_nivel_da_arvore_vem_pastas_primeiro_e_sem_o_barulho`, `mostrar_ignoradas_devolve_o_barulho_com_o_sinal_ligado`, `o_seletor_de_arquivos_prioriza_o_nome_e_o_comeco`, `node_modules_so_entra_quem_pediu` — 4 vermelhos, 64 verdes |
 | **M-I4** | `Cargo.toml` conferido depois de `tsconfig.json` (`problemas.rs:58-63`) | `a_raiz_decide_quem_é_chamado` — «o portador compilado manda sobre o interpretado»: o `assert_eq!` com `Portador::Cargo` em `problemas.rs:541` dizia `left: Some(Tsc)`, `right: Some(Cargo)` (re-derivado em 2026-12-15 no fim da passada da pintura; `:475` e `:465` eram as linhas de antes, quando o arquivo tinha 900 linhas). **Não pegou de primeira**: ver o texto abaixo |
-| **M-I5** | o degrau `pwsh` de `casca` (`terminal.rs:79`) | `casca_escolhe_o_powershell_moderno` — 1 vermelho, 67 verdes |
+| **M-I5** | o degrau `pwsh` de `casca` (`src-tauri/src/ide/terminal.rs:88`) | `casca_escolhe_o_powershell_moderno` — 1 vermelho, 67 verdes |
 | **M-I6** | o `truncate(TETO_RECENTES)` (`projeto.rs:108`) | `recentes_nao_passam_do_teto` — 1 vermelho, 67 verdes |
 | **M-I7** | os dois prefixos de `Base` trocados em `original` (`git.rs:365-366`): cabeça virou `":caminho"` e índice virou `"HEAD:caminho"` | `git_real_roda_e_a_tela_lê_o_que_ele_fez` — `assertion \`left == right\` failed: encenado é o índice, que já levou o 2`, `left: "1\n"`, `right: "2\n"` em `git.rs:751` — 1 vermelho, 19 verdes. Revertido pelo backup, o `sha256sum` voltou `42905a46…a14a98` e o módulo fechou `20 passed; 0 failed` |
 
@@ -473,7 +473,7 @@ do `editor` são 2,85 kB e o `index-*.css` 120,94 kB, que é onde cai o bloco da
   outro processo», os error 32), e um wrapper com exit 0 não prova nada. Na passada anterior,
   duas corridas feitas *junto* com `npm run build` — erro meu, os dois no mesmo bloco paralelo —
   devolveram um vermelho nomeado `mcp::execucao::tests::o_parar_derruba_o_processo_do_comando`
-  ([`execucao.rs:1007` na forma daquele dia](file:///C:/Aether%20AI/src-tauri/src/mcp/execucao.rs#L1007) — hoje o mesmo teste mora em `:1628`
+  ([`execucao.rs` naquela forma](file:///C:/Aether%20AI/src-tauri/src/mcp/execucao.rs#L1628) — escrito na linha 1007 daquele dia; hoje o teste mora em `:1628`
   e não tem mais essa régua, ver a décima segunda leitura de `MCP.md`): ele dava ao Parar 120 ms
   de antecedência contra um `ping -n 2` escrito com `>nul` — e `ping` de loopback com `>nul` leva ~0,13 s,
   medido no tubo; a marca nascia antes da parada, então o verde dependia de o `spawn_blocking` atrasar, e
@@ -637,7 +637,7 @@ novo, então o segundo cursor inseria cinco caracteres dentro do recuo da linha 
 espaço em dois (`"             "` em cima de `"   amostra * 2"`). O deslocamento agora entra só no
 ponteiro, que é a coordenada do documento de depois.
 
-**A precedência na janela.** `App.tsx:543` ganha o `if (e.defaultPrevented) return;` que
+**A precedência na janela.** `App.tsx:550` ganha o `if (e.defaultPrevented) return;` que
 `src/lib/teclado.ts:13` já usa: o handler global de mosaicar a janela escuta no `document`, depois do
 editor, e o `preventDefault` do CodeMirror não detém a propagação — Ctrl+Alt+↑ no editor acrescentava
 o cursor **e** encostava a janela num canto, as duas coisas ao mesmo tempo. A régua da casa é o

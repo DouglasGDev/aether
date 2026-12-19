@@ -134,30 +134,30 @@ o derrotam:
   `ai/chat.rs`. (A1 lock, A8 poison, A9 dead code, A10 freio ficam para CONC/doc.)
 
 ### MEM — memória e persistência
-- **M1 [HIGH]** `memoria.rs:1977,2079-2226`: `varrer_e_embutir` segura o guard
+- **M1 [HIGH] — FEITO** `src-tauri/src/ai/memoria.rs:3713`: `varrer_e_embutir` segura o guard
   `carregado` a varredura inteira, enquanto `estado()` faz `carregado.lock()` e é
-  chamado pelo loop da tela (`commands.rs:1494`) → UI bloqueia a varredura toda
+  chamado pelo loop da tela (`src-tauri/src/commands.rs:3263`) → UI bloqueia a varredura toda
   (mesma classe do task #40 já corrigido). **Correção:** `estado()` lê
   `esta_indexando()`/info de placa em cache SEM tomar `carregado`; ou guard por
-  arquivo. A correção fica dentro de `memoria.rs` (não tocar commands.rs).
-- **M2 [HIGH]** `memoria.rs:1042,703`: `blob.len() != trechos.len()*dimensao*4`
+  arquivo. A correção fica dentro de `memoria.rs` (não tocar commands.rs). **Fechado:** `estado()` (`src-tauri/src/ai/memoria.rs:3607`) lê o espelho `info_motor` (`src-tauri/src/ai/memoria.rs:3614`) e nunca o lock do motor, e o teste `o_estado_nao_espera_o_motor_da_varredura` (`src-tauri/src/ai/memoria.rs:4135`) prova.
+- **M2 [HIGH] — FEITO** `src-tauri/src/ai/memoria.rs:2019`: `blob.len() != trechos.len()*dimensao*4`
   estoura em release; `dimensao` corrupta passa com blob vazio, e `remover` fatia
   `vetores[inicio..inicio+dimensao]` → panic OOB via `revogar`. **Correção:**
-  cadeia `checked_mul`, recusar no overflow.
-- **M4 [MED]** `memoria.rs:1896-1907`: conversa truncada por `LIMITE_TRECHOS` no
+  cadeia `checked_mul`, recusar no overflow. **Fechado:** a conta é `src-tauri/src/ai/memoria.rs:2019` com `checked_mul`, e o teste `uma_dimensao_que_estoura_a_conta_nao_carrega` (`src-tauri/src/ai/memoria.rs:4104`) exige `None` para o cabeçalho que estoura.
+- **M4 [MED] — FEITO** `src-tauri/src/ai/memoria.rs:3247`: conversa truncada por `LIMITE_TRECHOS` no
   meio do laço é salva com a prova COMPLETA → `conversa_vista` true para sempre,
   os trechos que faltam nunca voltam. **Correção:** marcar truncamento na
-  `FichaConversa` ou pular a ficha quando `prontas.len() < lidas.len()`.
-- **M5 [MED]** `memoria.rs:1736-1750,1828-1851`: `revogar` e `fundir_conversas`
+  `FichaConversa` ou pular a ficha quando `prontas.len() < lidas.len()`. **Fechado:** a ficha tem o campo `truncada` (`src-tauri/src/ai/memoria.rs:552`) e `conversa_vista` (`src-tauri/src/ai/memoria.rs:943`) só dá por vista quem não foi cortada, então a conversa truncada volta a ser trabalho no turno seguinte.
+- **M5 [MED] — FEITO** `revogar` (`src-tauri/src/ai/memoria.rs:3030`) e `fundir_conversas` (`src-tauri/src/ai/memoria.rs:3157`)
   fazem clone→modify→save→swap sem lock de escrita compartilhado → revoke
   concorrente sobrescrito, ressuscitando trecho de arquivo revogado no índice.
-  **Correção:** serializar escritores do índice sob um mutex.
-- **M6 [MED]** `conversas.rs:199`: `ler_json::<Indice>().unwrap_or_default()` esvazia
-  a lista inteira num `indice.json` corrupto; os `<id>.json` ficam órfãos.
-  **Correção:** reconstruir o índice dos arquivos em disco quando o parse falha.
-- **M7 [MED]** `conversas.rs`: nas linhas 274-312 de antes, `renomear` e `gravar` fazem read-modify-write
+  **Correção:** serializar escritores do índice sob um mutex. **Fechado:** a trava `escritores` (`src-tauri/src/ai/memoria.rs:2642`) é tomada por `escrever_indice` (`src-tauri/src/ai/memoria.rs:3003`), e o teste `dois_escritores_do_indice_nao_se_atropelam` (`src-tauri/src/ai/memoria.rs:4295`) mediu as 150 rodadas.
+- **M6 [MED] — FEITO** `Conversas::novo` (`src-tauri/src/conversas.rs:266`): o parse do sumário era `unwrap_or_default()`, então um
+  `indice.json` truncado virava lista vazia e os `<id>.json` ficavam órfãos.
+  **Correção:** reconstruir o índice dos arquivos em disco quando o parse falha. **Fechado:** `reconstruir_indice` (`src-tauri/src/conversas.rs:233`) refaz a ficha a partir das conversas, e o teste `um_sumario_corrompido_nao_apaga_as_conversas` (`src-tauri/src/conversas.rs:1202`) prova na reabertura.
+- **M7 [MED] — FEITO** `conversas.rs`: nas linhas 274-312 de antes, `renomear` e `gravar` fazem read-modify-write
   do arquivo da conversa FORA do mutex (lock cobre só o índice) → rename durante
-  save de turno perde mensagem/título. **Correção:** segurar o lock no arquivo+índice.
+  save de turno perde mensagem/título. **Correção:** segurar o lock no arquivo+índice. **Fechado:** `renomear` (`src-tauri/src/conversas.rs:378`) e `gravar` (`src-tauri/src/conversas.rs:454`) tomam a trava antes de ler o arquivo, e o teste `renomear_e_gravar_concorrentes_nao_se_atropelam` (`src-tauri/src/conversas.rs:1222`) rodou as 150 rodadas.
 - ~~**M3 [MED]** `download.rs`: só `connect_timeout`, e o cancelamento era checado
   quando chegava chunk → transferência travada pendurava e *Parar* não respondia.
   **Fechado** (`MEM.md`): `.read_timeout(leitura)` está na cadeia real (`download.rs:88`),
@@ -220,7 +220,7 @@ rejeição vira `message(cause)`.
   `postgres.rs:172` `ficha_de`) — **fechado na terceira passagem** (`BANCOS.md`): a flag opt-in existe
   desde a segunda leva, mas não tinha caminho até a tela; agora `ConexaoView`
   devolve `tlsVerificado` e o `BancosDialog` tem o toggle. O padrão **mudou de
-  lado** com `db1e282`: nasce ligado (`tls_por_padrao`, `config.rs:183`), e o
+  lado** com `db1e282`: nasce ligado (`tls_por_padrao`, `src-tauri/src/bancos/config.rs:183`), e o
   mysql — que era o motor fingindo — hoje manda `SslOpts` (`mysql.rs:227`).
 - ~~**TLS do postgres**~~ (`Cargo.toml:67`, `tokio-postgres` só com
   `with-serde_json-1`): **fechado** por `bancos/motor/tls.rs` — `rustls` +
@@ -258,7 +258,7 @@ rejeição vira `message(cause)`.
   `lfs.oid` publicado antes do `rename`.
 - **#34 DoRA**: detectado e rotulado na tela, **e o núcleo não consumia a
   informação** — a metade honesta **fechada** nesta passagem (`DORA.md`). LoRA
-  mount é real (`ffi.rs:335-337`, `state.rs:269,456`). Sem treino, por design.
+  mount é real (`src-tauri/src/ai/ggml/ffi.rs:1020-1070`). Sem treino, por design.
   Conferido de novo na sexta passagem, com instrumento:
   - a detecção era lida pela frente — `item.ficha.dora` vira o chip `aviso` em
     `AdaptadoresDialog.tsx:233-238` (a linha desta mesma seção dizia "nada fora
@@ -462,17 +462,17 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
 - **COMPACTAÇÃO** — `dobrar()` cortava a ponta mais antiga do trecho em silêncio
   e o turno dizia que tinha dobrado `ate - desde` mensagens: o aplicativo
   garantia uma memória que o modelo não leu. Vermelho medido, com a implementação
-  ainda parada no corpo inteiro:
-  `o_que_nao_cabe_fica_de_fora_e_o_numero_diz_o_que_foi_lido` →
+  ainda parada no corpo inteiro. O vermelho medido naquele dia foi, na régua
+  que hoje se chama `o_trecho_acima_da_regua_falha_em_vez_de_descartar_o_comeco`:
   **`assertion left == right failed; left: 5, right: 3`** (cinco mensagens de 100
-  tokens, régua de 300 → três foram lidas). `apara_ate_caber`
-  (`compactacao.rs:98`) tokeniza, mede e solta a ponta mais antiga até caber, e
-  devolve quantas sobraram; `dobrar` repassa o número (`compactacao.rs:123`,
+  tokens, régua de 300 → três foram lidas). `ids_do_resumo`
+  (`compactacao.rs:219`) tokeniza, mede e recusa o trecho inteiro — a ponta mais
+  antiga não é mais solta em silêncio; `dobrar` repassa o número (`:305`,
   agora `(String, Generation, usize)`). A medição entra por callback, então a
-  régua se confere sem placa (`medir_por_corpo` (`compactacao.rs:455`), chamado nos testes de `:478`/`:489`/`:497`).
+  régua se confere sem placa (`medir_por_corpo` (`compactacao.rs:455`), chamado nos testes de `:474`/`:485`/`:495`).
   Na tela: `Resumo` ganhou `descartadas` (`session.rs:115`, calculada em `:1439`
   como `(ate - desde) - lidas`) e o cartão do turno mostra
-  `conversa.resumoDescartadas` em aviso quando é maior que zero. O `ate` ficou
+  `conversa.resumoDescartadas` (`Conversation.tsx:306`) em aviso quando é maior que zero. O `ate` ficou
   como está, de propósito: recostá-lo no prefixo lido faria o `encaixe` girar
   pedindo o resumo de um corpo vazio.
 - **MCP** — um servidor que nasce mudo (o script certo esperando uma entrada que
@@ -501,7 +501,7 @@ aplicativo. Quatro buracos de honestidade no Rust e quatro correções na casca.
   motor não declara o cache ocupado (`:1867`). Uma régua inventada aceita o que
   não deveria.
 - **VOZ** — o último aviso de `dead code` do crate era o `prefixo` que `remessas`
-  calculava e somava por fora. Fechado na causa (`voz/baixar.rs:110`):
+  calculava e somava por fora. Fechado na causa, dentro de `remessas` (`voz/baixar.rs:86`):
   `total += remessa.a_receber()` — o mesmo método que os testes já conferem — em
   vez de `#[allow(...)]`.
 
@@ -644,7 +644,7 @@ lido a nota no binário. Li. Dossiê em `DORA.md`.
   fala de DoRA, e a frase errada vivia em dois lugares — a nota do chip e o
   comentário do tipo em `types.ts`.
 - **A decisão entrou pelo estado, não pelo motor.** `LE_MAGNITUDE`
-  (`ai/ggml/mod.rs:159-172`) declara o que a biblioteca lê, e `Item::magnitude_fora`
+  (`ai/ggml/mod.rs:195`) declara o que a biblioteca lê, e `Item::magnitude_fora`
   (`ai/adaptadores.rs:341-372`) grava por adaptador **aplicado** que a
   normalização ficou de fora. O motor não mudou uma linha: `usar_adaptadores`
   responde `aplicada`/`erro`, e quem tem a ficha para interpretar isso é o
@@ -1093,7 +1093,7 @@ em `MEM.md`.
   durante um índice não lembrava de nada: a queixa do dono de que "quando atinge,
   interfere em outros chats" era este gate, e ele pesava mais num hardware sem
   placa, onde embutir é mais lento.
-- **A correção é o empréstimo, não o prazo.** `Motor` (`memoria.rs:2521`) declara
+- **A correção é o empréstimo, não o prazo.** `Motor` (`src-tauri/src/ai/memoria.rs:2521`) declara
   o que se sabe do codificador antes de contar vetor; `motor()` (`:2857`) lê e
   devolve a trava; `com_motor()` (`:2875`) empresta o embutidor por uma unidade de
   vetor; `pecas_do()` (`:2891`) fatia e `embeber()` (`:2897`) conta. Os quatro
@@ -1242,7 +1242,7 @@ por número, conferido com
 duas desta roda), CONC3 1, PLANO 4 — as quatro de PLANO são esta conta e o parágrafo
 que a faz, e `grep -rn "web.rs:" docs/melhorias | wc -l` fecha em 78 com elas dentro.
 `CONC3.md:36` dizia as linhas 310 de `web.rs` e 491 de `mod.rs` para o efeito `Rede`, e agora lê
-`web.rs:314`/`mod.rs:508`, lidos os dois na linha nova.
+hoje lê `src-tauri/src/local/web.rs:320` e o teste `a_ferramenta_de_rede_tem_o_efeito_que_o_gate_nao_deixa_passar` (`src-tauri/src/local/mod.rs:695`), os dois lidos na linha nova.
 
 **As 71 linhas de REDE não foram reescritas à mão.** Um instrumento
 (`scratch/rederivar_ponteiro.py`, `difflib` sobre o arquivo velho contra o novo)
@@ -1515,8 +1515,8 @@ do MySQL idêntico. Esta roda é esse degrau, e ele foi medido dos dois lados do
 **O que entrou.** `Corte` (`motor/mod.rs:161`) — o «párate aí também», um `Fn()` sem
 argumento e sem resultado esperado, porque nenhum servidor informa se o cancelamento
 pegou — disputado no `correndo_com_corte` (`:211`) dentro do corpo do ramo que perde,
-onde o futuro da consulta ainda está vivo. Postgres recebe a alça do `CancelToken`
-(`postgres.rs:246`), que é o CancelRequest da especificação — o mesmo que
+onde o futuro da consulta ainda está vivo. Postgres recebe do motorista a alça de
+cancelamento via `cancel_token()` (`postgres.rs:251`), que é o CancelRequest da especificação — o mesmo que
 `pg_cancel_backend` faz por dentro, sem credencial e sem ida ao catálogo. MySQL, cujo
 motor não tem API nenhuma (`mysql_async` 0.35.1 tem `Conn::id()`, não tem `cancel()`),
 recebe um `KILL QUERY` escrito numa ligação apartada (`mysql.rs:276`). Os outros dois
@@ -1598,7 +1598,7 @@ virou **14** ferramentas com a rede desligada e **15** com ela ligada. O cartão
 `ResultCard`; mostra o título, o corpo e quantos caracteres ficaram de fora. O corte é
 contado em caracteres e não em bytes — medido com 300 pares «çã»: 500 letras passam, 100
 ficam de fora e o cartão confessa os 100. `instalar` é chamado uma vez, no `setup`
-(`lib.rs:148`), com `app.config().identifier`, o `ai.aether.core` que o instalador registra.
+(`lib.rs:43`), com `app.config().identifier`, o `ai.aether.core` que o instalador registra.
 
 **A troca que a medição impôs.** O plugin oficial entrou primeiro e quebrou a suíte: o
 binário que o `cargo test --lib` gera foi recusado pelo Windows com `0xc0000139` antes de
@@ -1757,8 +1757,8 @@ em `FFI.md`, na seção «A fronteira unsafe diz o que faz».
 **O que entrou.** Doze assinaturas de `pub fn` para `pub unsafe fn` em
 `ai/ggml/ffi.rs`, seis delas com `# Segurança` escrita que não existia; as **23 chamadas**
 que o compilador nomeou (`E0133`) embrulhadas em `ai/ggml/mod.rs`, em **20 blocos** novos
-— o tuplo de `mod.rs:757` leva quatro chamadas numa só. O invariante se sustenta pela
-posse: `Motor` (`mod.rs:550`) e `Embutidor` (`:820`) são os donos dos handles e os soltam
+— o tuplo de `src-tauri/src/ai/ggml/mod.rs:757` leva quatro chamadas numa só. O invariante se sustenta pela
+posse: `Motor` (`src-tauri/src/ai/ggml/mod.rs:550`) e `Embutidor` (`:820`) são os donos dos handles e os soltam
 no `Drop`, na ordem adaptador → contexto → modelo; qualquer método por `&self` vê handle
 vivo por construção, e o `unsafe` fica dentro do módulo que tem a posse, não espalhado por
 quem só pede um número.
@@ -1787,7 +1787,7 @@ continua verde porque compara texto e origem, não número.
 
 **Prova de que o guarda não é enfeite.** Braço **M-U1** (`scratch/muta-unsafe.py`, corrida
 em `scratch/muta-unsafe.log`): apagar a linha `# Segurança` de `dimensao_do_vetor` deixa o
-guarda **vermelho** citando `ffi.rs:783 pub unsafe fn dimensao_do_vetor(...)`, e a volta é
+guarda **vermelho** citando `src-tauri/src/ai/ggml/ffi.rs:783 pub unsafe fn dimensao_do_vetor(...)`, e a volta é
 byte-idêntica — sha256 `b8ba67b7668fee5f8355832213f7689f69b4ddabafc8fc16a599e11e72c14d55`
 antes e depois.
 
@@ -2423,7 +2423,7 @@ parte, então a contagem de chaves ficou a mesma da parte 3.
 
 ### Ponteiros re-derivados
 
-`terminal.rs:316`→`:358` no doc de `comando_sem_fim` (a linha do `Ok(Saida::nova(…))`, não a do
+a linha 316 subiu para a 358 no doc de `comando_sem_fim` (a linha do `Ok(Saida::nova(…))`, não a do
 comentário que o justifica) e `opencode.rs:4623`→`:4627` no doc do guarda novo, corrigido antes de
 qualquer commit. É a terceira passada seguida em que um ponteiro meu estava vencido na hora de
 escrever; a regra de re-derivar depois de o arquivo crescer continua pagando aluguel.
@@ -2455,7 +2455,7 @@ caminho com barra normal — não se provou que ele passa num checkout em outro 
 Continuar a fila. A entrada era o follow-up 1 de `SEC.md`: pôr uma recusa genérica de chave
 `$` no `filtro_de` (`bancos/motor/mod.rs:432`), "defesa em profundidade para todos os motores".
 A frente foi aberta com o reconhecimento já feito — `filtro_de` deixa `{"$ne": null}` passar pelo
-ramo `outro => (Comparacao::Igual, …)` (`mod.rs:476`) e `mongo.rs:1046`/`:1048` provam que isso é
+ramo `outro => (Comparacao::Igual, …)` (`src-tauri/src/bancos/motor/mod.rs:476`) e `mongo.rs:1046`/`:1048` provam que isso é
 contrato, não descuido.
 
 ### O que a leitura decidiu
@@ -3386,9 +3386,9 @@ próxima edição desta mesma folha.
 - O piso avisa abaixo de 500 ponteiros com nome conferidos: se o leitor de nome quebrar, o verde não
   vem de graça.
 - Extensão fora da lista é invisível por decisão: um `arquivo.markdown:9` não é lido hoje.
-- 106 ponteiros ambíguos seguem fora de qualquer verificação porque o auditor não escolhe entre dois
-  arquivos homônimos, e 45 vivem dentro de bloco cercado, que é transcrição de comando de um dia
-  passado, não estado da árvore.
+- Os 106 ambíguos daquela roda fecharam na passada seguinte: cada caminho venceu por nome
+  completo, e o auditor hoje conta zero. Os 45 dentro de bloco cercado continuam sem leitura, porque
+  o bloco é transcrição de comando de um dia passado, não estado da árvore.
 
 ### Gates
 
@@ -3399,7 +3399,7 @@ próxima edição desta mesma folha.
 | `npm run build` | concluído em 360 ms; chunk de entrada 121 580 B contra teto de 160 000 B; nenhum aviso de tamanho; maior bloco `editor` a 376,01 kB e `react` a 218,74 kB |
 | `cargo test --lib` | 1 547 passed, 0 failed, 35 ignored, 10,71 s |
 | `cargo check --all-targets` forçado com `touch src/idiomas.rs` | compilou e concluído em 15,67 s com zero linhas de aviso |
-| auditor de ponteiros | TOTAL 0, 106 ambíguos ignorados, 45 ponteiros em bloco cercado, zero nomes fora, zero nomes depois |
+| auditor de ponteiros | TOTAL 0, zero ambíguos, 45 em bloco cercado, 2 400 ponteiros no corpo, 865 nomes antes e 179 depois conferidos, zero fora |
 
 ### ALEGADO, não medido
 
@@ -3407,5 +3407,209 @@ próxima edição desta mesma folha.
 depende de tela. (2) Deixar `cpp` e `c` fora do leitor é escolha de leitura, não medição — as 28
 citações do fonte do motor continuam sem confirmação nenhuma, e quem tiver a árvore do motor em outra
 máquina é que pode conferi-las. (3) Escrever o número «à época» nas duas tabelas perde o salto para a
-linha de hoje: ficou a coordenada do dia da medição, e isso é deliberado. (4) Os 106 ambíguos não
-foram revisados um por um; continuam na fila como dito na parte 11.
+linha de hoje: ficou a coordenada do dia da medição, e isso é deliberado. (4) Os 106 ambíguos viraram
+zero por caminho completo, não por escolha: o auditor continua sem decidir entre homônimos.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 13: o auditor atravessa a linha, e o bloco MEM do plano deixa de prometer o que já foi consertado (medido 2026-12-19)
+
+### Por que esta passagem existe
+
+A parte 12 encerrou com TOTAL zero e três classes abertas por escrito: 106 ponteiros ambíguos,
+8 nomes escritos depois do número e 31 nomes que moravam em outra linha. Zero, naquele quadro,
+queria dizer «nenhuma folha aponta para uma linha errada que o leitor saiba conferir». As três
+classes fecharam nesta roda, e fechar uma classe é sempre abrir outra: o que o leitor ainda não
+lia era a frase em que o nome fecha a linha de cima e o número abre a de baixo.
+
+### O que mudou nas folhas
+
+Fase A — caminho completo onde havia homônimo. `memoria.rs`, `terminal.rs`, `ffi.rs` e `mod.rs`
+apareciam em dois lugares da árvore, e o auditor tinha razão em recusar adivinhação: os 106
+ponteiros sem pasta foram escritos por extenso, `src-tauri/src/ai/memoria.rs` de um lado e
+`src-tauri/src/local/memoria.rs` do outro. A classe desceu de 106 para zero sem que nenhum número
+mudasse, e a lista de homônimos que o auditor imprime com `--ambigos` ficou vazia.
+
+Fase B — 62 correções em dez folhas, todas re-derivadas contra a árvore de hoje antes de escrever.
+Trinta e uma delas eram a classe FORA: a linha citada existia, não estava em branco e o ponteiro
+passava verde, só que o nome prometido morava a centenas de linhas dali. O caso mais instructivo é
+`IDE.md:157`, que apontava `casca` para a linha 75 de `src-tauri/src/local/terminal.rs`: aquele arquivo tem
+uma função com o mesmo nome, e a heurística de «um candidato vivo» escolhida sozinha tinha acertado
+o arquivo errado. `src-tauri/src/ide/terminal.rs:84` é onde o `pub fn casca(` está hoje. Os oito
+nomes escritos depois do número fecharam por outro caminho: ou a crase passou a ser símbolo que
+mora naquela linha, ou o número histórico deixou de ser ponteiro e virou prosa — «as linhas
+269-271 da HEAD», que é época, não estado.
+
+Fase C — a classe que o leitor não via. `MEM.md:54` prometia o teste
+`uma_dimensao_que_estoura_a_conta_nao_carrega`, citava a linha 4054 de `src-tauri/src/ai/memoria.rs` e estava
+verde: o nome fechava a linha de cima e o número abria a seguinte entre parênteses, então a frase
+física não tinha nome nenhum para conferir, e o teste mora em `src-tauri/src/ai/memoria.rs:4104`. Mesmo desenho:
+`um_sumario_corrompido_nao_apaga_as_conversas` (src-tauri/src/conversas.rs:1202) e
+`renomear_e_gravar_concorrentes_nao_se_atropelam` (src-tauri/src/conversas.rs:1222) estavam citados
+924 e 944 — números da folha antes de o arquivo crescer 278 linhas.
+
+### O instrumento ganhou a leitura entre linhas
+
+`nome_entre_linhas` no auditor cobre exatamente esse layout: o ponteiro vem logo depois de um
+«(» que abre a linha, a linha anterior termina com uma crase de símbolo e nenhuma frase fechou
+entre as duas. Prova de mutação rodados os dois lados: com a folha MEM restaurada, o auditor fecha
+em zero; trocando o 1202 de volta para 924, ele responde
+
+```
+FORA     MEM.md         doc:155   conversas.rs:924   um_sumario_corrompido_nao_apaga_as_conversas   em src-tauri/src/conversas.rs:1202, nao em 924
+```
+
+e volta ao verde com a linha recomposta byte a byte. Uma varredura mais larga, que aceitava
+qualquer símbolo a duas linhas de distância, devolveu 1 909 candidatos; a maioria é adjacência de
+tabela — o nome de um teste na coluna do lado e o ponteiro de outra afirmação na coluna seguinte —
+então ficou fora do gate o que não é promessa, e só entrou o layout em que a frase inteira pede
+aquele número.
+
+### Deriva dentro da janela
+
+O auditor aceita o nome até oito linhas do número. Isso é tolerância para comentário de doc, e é
+também um esconderijo: `MEM.md:30` dizia `substituir_conversa` em 1275 quando a função está em
+1278, o quarto parâmetro em 1280 quando `truncada: bool` está em 1283, a ficha guardando
+`truncada` em 549 quando o campo é 552 e o `#[serde(default)]` 551, o `total_lidas` em 3228 quando
+ele nasceu em 3262, a fatia `vetores[inicio..inicio+dimensao]` em 1173 e 1356 quando estão em 1176
+e 1359, e a conta checada em 2013 quando a cadeia `checked_mul` começa em 2016. Catorze números
+re-derivados à mão numa folha que estava verde. Nenhum instrumento pega isso sozinho: a janela é o
+preço de não acusar prosa.
+
+### O bloco MEM do plano deixou de ser fila
+
+As sete entradas de memória do §MEM estavam escritas como defeitos abertos com coordenadas de
+novembro, e a folha MEM já registava M1, M2, M4, M5, M6 e M7 como FEITO. Conferido contra o código
+antes de encostar na folha: `estado()` (`src-tauri/src/ai/memoria.rs:3607`) lê o espelho
+`info_motor` e não o lock do motor, provado por `o_estado_nao_espera_o_motor_da_varredura`
+(`src-tauri/src/ai/memoria.rs:4135`); a conta do índice é `src-tauri/src/ai/memoria.rs:2016` com
+`checked_mul`; `truncada` está na ficha (`src-tauri/src/ai/memoria.rs:552`) e `conversa_vista`
+(`src-tauri/src/ai/memoria.rs:943`) só dá por vista quem não foi cortada; a trava `escritores`
+(`src-tauri/src/ai/memoria.rs:2642`) é tomada por `escrever_indice` (`src-tauri/src/ai/memoria.rs:3003`)
+com `dois_escritores_do_indice_nao_se_atropelam` (`src-tauri/src/ai/memoria.rs:4295`); o sumário
+perdido é refeito por `reconstruir_indice` (`src-tauri/src/conversas.rs:233`) dentro de
+`Conversas::novo` (`src-tauri/src/conversas.rs:266`); e `renomear` (`src-tauri/src/conversas.rs:378`)
+com `gravar` (`src-tauri/src/conversas.rs:454`) tomam a trava antes de ler o arquivo. Cada linha do
+plano passou a dizer FEITO com a coordenada de hoje, e o texto antigo do defeito ficou como relato
+— fechado sem apagar a memória do que estava errado.
+
+### Gates
+
+| Gate | Medida |
+|---|---|
+| auditor de ponteiros | TOTAL 0, zero ambíguos, 47 em bloco cercado, 2 400 ponteiros no corpo das folhas, 865 nomes antes do número e 179 depois conferidos, zero fora |
+| prova de mutação do leitor entre linhas | 1 FORA com o número trocado por 924, zero com a folha recomposta |
+| `python scratch/conserta-fase{b,c,d,e}.py` | 62 + 4 + 12 + 8 correções aplicadas, zero falhas de casamento de texto |
+
+### ALEGADO, não medido
+
+(1) Nenhuma tela aberta nesta roda: o que mudou foi folha e instrumento. (2) Os 47 ponteiros dentro
+de bloco cercado continuam sem leitura por decisão da parte 12, não por verificação. (3) A janela
+de oito linhas fica sendo o limite que permite deriva pequena passar verde — os catorze números de
+`MEM.md` foram conferidos à mão um a um, e nenhuma outra folha teve esse tratamento: as demais
+seguem com a tolerância. (4) As 28 citações de `.cpp` do motor seguem sem confirmação, e o
+`--depois` com filtro de folha foi rodado só nas folhas citadas aqui.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 14: o auditor relê a frase que abre a linha, e as 28 promessas falsas que sobraram saem das catorze folhas (medido 2026-12-19)
+
+### Por que esta passagem existe
+
+A parte 13 deixou o leitor de nome atravessando a linha física só quando o ponteiro abre a linha.
+Duas leituras ainda estavam erradas: a busca para trás parava na primeira fronteira de frase e
+perdia o nome escrito depois dela, e a travessia herdava o símbolo da linha de cima mesmo quando a
+linha já tinha começado outra frase. Corrigidas as duas — `continue` no lugar de `break` em
+`nome_do` e a guarda de cabeçalho em `nome_entre_linhas` —, o auditor voltou a rodar contra as
+catorze folhas no estado de antes da fase F, guardado em `scratch/backup-fasef`, e entregou
+28 promessas falsas em 1 083 ponteiros com nome. Vinte e quatro eram deriva: o arquivo cresceu e o
+número ficou apontando para o vizinho. Quatro eram outra coisa — a folha afirmava um símbolo que não
+existe em lugar nenhum da árvore.
+
+| Folha | O que a frase prometia | O que a árvore tem |
+|---|---|---|
+| linha 169 de `FFI.md` | o teste `prender_dlls_devolve_o_motivo_e_nao_envenena_o_processo` | nenhum teste com esse nome na árvore; o corpo medido é `prender_dlls_recusadas_devolve_o_motivo_do_carregador_sem_panico` (`src-tauri/src/ai/ggml/ffi.rs:1148`), e a folha citava o intervalo 748-789 |
+| linha 469 de `PLANO.md` | `apara_ate_caber` aparando a ponta mais antiga até caber | não há aparar no crate: `ids_do_resumo` (`src-tauri/src/ai/compactacao.rs:219`) tokeniza, mede e **recusa** o trecho inteiro |
+| linha 703 de `CATALOGO.md` | `DA_FICHA`, a lista de nomes copiados do candle | a constante saiu do catálogo — a própria folha diz que saiu — e o gate que a substituiu confere `numero_do_nome`, escrito em `src-tauri/src/ai/catalog.rs:1258` |
+| linha 546 de `FRONT2.md` | `servidores.catalogoNota` viva nos dois locales, «não a apaguei» | `824d98d` cortou a chave dos dois JSON e a classe do CSS junto; nenhum arquivo do projeto a nomeia hoje |
+
+As duas primeiras mudavam de comportamento, não só de linha: escrever «apara até caber» descreve o
+código antigo e esconde que hoje um trecho acima da régua falha em vez de perder mensagens em
+silêncio. A de `FRONT2.md` deixava aberto um follow-up que já estava fechado, e a de `FFI.md` citava
+um vermelho que ninguém poderia reproduzir.
+
+### As vinte e quatro derivações
+
+Sete números voltaram à árvore de hoje em `CATALOGO.md`, quatro em `PLANO.md`, três em `MCP.md`, dois
+em `CASA.md`, dois em `IDE.md`, dois em `REDE.md` e um em cada uma de `CPU.md`, `ECO.md`, `FFI.md`,
+`FRONT.md`, `FRONT2.md`, `FRONT3.md`, `KB.md` e `ROTA.md`. Nenhum deles mudou o que a frase afirma;
+mudou-se o número para a linha onde o símbolo está. Onde o nome prometido era o do vizinho trocou-se
+o número pela função: a linha 782 de `alojamento.rs`, prometendo `memoria_do_processo`, é a da
+estrutura, e a função está em `src-tauri/src/ai/alojamento.rs:791`.
+
+Três ponteiros ganharam nome próprio em vez de herdar o do parágrafo, porque a frase tinha duas
+promessas na mesma linha física: `drenar` em `src-tauri/src/mcp/servidor.rs:444`, o veredicto
+[`duplicada`](file:///C:/Aether%20AI/src-tauri/src/registro.rs#L161) ao lado da variante
+[`Duplicada`](file:///C:/Aether%20AI/src-tauri/src/registro.rs#L139), e o setter
+`setTurns` em `src/App.tsx:1246` — a lista que ele substitui nasce na linha 309 do mesmo
+arquivo. Um fixture de `Command::new` que a folha chamava de `argv` passou a se chamar `args`, como
+em `src-tauri/src/ide/problemas.rs:836` e `src-tauri/src/ai/opencode.rs:3208`.
+
+### O que o instrumento agora vê, e o que ele se recusa a ver
+
+`nome_do` percorre as crases da linha e **pula** a que está separada do ponteiro por fronteira de
+frase, em vez de encerrar a busca ali. É o que faz «os `pesos` de linha 235 são nossos; `fichar`
+em `src-tauri/src/ai/alojamento.rs:546`» conferir `fichar` — antes o ponto-e-vírgula derrubava a
+busca inteira e o ponteiro ficava sem nome nenhum. `nome_entre_linhas` passou a exigir que o
+ponteiro seja a primeira coisa da linha: se adiante já havia crase ou frase fechada, a promessa é da
+própria linha, não da de cima.
+
+A guarda não é enfeite. Rodada contra o texto de antes da fase F, ela é a diferença entre 28 e 30
+promessas falsas, e as duas que ela tira são falsas acusações — o ponteiro estava certo e o nome
+herdado era de outra frase:
+
+```
+FORA     MCP.md         doc:178   servidor.rs:444                    aceitar                                  em src-tauri/src/mcp/servidor.rs:424, nao em 444
+FORA     PLANO.md       doc:504   voz/baixar.rs:110                  remessas                                 em src-tauri/src/voz/baixar.rs:125, nao em 110
+```
+
+A linha 444 de `servidor.rs` é o `drenar` que a fase F escreveu na folha, não um `aceitar` vinte
+linhas acima; a linha 110 de `voz/baixar.rs` cai dentro do corpo de `remessas`. O `continue` faz o
+outro lado: rodado contra o mesmo texto pré-F, o mutante com `break` devolve os mesmos 28 FORA, mas o
+conjunto conferido cai de 1 083 para 1 015 nomes — 68 ponteiros passam a existir sem promessa
+examinada nenhuma, e é entre eles que a deriva pequena se esconde.
+
+### Provas de mutação, rodadas
+
+**(a) A busca que pula a fronteira de frase.** Trocando o número do ponteiro de `fichar` na linha 956
+desta folha por uma linha vizinha que não é a dele, o auditor de hoje devolve uma linha FORA nomando
+`fichar`, e o mutante com `break` no lugar de `continue` devolve **zero** para a mesma folha: 1 022
+ponteiros com nome conferidos contra 1 092, e a deriva invisível dos dois lados. A folha foi
+recomposta byte a byte e o md5 voltou idêntico.
+
+**(b) A guarda do cabeçalho.** Os dois transcritos acima são ela: mesmo texto, mesmo fonte, o mutante
+sem a guarda acusa duas folhas certas e ainda nomeia dois ponteiros a mais, porque passa a herdar o
+que não devia. O `scratch/prova-fasef-b.py` roda os dois leitores contra `scratch/backup-fasef` e o
+`scratch/prova-fasef-c.py` roda os catorze arquivos; os dois devolvem cada folha pelo texto guardado
+em memória antes da troca e conferem o md5 no fim.
+
+### Gates
+
+| Gate | Medido nesta roda |
+|---|---|
+| auditor de ponteiros | TOTAL 0, zero ambíguos, 51 ponteiros dentro de bloco cercado, zero nomes fora em 1 092 conferidos, zero fora entre os 159 lidos depois do número |
+| pré-F com a guarda | 28 promessas falsas em 14 folhas, 1 083 ponteiros com nome |
+| pré-F sem a guarda | 30 promessas falsas, 1 085 nomes — as duas a mais são falsas acusações |
+| pré-F com `break` | as mesmas 28 promessas falsas, 1 015 nomes — 68 ponteiros ficam sem promessa conferida |
+| prova (a) | 1 FORA com o número trocado, zero com a folha recomposta, 1 022 nomes no mutante |
+| `python scratch/conserta-fasef.py` | 46 correções aplicadas, zero falhas de casamento de texto |
+
+### ALEGADO, não medido
+
+(1) Nenhuma tela aberta nesta roda: o que mudou foram folhas de `docs/melhorias` e o instrumento de
+`scratch`. (2) As 46 linhas tocadas pela fase F não re-mediram suíte nenhuma — os números de teste
+citados nas folhas são das corridas que os escreveram. (3) A janela de oito linhas continua o limite
+que deixa deriva pequena passar verde; o varrido à mão de `MEM.md` da parte 13 foi o único feito fora
+dela, e nesta fase cada número re-derivado foi olhado no fonte onde o nome mora, mas nenhuma folha
+foi lida inteira linha a linha. (4) Os 51 ponteiros dentro de bloco cercado e as 28 citações de
+`.cpp` do motor seguem sem
+leitura. (5) `824d98d` foi lido em `git show --stat` e no texto da própria mensagem; a remoção da
+chave foi conferida por busca em `src`, `src-tauri/src` e `locales`, que não acham `catalogoNota` nem
+a classe de CSS — não se abriu o diff linha a linha. (6) A contagem de 1 092 nomes inclui os
+ponteiros que esta própria passagem escreve; o número pré-F de 1 083 é o das folhas sem ela.

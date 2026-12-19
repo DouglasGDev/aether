@@ -59,8 +59,8 @@ thread (`scratch/cpu-sweep.log`):
 O prefill quer os 16 fios; a decodificação quer os 8 núcleos. Um número só pagaria
 19% de decodificação para ganhar 24% de prefill, ou o contrário. O `Escala` passou
 a carregar os dois (`src-tauri/src/ai/ggml/ffi.rs:71`-`:76`), cada um vai para o
-campo seu (`ffi.rs:732`-`:736`), e a prova de que eles não se amassam é o teste
-`a_escala_cpu_chega_ao_contexto` (`ffi.rs:1162`), que pede 6 e 12 e confere os dois
+campo seu (`src-tauri/src/ai/ggml/ffi.rs:732`-`:736`), e a prova de que eles não se amassam é o teste
+`a_escala_cpu_chega_ao_contexto` (`src-tauri/src/ai/ggml/ffi.rs:1195`), que pede 6 e 12 e confere os dois
 campos — com um `threads = 0` de controle, para o zero continuar significando
 "deixa com a biblioteca".
 
@@ -206,7 +206,7 @@ comparáveis — `fa=0` prefill: {22791, 23615, 30193} contra {23665, 24150, 245
 `fa=1` prefill: {19110, 19462, 22408} contra {18092, 18900, 20786}; as duas
 decodificações também. A mediana favorece 1024 em três dos quatro comparáveis, por
 2 a 3%, que é menos que o espalhamento da própria tabela. Ficou
-`LOTE_CPU = 1024` (`ffi.rs:222`) porque é o lote com a menor mediana de rodada
+`LOTE_CPU = 1024` (`src-tauri/src/ai/ggml/ffi.rs:222`) porque é o lote com a menor mediana de rodada
 completa e porque, entre os dois, nenhum perdeu em algo que o outro ganhou por
 margem. É a escolha mais fraca deste arquivo, e está escrita como tal: se outra
 máquina discordar, o número que muda é este.
@@ -225,8 +225,8 @@ cpu: arquivo=granite-4.2-3b-Q4_K_M.gguf janela=4096 prompt=2048 tokens | decode=
 ```
 
 Os quatro números da linha são os quatro do combo que a tabela do §4 escolheu
-(`8,16,1024,1`). O `Escala::da_maquina()` (`ffi.rs:206`) é o que o `Destino::Sistema`
-recebe, então a linha acima é a ponte entre a varredura e o que roda.
+(`8,16,1024,1`). A escala que o `Destino::Sistema` (`src-tauri/src/ai/ggml/mod.rs:252`) recebe vem
+de `Escala::da_maquina()` (`src-tauri/src/ai/ggml/ffi.rs:214`), então a linha acima é a ponte entre a varredura e o que roda.
 
 ## 5. Contar núcleos: a chamada que não respondia, o passo e a conta
 
@@ -234,7 +234,7 @@ recebe, então a linha acima é a ponte entre a varredura e o que roda.
 Dividir o total por dois acerta aqui e erra em qualquer CPU sem SMT, em qualquer
 máquina com núcleos heterogêneos e num convidado com topologia estranha — e erra
 sem dizer. A contagem real vem de `GetLogicalProcessorInformationEx` com
-`RelationProcessorCore` (`ffi.rs:88`-`:90`).
+`RelationProcessorCore` (`src-tauri/src/ai/ggml/ffi.rs:97-103`).
 
 A leitura antiga tinha dois defeitos, ambos silenciosos — e o segundo só estava
 escondido pelo primeiro.
@@ -293,7 +293,7 @@ número estaria certo numa máquina comum e errado em qualquer outra, e não hav
 nada na função que conferisse.
 
 A função agora devolve a sequência crua para uma `caminhar(&[u8], logicos)`
-(`ffi.rs:149`) que:
+(`src-tauri/src/ai/ggml/ffi.rs:149`) que:
 
 - anda pelo `Size` que **cada registro anuncia** — os 48 medidos acima — e não pelo
   tamanho do struct;
@@ -313,7 +313,7 @@ número de layout escrito à mão.
 
 Os dois testes novos:
 
-- `a_caminhada_le_a_sequencia_pelo_tamanho_de_cada_registro` (`ffi.rs:1264`) monta
+- `a_caminhada_le_a_sequencia_pelo_tamanho_de_cada_registro` (`src-tauri/src/ai/ggml/ffi.rs:1297`) monta
   a sequência em bytes: dois núcleos de dois fios (`0b0011`, `0b1100`) contam
   `(2, 4)`; os mesmos dois núcleos anunciados com `Size = 64` — o caso da máquina de
   dois grupos — contam `(2, 4)` também, o que a leitura por `size_of` não fazia; um
@@ -321,9 +321,9 @@ Os dois testes novos:
   é filtrado pelo tipo e não vira fio de ninguém; e os quatro casos de recusa
   (truncado, grupo duplo, `Size` menor que o cabeçalho, soma de fios diferente da
   máquina) devolvem `None`.
-- `a_contagem_real_fecha_com_a_sequencia_da_api` (`ffi.rs:1344`) roda o caminho
+- `a_contagem_real_fecha_com_a_sequencia_da_api` (`src-tauri/src/ai/ggml/ffi.rs:1377`) roda o caminho
   verdadeiro contra a API desta máquina e confere o invariante: a contagem **cabe**
-  no total de fios (`1..=logicos`, `ffi.rs:1348`/`:1356`), e a escala publicada
+  no total de fios (`1..=logicos`, `src-tauri/src/ai/ggml/ffi.rs:1348`/`:1356`), e a escala publicada
   obedece a ela. **Este teste é o que achou o
   defeito (A):** ele nasceu vermelho — `a API de núcleos não respondeu nesta máquina
   Windows` — porque a conta em si estava certa e quem faltava era a chamada. Passou
@@ -563,7 +563,7 @@ uma alavanca nova na sonda e oito cargas `Destino::Sistema` transcritas abaixo.
 ### 10.1 O instrumento
 
 `alojamento::MemoriaProcesso` e `memoria_do_processo`
-([../src-tauri/src/ai/alojamento.rs:782](../src-tauri/src/ai/alojamento.rs)) são a
+([../src-tauri/src/ai/alojamento.rs:791](../src-tauri/src/ai/alojamento.rs)) são a
 ida a `K32GetProcessMemoryInfo` sobre o pseudo-handle do próprio processo
 (`GetCurrentProcess`), lendo três números do `PROCESS_MEMORY_COUNTERS_EX`:
 `WorkingSetSize` (residente), `PeakWorkingSetSize` (pico) e `PrivateUsage`
@@ -596,11 +596,11 @@ linha de saída em `:634`), junto da conta que `caber_no_sistema` faria para aqu
 mesma janela (`:503`). O quinto campo do combo — `threads,threads_lote,lote,fa,reempacotar`
 — mexe em `llama_model_params.use_extra_bufts`, o ligado que faz a biblioteca
 reempacotar pesos em tipos de buffer extras: `Afinacao.reempacotar`
-([../src-tauri/src/ai/ggml/ffi.rs:357](../src-tauri/src/ai/ggml/ffi.rs)) e
+([src-tauri/src/ai/ggml/ffi.rs:357](../src-tauri/src/ai/ggml/ffi.rs)) e
 `params_modelo_afinado` (`:694`), aplicado na carga por
 [`ggml/mod.rs:270`](../src-tauri/src/ai/ggml/mod.rs). `Afinacao` vazia — o caminho do
 aplicativo — não toca no campo, e é o que
-`o_reempacotamento_chega_aos_parametros_do_modelo` (`ffi.rs:1243`) prende: o padrão
+`o_reempacotamento_chega_aos_parametros_do_modelo` (`src-tauri/src/ai/ggml/ffi.rs:1243`) prende: o padrão
 da biblioteca neste runtime é **ligado**, o desligado chega, e as alavancas de
 contexto não vazam para a carga dos tensoriais.
 

@@ -285,7 +285,7 @@ da placa. O caminho inverso também não existe: a única lista que a rota perco
 de candidatos da sonda, e ela inteira cabe dentro do braço grátis.
 
 **A cadeia, num clique só.** `opencode_cadeia` (`commands.rs:663`) → `Maquina::erguer`
-(`opencode.rs:2547`): descobrir → **levantar o filho** → e só no braço grátis ainda sem modelo
+(`opencode.rs:2571`): descobrir → **levantar o filho** → e só no braço grátis ainda sem modelo
 gravado, censo e sonda. A ordem é do filho primeiro porque uma sonda sem porta diria «nada
 grátis» quando o que falta é um processo. O que volta é `Cadeia` (`opencode.rs:2615`) com
 `falta_instalar` — a única palavra que ainda é da pessoa. O botão «Conferir rota»
@@ -692,7 +692,7 @@ grafo nem o volume da conversa. O custo é de uma vez só por carga:
 A conta que explica o crescimento está no próprio log: a máscara larga é `n_ctx × 512 × 2 B` — 32 MiB
 em 32K, 64 MiB em 64K, 256 MiB em 262K — e os deltas medidos do *compute buffer* (581,02 − 549,02 = 32
 MiB; 773,02 − 581,02 = 192 MiB) batem com os deltas dela (64 − 32 e 256 − 64) sem sobra. O `512` é o
-`n_batch` da biblioteca, que o caminho do produto nunca mexe (`ffi.rs:704`–`:729`), e o produto usa
+`n_batch` da biblioteca, que o caminho do produto nunca mexe (`src-tauri/src/ai/ggml/ffi.rs:704-725`), e o produto usa
 `Afinacao::nenhuma()`. Na mesma sonda de 64K: KV de 2.048 MiB, 34 de 34 camadas na placa, 7.602 MiB
 livres dos 15.445 MiB. Nada ali diz respeito a uma rodada vazia nem a resposta lenta: é reserva de
 buffer, uma vez por carga. O app não chama `llama_log_set` em lugar nenhum, então essa conversa inteira
@@ -1124,7 +1124,7 @@ lê; o `Drop` derruba o fio nos três caminhos de saída, inclusive o pânico de
 nasce devolve `None` e não entra em pânico — escolha escrita no fonte (`opencode.rs:2751`).
 
 **E sai pelo servidor publicado junto.** `catalogo_publicado` (`mcp/servidor.rs:363`) encadeia o mesmo
-`local::catalogo()` do laço, e o conector embutido tem a allowlist forçada a `None` (`config.rs:75`) —
+`local::catalogo()` do laço, e o conector embutido tem a allowlist forçada a `None` (`src-tauri/src/config.rs:75`) —
 não há segundo cadastro a atualizar. Quem chama de fora passa por `call_tool` (`mcp/servidor.rs:295`),
 lê o efeito do catálogo publicado e cai em `ferramenta_cancelavel`, onde `Rede` é `Ask` em todo modo
 (`permissions/mod.rs:61`) e `Ask` emite cartão e suspende a chamada (`mcp/execucao.rs:262`–`:305`): um cliente
