@@ -31,12 +31,12 @@ item 11 lista o que ficou de fora.
 `Destructive`: é outro eixo. O que um `Destructive` faz no disco admite
 arrependimento; o texto que sai pela rede já está do outro lado antes de o
 cartão aparecer, e não tem volta. Por isso ele não se graduou com os três de
-sempre e por isso `evaluate` (`permissions/mod.rs:40-93`) o trata à parte em
+sempre e por isso `evaluate` (`permissions/mod.rs:41-94`) o trata à parte em
 cada braço:
 
 | modo | `ReadOnly` | `Mutating` | `Destructive` | **`Rede`** |
 | --- | --- | --- | --- | --- |
-| `Plan` | Allow | Deny | Deny | **Deny** (`:47-53`) |
+| `Plan` | Allow | Deny | Deny | **Deny** (`:48-54`) |
 | `Default` | Ask/Allow por grant | Ask/Allow | Ask, sem grant | **Ask, mesmo com grant** (`:76-81`) |
 | `AutoAccept` | Allow | Allow | Ask | **Ask** (`:69`) |
 | `Auto` | Allow | Allow | Allow | **Ask** (`:60-66`) |
@@ -46,10 +46,10 @@ Duas regras importam e as duas têm teste:
 
 - Nenhum modo devolve `Allow` para `Rede`, nem com comando composto, nem com a
   confiança da sessão. A régua percorre os cinco modos × composto × concedido
-  (`nenhum_modo_aprova_a_rede`, `permissions/mod.rs:318-353`), então um modo novo
+  (`nenhum_modo_aprova_a_rede`, `permissions/mod.rs:590-605`), então um modo novo
   que alguém acrescentar à lista de `AgentMode` cai dentro do teste no dia em
   que nascer.
-- No `Default` o `Rede` é conferido **antes** do `session_granted` (`:76-83`),
+- No `Default` o `Rede` é conferido **antes** do `session_granted` (`:77-83`),
   junto com o `Destructive`: um grant não pode tornar o modo padrão menos seguro
   do que o `AutoAccept`, que já pergunta.
   `a_confianca_da_sessao_nao_compra_a_porta_de_saida` (`:356-376`) confere isso pelo
@@ -197,7 +197,7 @@ montada de `hosts_permitidos()`.
 `CONTRIBUTING.md:42-45` exige paridade, e `idiomas.rs:385` (`chaves_pedidas`) varre o fonte atrás de
 `tr("literal")`, e o teste `toda_chave_pedida_pelo_codigo_existe_em_todo_idioma`
 (`idiomas.rs:250`) cobra texto em todo idioma. Toda frase visível desta frente sai
-por `frase()` / `erro()` (`web.rs:241-250`), que montam a chave em tempo de
+por `frase()` / `erro()` (`web.rs:247-255`), que montam a chave em tempo de
 execução — a mesma saída que `campo()` e `ferramenta()` já usam para famílias
 compostas — e as trinta e uma chaves abaixo foram publicadas nas duas pastas na mesma
 roda em que o texto foi escrito. A tabela é o espelho do catálogo, não um dossiê
@@ -251,7 +251,7 @@ Trinta e uma chaves — e a tabela esteve velha em uma: a conferência desta rod
 pareou linha por linha com `CHAVES` (`web.rs:2073-2105`) e achou `rede.cache` no
 censo do fonte sem linha no dossiê. Uma a mais, do lado da tela, e ela também está publicada:
 `efeito.saiDaMaquina` · "Sai da máquina" · "Leaves the machine". A tela conhecia
-três efeitos; hoje `src/lib/types.ts:48` declara `ToolEffect = "read-only" |
+três efeitos; hoje `src/lib/types.ts:49` declara `ToolEffect = "read-only" |
 "mutating" | "destructive" | "rede"`, `src/lib/display.ts:28-39` aponta
 `EFFECT_KEY.rede` para essa chave e `EFFECT_ICON.rede` para o globo, e
 `src/components/GrafoNeural.tsx:371` dá ao fio a cor `--egress` (`src/styles.css:14`,
@@ -482,7 +482,7 @@ $ npm run build
 ```
 
 Os 51 testes em `0.01 s` são a prova de que nenhum deles atravessou a rede: o
-transporte entra por `Coletor` (`web.rs:801`) e o cache por `PortaCache` (`:763`),
+transporte entra por `Coletor` (`web.rs:807`) e o cache por `PortaCache` (`:769`),
 e o teste injeta os dois. O que continua sem medição é o §10: a busca ao vivo, o
 pinning de endereço contra DNS real e o pixel desta folha nova.
 
@@ -503,7 +503,7 @@ estava velho:
 | `permissions/mod.rs:273-303` | `permissions/mod.rs:318-353` | `nenhum_modo_aprova_a_rede` |
 | `permissions/mod.rs:305-323` | `permissions/mod.rs:356-376` | `a_confianca_da_sessao_nao_compra_a_porta_de_saida` |
 | `permissions/mod.rs:325-333` | `permissions/mod.rs:379-386` | `o_efeito_da_rede_serdeja_como_a_palavra_rede` |
-| `permissions/mod.rs:40-93`, `:47-53`, `:60-66`, `:69`, `:76-83` | iguais | conferidos um a um: continuam certos |
+| `permissions/mod.rs:41-94`, `:48-54`, `:61-67`, `:68-71`, `:77-83` | cada um desceu uma linha | conferidos um a um contra a arvore desta roda: o `evaluate` comeca em `:41`, nao `:40` |
 | `src/styles.css:3500`, `:3822` | `:3566`, `:3888` | `.lig-fio--rede`, `.lig-porta--rede.on .lig-ponto` |
 | `Cargo.toml:47`, `:24` | `Cargo.toml:55`, `:32` | as linhas de `reqwest` e `tokio` |
 | `lib.rs:38-46` | `lib.rs:38` + `:44-45` + `:59-60` | `pastas.json`, `rede_path`, `geracao.json`/`adaptadores.json` |
@@ -595,7 +595,7 @@ parseada e ranqueada, é uma resposta. Continua sem medição o resto do §10.
 - A porta pública ganhou a forma com parada: `buscar` (`web.rs:922`) recebe
   `Option<Parada>`, `buscar_com` (`web.rs:929`) é a chamada de teste sem ela, e
   `buscar_com_parada` (`web.rs:936`) é a forma completa. O dispatch passa o
-  predicado no mesmo braço do `cmd` (`local/mod.rs:382`).
+  predicado no mesmo braço do `cmd` (`local/mod.rs:454`).
 
 ### Os sete testes, e o que cada um segura
 
@@ -619,10 +619,10 @@ sozinho.
 
 | mutante | a linha trocada | onde morreu |
 | --- | --- | --- |
-| A | `ate_parada` lê depois do primeiro tick | `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`: `a parada estava ligada: "chegou"` (`web.rs:2828`), e `a_parada_baixa_deixa_a_viagem_chegar`: «a parada nem foi olhada» (`web.rs:2849`) |
+| A | `ate_parada` lê depois do primeiro tick | `uma_parada_ja_acendida_nao_deixa_a_viagem_comecar`: `a parada estava ligada: "chegou"` (`web.rs:2902`), e `a_parada_baixa_deixa_a_viagem_chegar`: «a parada nem foi olhada» (`web.rs:2923`) |
 | B | `buscar_na` chama `coletar(&alvos, maximo, None)` | `a_parada_do_turno_chega_ato_o_coletor` (`web.rs:2941`) e a de porta (`web.rs:2907`), com a rede respondendo em 1,16 s |
 | C | `ColetorReal` sem `correndo_com_parada` | `a_parada_acendida_depois_da_entrada_corta_antes_do_soquete` — o transcript do defeito acima |
-| D | `local/mod.rs:382` passa `None` | `o_parar_do_turno_chega_a_busca_web`: `left: "A busca na web está desligada: ligue em Configurações › Rede"`, `right: "pedido cancelado"` (`local/mod.rs:570`) |
+| D | `local/mod.rs:454` passa `None` | `o_parar_do_turno_chega_a_busca_web`: `left: "A busca na web está desligada: ligue em Configurações › Rede"`, `right: "pedido cancelado"` (`local/mod.rs:778-789`) |
 | E | `ate_parada` lê uma vez e dorme para sempre | `a_parada_acendida_no_meio_da_viagem_corta_a_viagem`, depois de `finished in 60.01s` — o sono de 60 s inteiro, que é a medida de «não cortou» |
 
 O mutante A é o que este arquivo errou ao escrever a correção, e ele sobreviveu ao
@@ -633,21 +633,21 @@ não o texto do erro — lição que vale para as próximas duas portas.
 ### O ponteiro que a própria roda quebrou
 
 Inserir 229 linhas em `web.rs` moveu os números que o §13 e o §14 derivaram na
-manhã. Re-derivados um a um contra a árvore desta roda:
+manhã. Re-derivados um a um contra a árvore desta roda, e de novo na roda de 2026-12-18 — a coluna da manhã perdeu o prefixo `web.rs:` porque número de ontem não é ponteiro de hoje, e a da direita é o que resolve na árvore atual:
 
 | ponteiro da manhã | hoje |
 | --- | --- |
-| `web.rs:829` (`coletar_em_paralelo`) | `web.rs:878` |
-| `web.rs:109` (`TETO_SIMULTANEOS`) | `web.rs:113` — 109 é agora `PASSO_PARADA` |
-| `web.rs:105` (`PRAZO_FONTE`) | `web.rs:105`, conferido: não mexeu |
-| `web.rs:956` (`chave_de_url`) | `web.rs:1024` |
-| `web.rs:1004` (`pontuacao`) | `web.rs:1072` |
-| `web.rs:1053` (`escolher_resultados`) | `web.rs:1121` |
-| `web.rs:1484-1536` (`saida()`) | `web.rs:1552-1604` |
-| `web.rs:460-501` (`validar`) | `web.rs:464-505` |
-| `web.rs:797` (`Coletor`) / `:759` (`PortaCache`) | `web.rs:801` / `:763` |
-| `web.rs:2005-2037` (`CHAVES`) | `web.rs:2073-2105` |
-| `web.rs` com 2688 linhas | 2917 linhas |
+| `:829` (`coletar_em_paralelo`) | `web.rs:884` |
+| `:109` (`TETO_SIMULTANEOS`) | `web.rs:112` — `:108` é `PASSO_PARADA` |
+| `:105` (`PRAZO_FONTE`) | `web.rs:104` |
+| `:956` (`chave_de_url`) | `web.rs:1036` |
+| `:1004` (`pontuacao`) | `web.rs:1084` |
+| `:1053` (`escolher_resultados`) | `web.rs:1133` |
+| `:1484-1536` (`saida()`) | `web.rs:1564-1616` |
+| `:460-501` (`validar`) | `web.rs:470-511` |
+| `:797` (`Coletor`) / `:759` (`PortaCache`) | `web.rs:807` / `:769` |
+| `:2005-2037` (`CHAVES`) | `web.rs:2081-2113` |
+| `web.rs` com 2688 linhas | 2 991 linhas nesta roda |
 | `mcp/execucao.rs:319` / `:758` (BANCOS, CONC3) | `:325` / `:764` — derivação da M6, já corrigida lá |
 
 **Passada de 2026-12-17.** A tabela acima é o ledger do dia em que foi medida e não se

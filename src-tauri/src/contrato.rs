@@ -365,6 +365,120 @@ mod testes {
         );
     }
 
+    /// `CONTRIBUTING.md:53-62` escreve duas metades da mesma regra: quem precisa do
+    /// motor espera **fora** da thread da janela (`spawn_blocking`), e comando
+    /// síncrono da UI nunca espera o motor — ou lê cache, ou tenta a trava e recusa
+    /// com `erros.motorOcupado`. A folha `CONC.md` deixou isso como follow-up sem
+    /// instrumento. Medido hoje, a regra vale: os cinco sítios de `commands.rs` que
+    /// alcançam o motor — quatro `acquire(` e um `crate::bancada::rodar(` — estão
+    /// dentro de `spawn_blocking` de comandos `async` (`acoes_painel`, `ide_editar`,
+    /// `chat_compactar`, `bancada_rodar`), e o que um clique síncrono alcança usa
+    /// `trava_motor_sem_esperar` (`state.rs:930`). O que não havia era o que impede a
+    /// volta: um comando síncrono novo que chame `ai.acquire(…)` congela a janela pelo
+    /// tempo de uma carga de pesos — foi assim que `ai_status` travou a interface uma
+    /// vez, e é a classe que a própria regra nomeia.
+    ///
+    /// A agulha inclui `bancada::rodar(` porque é o único caminho da superfície de IPC
+    /// que chega ao motor por função de outro módulo: um wrapper esconde a aquisição de
+    /// quem só lê `acquire(`.
+    ///
+    /// A varredura é do arquivo da superfície de IPC, bloco a bloco de
+    /// `#[tauri::command]`. Exige quatro coisas: que o leitor veja os 176 comandos
+    /// (sem isso, ausência não prova nada), que ao menos três citem o motor (senão o
+    /// contrato virou nome morto), que nenhum bloco síncrono cite uma das agulhas, e
+    /// que todo bloco assíncrono que cite tenha `spawn_blocking` antes da primeira
+    /// citação.
+    ///
+    /// Mutação provada (bateria I, casos I1–I6, corrida de `src-tauri/` com
+    /// `python -u ../scratch/mut-motor.py`, painel = o que o `cargo test` cuspiu):
+    /// I1 comando síncrono chamando `state.ai.aplicar_adaptadores()` → vermelho na
+    /// lista de síncronos; I2 comando síncrono chamando `crate::bancada::rodar(…)` →
+    /// vermelho na mesma lista, e é este caso que paga a agulha extra; I3 a busca por
+    /// `spawn_blocking` trocada por `spawn_blocking_ok` → vermelho na lista de async,
+    /// onde o painel nomeia `acoes_painel`; I4 o marcador por `#[tauri::commando]` →
+    /// vermelho no piso de 170; I5 o caminho lido por `src/comandos.rs` → vermelho em
+    /// «não li»; I6 a agulha `acquire(` por `aquire(` → vermelho no piso de 3. O caso
+    /// I3 foi refeito: a primeira versão trocava `spawn_blocking` por `spawn_blockin`,
+    /// que é prefixo do original e continua casando — o painel saiu verde, e verde aqui
+    /// não era o guarda aprovando, era a mutação que não existia. Agulha que casa por
+    /// prefixo não prova nada.
+    #[test]
+    fn nenhum_comando_sincrono_espera_o_motor() {
+        let alvo = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands.rs");
+        let Ok(texto) = fs::read_to_string(&alvo) else {
+            panic!("não li {alvo:?}: um guarda que não vê o arquivo não pode afirmar ausência");
+        };
+        let linhas = producao(&texto);
+        let inicio: Vec<usize> = linhas
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, l))| l.trim() == "#[tauri::command]")
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            inicio.len() >= 170,
+            "o leitor achou só {} blocos de comando em commands.rs, e a varredura de 2026-12-18 \
+             mediu 176: sem blocos vistos, «nenhum comando espera o motor» não prova nada",
+            inicio.len()
+        );
+
+        let mut esperando_dentro = 0usize;
+        let mut sincronos = Vec::new();
+        let mut sem_bloco = Vec::new();
+        for (ordem, &ini) in inicio.iter().enumerate() {
+            let fim = inicio.get(ordem + 1).copied().unwrap_or(linhas.len());
+            let Some(assin) = (ini + 1..fim).find(|&i| linhas[i].1.contains("fn ")) else {
+                continue;
+            };
+            let numero = linhas[assin].0;
+            let async_ = linhas[assin].1.contains("async fn");
+            let corpo = &linhas[(assin + 1)..fim];
+            let Some(citada) = corpo.iter().position(|(_, l)| {
+                l.contains("acquire(")
+                    || l.contains("aplicar_adaptadores(")
+                    || l.contains("bancada::rodar(")
+            }) else {
+                continue;
+            };
+            esperando_dentro += 1;
+            if !async_ {
+                sincronos.push(format!(
+                    "commands.rs:{numero} → {}",
+                    linhas[assin].1.trim()
+                ));
+            } else if !corpo[..citada]
+                .iter()
+                .any(|(_, l)| l.contains("spawn_blocking"))
+            {
+                sem_bloco.push(format!(
+                    "commands.rs:{numero} → {} espera o motor sem sair da thread da janela",
+                    linhas[assin].1.trim()
+                ));
+            }
+        }
+        assert!(
+            esperando_dentro >= 3,
+            "nenhum bloco de comando alcança o motor: ou ele saiu da superfície de IPC, \
+             ou o leitor parou de ver o arquivo — os quatro blocos medidos eram esperados"
+        );
+        assert!(
+            sincronos.is_empty(),
+            "{} comando(s) síncrono(s) de commands.rs esperam o motor, contra \
+             CONTRIBUTING.md:53-62: a carga de pesos corre na thread que desenha e a janela \
+             para de responder até o modelo chegar.\n{}",
+            sincronos.len(),
+            sincronos.join("\n")
+        );
+        assert!(
+            sem_bloco.is_empty(),
+            "{} comando(s) assíncrono(s) seguram o motor sem `spawn_blocking` antes da \
+             chamada, contra a mesma regra — `.await` num comando ainda corre no runtime da \
+             janela.\n{}",
+            sem_bloco.len(),
+            sem_bloco.join("\n")
+        );
+    }
+
     /// O `clippy::missing_safety_doc` só reconhece o cabeçalho `# Safety` em
     /// inglês, e este crate escreve o invariante do chamador em português, sob
     /// `# Segurança`: as vinte funções `pub unsafe` do FFI (`ai/ggml/ffi.rs`,

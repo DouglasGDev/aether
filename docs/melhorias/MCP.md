@@ -187,7 +187,7 @@ gerente inteiro (`lib.rs:278`) e o servidor MCP é uma das coisas que ele derrub
 - as que terminam saem do conjunto enquanto o laço ainda aceita
   (`servidor.rs:434`), senão a lista só cresceria até o `fechar`;
 - `drenar` (`servidor.rs:498`) espera o que está em curso com teto
-  (`PRAZO_DRENO`, 2 s em `servidor.rs:412`) e, estourado, corta o resto com
+  (`PRAZO_DRENO`, 2 s em `servidor.rs:417`) e, estourado, corta o resto com
   `conexoes.shutdown()` (`servidor.rs:504`) — o `fechar` do aplicativo não fica
   refém de um cliente mudo do outro lado da loopback. Os dois segundos cabem nos
   cinco de `PRAZO_DESLIGAR` (`lib.rs:286`) com folga, e é por isso que o valor é 2.
@@ -261,7 +261,7 @@ módulo local sem saber o que é turno:
   (`local/mod.rs:375`). Os outros doze braços continuam sem receber nada porque não há
   o que cortar neles — `ler_arquivo` volta quando o disco volta. (Na manhã desta
   roda eram treze com um vazio: `buscar_na_web` passou a receber o predicado à
-  tarde, `local/mod.rs:382`, e o braço saiu desta lista no §15 de `REDE.md`.)
+  tarde, `local/mod.rs:454`, e o braço saiu desta lista no §15 de `REDE.md`.)
 - `terminal::executar_com_parada` (`local/terminal.rs:208`) é a função de verdade e
   `terminal::executar` (`local/terminal.rs:200`) virou o wrapper `None`, o que deixou as
   sete chamadas existentes de `executar` no arquivo apontando para o mesmo caminho,
@@ -330,7 +330,7 @@ $ cd "C:/Aether AI" && npm run build → ✓ built in 710ms, chunk de entrada 77
 com `Checking aether` impresso antes do `Finished`): check com cache não mede aviso.
 
 **O que a parada ainda não fazia aqui.** Ela era aceita por `local::executar` e
-obedecida por um ramo. `web::buscar` (`local/web.rs:916`, despachada em `local/mod.rs:382`)
+obedecida por um ramo. `web::buscar` (`local/web.rs:922`, despachada em `local/mod.rs:454`)
 corria até o `PRAZO_GERAL` de 15 s (`web.rs:97`) sem olhar quem chamou — a roda da
 mesma tarde fechou esse ramo, com cinco mutantes, no §15 de `REDE.md`. Nos cinco
 motores de banco de rede a §6 de `BANCOS.md` continua declarando o mesmo: `block_on`
@@ -406,7 +406,7 @@ linha a linha:
 | `connector_tools` → `McpManager::tools` | `commands.rs:193` | `tools` tem outros chamadores (`all_tools`, `anunciadas`) — **fica** |
 | `tool_catalog` → `McpManager::catalog` | `commands.rs:198`, `manager.rs:324` | nenhum outro — **sai** |
 | `resolve_intent` → `search_tools` → `intent::rank` | `commands.rs:203`, `manager.rs:315`, `intent.rs:13` | `rank` só tinha este chamador — **sai** |
-| `chat_history` → `session::trava_historico` | `commands.rs:1468`, `session.rs:575` | a trava tem quinze chamadores — **fica** |
+| `chat_history` → `session::trava_historico` | `commands.rs:1465`, `session.rs:668` | a trava tem quinze chamadores — **fica** |
 | `mcp/catalog.rs` (`CatalogBudget`, `CatalogEntry`, `render`, `estimate_tokens`) | 140 linhas, 6 testes | `render` só era chamado por `manager.rs:335` — **sai** |
 | `mcp/intent.rs` (`tokens`, `rank`) | 117 linhas, 7 testes | só `manager.rs:321` — **sai** |
 

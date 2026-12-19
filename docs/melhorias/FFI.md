@@ -291,7 +291,7 @@ pointer but is not marked `unsafe`
    em `ai/ggml/ffi.rs:24` e `voz/ffi.rs:14`, com o motivo e o nome do guarda
    escritos no cabeçalho do módulo.
 5. **O guarda** `contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito`
-   (`contrato.rs:376`): varre todo `.rs` de `src`, e para cada `pub unsafe fn`
+   (`contrato.rs:490`): varre todo `.rs` de `src`, e para cada `pub unsafe fn`
    fora de bloco de teste exige `# Segurança` no bloco contíguo de `///` acima da
    assinatura, subindo antes pelos atributos. Mesma forma do guarda de travas
    (`trava_de_dado_puro_recupera_do_envenenamento`), na língua do projeto.

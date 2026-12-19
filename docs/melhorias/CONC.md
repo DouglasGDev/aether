@@ -10,11 +10,11 @@ O mutex do motor **é** segurado a geração inteira:
 - `state.rs::acquire`, comentário "O guard é segurado durante a geração inteira"
   (linha 431 depois da mudança; ~390 antes). O `MutexGuard` devolvido por
   `acquire` vive até o fim de `run_chat_turn`.
-- `commands.rs:1122` `let mut guard = ai.acquire(spec)` e `commands.rs:1181`
-  `session::run_turn(&mut loaded.engine, …)` correm sob esse guard, incluindo o
-  gate de permissão em `commands.rs:1173` `runtime.block_on(manager.call_tool(…))`.
-  Isso contradiz `CONTRIBUTING.md:49-51` ("Lock de motor não é segurado durante a
-  geração"). Ver follow-up abaixo — não foi tocado neste lote.
+- `commands.rs`, `:1122` à época `let mut guard = ai.acquire(spec)` e `:1181`
+  `session::run_turn(&mut loaded.engine, …)` correm sob esse guard, incluindo o gate
+  de permissão em `:1173` `runtime.block_on(manager.call_tool(…))`. Isso contradiz
+  `CONTRIBUTING.md`, `:49-51` à época ("Lock de motor não é segurado durante a
+  geração"). Ver follow-up abaixo, que fecha o item com os números de hoje.
 
 O deadlock **original** de status já estava mitigado: `ai_status` lê `janela` e
 `acelerador` em cache (`state.rs:330,425-430`; `commands.rs:626-628`), não pelo
@@ -102,29 +102,55 @@ necessário, então nada ficou `#[ignore]`.
   - en-US: `"motorOcupado": "the engine is busy right now; wait for the load or the turn to finish before switching conversations"`
   - Sem placeholders. Entra no objeto `erros` dos dois arquivos.
 
-## Follow-up documentado — a tensão regra-vs-código (NÃO corrigido neste lote)
+## Follow-up do item regra-vs-código: já tinha decidido (medido 2026-12-18)
 
-`CONTRIBUTING.md:49-51` diz "Lock de motor não é segurado durante a geração", mas
-`state.rs::acquire` (431) + `commands.rs:1122,1181` seguram o guard a geração
-inteira, inclusive sobre o `runtime.block_on` do gate (1173). Este lote removeu o
-congelamento da UI nos comandos de conversa sem tocar esse modelo. Honrar a regra
-exige uma decisão de design, com duas opções:
+O item pedia ao maintainer que escolhesse entre (1) dar ao turno um handle do motor
+e (2) reescrever a regra para descrever o código. A escolha foi feita **no mesmo dia,
+três horas depois de a folha ser escrita**, e a folha não ficou sabendo:
 
-1. **Handle do motor possuído pelo turno.** `acquire` carregaria/devolveria um
-   handle que o turno leva para dentro de `spawn_blocking` e larga ao terminar;
-   o `Mutex` cobriria só a carga/troca de modelo, não a geração. `ai_status` e os
-   comandos de conversa passariam a ler o estado sem disputar a geração. Custa
-   refatorar a posse do motor (`Engine`/`LoadedModel` hoje vivem dentro do
-   `Mutex<Option<…>>`) e re-ver o gate, que hoje corre sob o guard.
-2. **Atualizar a regra.** Assumir que o guard é mesmo segurado a geração inteira
-   (é o que serializa um turno por vez sobre o KV) e reescrever
-   `CONTRIBUTING.md:49-51` para descrever o contrato real: o que não pode esperar
-   o motor são os comandos síncronos da UI, que leem estado em cache
-   (`janela`/`acelerador`/`loaded_id`) ou, como agora, recusam com motivo real.
+| hora | commit | o que ele fez |
+|---|---|---|
+| 12:59 | `b02a397` | escreve este follow-up afirmando que o fonte desmente a regra de `CONTRIBUTING.md` |
+| 15:51 | `a7d5f2d` | «O app para de garantir memória que o modelo não leu» — o item de regra vira **«O guard do motor é segurado a geração inteira, e é assim de propósito»** |
 
-A opção 1 é a que honra a regra como escrita; a opção 2 é a que descreve o código
-como ele é. A escolha pertence ao maintainer — forçar a refatoração da posse do
-motor dentro deste lote seria arriscado e está fora do escopo cirúrgico pedido.
+Conferido nos dois blobs, não na memória: `git show b02a397:CONTRIBUTING.md` tem a
+frase velha na linha 49, `git show a7d5f2d:CONTRIBUTING.md` tem a nova na mesma
+linha. A opção 2 foi adotada, e `CONC2.md:39-46` registrou o motivo técnico — «a
+regra como escrita estava errada, não o código». O que faltou foi voltar aqui:
+`a7d5f2d` reescreveu a regra, abriu a folha `CONC2.md` e não abriu esta. É o segundo
+exemplo do achado que a parte 8 de `PLANO.md` nomeou: follow-up mora na folha de quem
+o abriu, e quem resolve o assunto escreve na folha do próprio lote.
+
+Os números que as duas seções citavam eram a árvore de 2026-11-20. Contra a árvore
+desta roda: a regra em `CONTRIBUTING.md:53-62` (desceu de `:49` porque entraram itens
+acima), `acquire` em `state.rs:1068`, os quatro `acquire(` de `commands.rs` em `:2427`,
+`:2497`, `:2771` e `:2884`, o `block_on` do gate em `commands.rs:2558`, `bancada::rodar(`
+em `commands.rs:3652` dentro de `spawn_blocking` (`:3645`), e o que um clique síncrono
+alcança usando `trava_motor_sem_esperar` (`state.rs:930`). Os cinco caminhos que chegam
+ao motor pela superfície de IPC estão dentro de `spawn_blocking` de comandos `async`:
+regra e fonte dizem a mesma coisa, e é assim que o item fecha.
+
+**A opção 1 continua aberta, e não foi feita.** Um handle possuído pelo turno ainda é o
+que separaria «o turno tem o motor» de «o modelo está carregando», e o custo registrado
+na época permanece: refatorar a posse de `Engine`/`LoadedModel` dentro do
+`Mutex<Option<…>>` e re-ver o gate, que hoje corre sob o guard — e, como `CONC2.md:36-38`
+mede, os quatro leitores que hoje se protegem esperando o guard teriam de se proteger de
+outra forma. É decisão de design do maintainer, não tarefa de lote cirúrgico.
+
+### O que não havia e passou a haver: o instrumento
+
+O item vivia só no texto do `CONTRIBUTING.md`, e a volta dele é um comando síncrono novo
+que chame `ai.acquire(…)` — que é exatamente como `ai_status` travou a interface uma vez.
+Entrou `contrato::testes::nenhum_comando_sincrono_espera_o_motor` em
+`src-tauri/src/contrato.rs`: varre `commands.rs` bloco a bloco de `#[tauri::command]`,
+exige ver os 176 comandos, exige que ao menos três citem o motor, proíbe que bloco
+síncrono cite `acquire(`, `aplicar_adaptadores(` ou `bancada::rodar(`, e exige
+`spawn_blocking` antes da primeira citação nos assíncronos. Seis mutações corridas
+(bateria I, `scratch/mut-motor.py`), todas vermelhas e restauradas byte a byte: I1 e I2
+são comandos síncronos falsos que esperam o motor — I2 por função de outro módulo, o
+caso que a agulha `bancada::rodar(` existe para ver; I3 quebra a busca por
+`spawn_blocking`; I4 quebra o marcador; I5 aponta o leitor para um arquivo que não
+existe; I6 quebra a agulha `acquire(`.
 
 ## O que foi lido para confirmar
 

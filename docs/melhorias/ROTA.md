@@ -37,7 +37,7 @@ de alguém que o espere, e a descoberta custa um processo por candidato.
 - `descobrir` (`opencode.rs:381`) percorre os candidatos e para no primeiro que responde um
   número; o shim do `PATH` que responde erro não encerra a procura — o binário da
   plataforma vem logo abaixo.
-- `Servidor::abrir` (`opencode.rs:1039`) escolhe porta livre, injeta config e senha, e chama
+- `Servidor::abrir` (`opencode.rs:1059`) escolhe porta livre, injeta config e senha, e chama
   `esperar` (20 s de prazo).
 - `Servidor::vivo` (`opencode.rs:1132`) é a prova de vida: `try_wait` vê o processo que saiu,
   o pedido curto de `PRAZO_VIDA` (5 s, `opencode.rs:109`) vê o processo vivo que parou de
@@ -697,7 +697,7 @@ exceção medida: um `escrever_arquivo` de 47 s. Ou seja, o turno lento é soma 
 de app.
 
 **Não medido.** A rodada específica que ele perdeu: nada no registro guarda o motivo de parada de um
-turno que falhou — `acoes` é de chamada de ferramenta e de conclusão (`src-tauri/src/registro.rs:624`–`:643`,
+turno que falhou — `acoes` é de chamada de ferramenta e de conclusão (`src-tauri/src/registro.rs:629`–`:648`,
 `ponte.rs:1240`–`:1278`), e a `Medicao` só é emitida no `Done`, nunca na saída de erro. As cinco frases
 cobrem as formas que o fonte consegue distinguir; qual delas foi a daquele turno não tem como saber
 depois. Se acontecer de novo, a tela agora diz qual história foi.
@@ -774,7 +774,7 @@ aberta somente-leitura) e **nenhum dos três números se reproduz** como afirma�
   primeira fez efeito e mudou o estado — erro com novidade é progresso, não parede.
 
 Achei de propósito uma segunda divergência ao mexer aí: `negada-modo` sai com `ok = 1`
-(`opencode.rs:1949`, a rota gravando a própria recusa de permissão) enquanto `negada-card` sai com
+(`opencode.rs:1950`, a rota gravando a própria recusa de permissão) enquanto `negada-card` sai com
 `ok = 0` (`mcp/execucao.rs:358`). Duas portas, dois sentidos para a mesma coluna. Não é defeito de
 registro — é motivo para nunca calibrar a escada por `ok`.
 
@@ -852,7 +852,7 @@ Rota provada por fora no mesmo boot (`scratch/cdp-opencode-prova.mjs`): filho em
   `a_reserva_que_falha_numa_volta_ainda_da_o_parecer_na_outra` (`commands.rs:4950`) com
   `assertion left == right failed: a segunda volta não aconteceu / left: 1 / right: 2`.
 - **M3** — `data.message` ignorado de volta em `causa_do_erro`: vermelho em
-  `a_frase_do_provedor_chega_na_causa_do_erro` (`opencode.rs:3561`) mostrando no pânico a string nua
+  `a_frase_do_provedor_chega_na_causa_do_erro` (`opencode.rs:3615`) mostrando no pânico a string nua
   `APIError` — o sintoma vivo de §14.3 reproduzido pela mutação, a forma mais cara de dizer que o
   teste cobria o defeito real.
 
@@ -870,7 +870,7 @@ Suíte depois de tudo: **1491 passaram, 0 falharam, 35 ignorados**, zero avisos 
 ### 14.7 O que fica aberto, dito com o número
 
 - **Nenhuma linha nova no ledger para a escalada.** Ela vive no cartão e no evento. Acrescentar uma
-  família de linha pediria mudança de esquema (`src-tauri/src/registro.rs:624-641`) e a folha de hoje não teria com
+  família de linha pediria mudança de esquema (`src-tauri/src/registro.rs:629-648`) e a folha de hoje não teria com
   que calibrar nada novo. Decisão, não esquecimento — o rastro de 3 recusas em fila (§14.2) já é
   suficiente para reconstruir a volta.
 - **A escada é de um turno, e a escada bate na porta uma vez.** `Atolar` (`ai/session.rs:425`)
@@ -973,7 +973,7 @@ máquina registra como três vitórias e nunca pede a segunda cabeça.
 |---|---|---|---|
 | A escada do turno | `Execucao.ok` = «`run_tool` não devolveu `Err`» | `session.rs:1157-1159` | deu certo |
 | A folha de ações | `is_error` ← `Saida.erro`, cujo único produtor do backend inteiro era `opencode.rs:2800` | `execucao.rs:607` | ato concluído |
-| O cartão na tela | `vista.codigo === 0 && !vista.estourou` | `ToolCard.tsx:287` (à época; hoje `:301`, que chama `cartaSemFim` de `:74`) | **não** deu certo |
+| O cartão na tela | `vista.codigo === 0 && !vista.estourou` | `ToolCard.tsx`, `:287` à época; hoje `:301`, que chama `cartaSemFim` de `:74` | **não** deu certo |
 
 Ou seja: a mesma chamada vestia chip verde na lista (`Conversation.tsx:348-355`, hoje `:355-362`),
 cruz vermelha dentro do cartão (`ToolCard.tsx:325-327`, hoje `:339-341`) e linha de «feito» na folha. A
@@ -1074,7 +1074,7 @@ e que devolve o parecer como resultado de ferramenta, não como mensagem nova na
 | `ferramenta_rota()` | `opencode.rs:2665` | a declaração: efeito `Rede`, `{pergunta, motivo}`, só `pergunta` obrigatória |
 | `.chain([...])` | `local/mod.rs:314` | entra no catálogo depois das ferramentas de agente |
 | braço do despacho | `local/mod.rs:448` | `"rota_perguntar" => crate::ai::opencode::rota_perguntar(&args, parada)` |
-| `Mao` / `MAO` | `opencode.rs:2634` / `:2640` | máquina, ponte e ajustes entregues uma vez |
+| `Mao` / `MAO` | `opencode.rs:2688` / `:2694` | máquina, ponte e ajustes entregues uma vez |
 | `ferramenta_instalar` | `opencode.rs:2646`, chamada em `lib.rs:190` | no `setup`, antes de `app.manage` |
 | `rota_perguntar` | `opencode.rs:2758` | o corpo: abre, escolhe rota, pergunta, veste o cartão |
 | `Vigia` | `opencode.rs:2691`, `Drop` em `:2720` | ponte entre o `Parar` (closure) e o `AtomicBool` da reserva |

@@ -1749,7 +1749,7 @@ subiu para **20** — as doze novas também têm a seção na linha de cima. A r
 de instrumento em vez de ser calada: o `#![allow(clippy::missing_safety_doc)]` fica nos
 dois arquivos de FFI (`ai/ggml/ffi.rs:24`, `voz/ffi.rs:14`) com o nome do substituto
 escrito no cabeçalho do módulo, e o substituto é o guarda
-`contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` (`contrato.rs:376`), que
+`contrato::testes::todo_unsafe_publico_tem_o_invariante_escrito` (`contrato.rs:490`), que
 recorta o bloco de teste com `producao` e exige `# Segurança` no bloco contíguo de `///`
 acima de cada `pub unsafe fn`, subindo antes pelos atributos. É a mesma forma do guarda de
 travas de `CONTRATO.md`, registrado lá como **C5**.
@@ -2336,7 +2336,7 @@ folha de ações o buraco era do mesmo tipo: `is_error` vem de `Saida.erro` (`ex
 e o único lugar do backend que acende esse sinal é a própria rota de escalada
 (`opencode.rs:2800`), então a folha chamava «ato concluído» a um processo morto no prazo. E na
 tela as duas metades discordavam: `Conversation.tsx:348-355` (hoje `:355-362`) pinta pelo `tool.ok`
-cru, `ToolCard.tsx:287` (hoje `:301`) calcula `vista.codigo === 0 && !vista.estourou` — chip verde fora, cruz
+cru, `ToolCard.tsx`, `:287` à época (hoje `:301`) calcula `vista.codigo === 0 && !vista.estourou` — chip verde fora, cruz
 vermelho dentro, sobre a mesma chamada.
 
 ### A escolha: um sinal novo, não virar o velho
@@ -2909,3 +2909,145 @@ medidos acima, não de memória: a folha foi escrita duas horas antes da varredu
 que a resolvia. O que isso **não** prova é que nenhum outro sítio do crate ficou
 de fora da varredura por engano — conferi `commands.rs` e o `PermissionGate`, não
 as outras 25 folhas contra o fonte de hoje.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 9: a regra que o fonte já cumpria ganha instrumento (medido 2026-12-18)
+
+### Por que esta passada existe
+
+`CONC.md:105` tinha um follow-up que dizia: «a tensão regra-vs-código —
+`CONTRIBUTING.md:49-51` diz "Lock de motor não é segurado durante a geração", mas
+`state.rs::acquire` (431) + `commands.rs:1122,1181` seguram o guard a geração inteira
+… A escolha pertence ao maintainer». Fui escolher. A medição disse que alguém já
+tinha escolhido, no mesmo dia, três horas depois de a folha ser escrita.
+
+| hora | commit | o que ele fez |
+|---|---|---|
+| 12:59 | `b02a397` | escreve o follow-up dizendo que o fonte desmente a regra |
+| 15:51 | `a7d5f2d` | «O app para de garantir memória que o modelo não leu» — o item de regra vira **«O guard do motor é segurado a geração inteira, e é assim de propósito»** |
+
+Conferido nos blobs, não na memória: `git show b02a397:CONTRIBUTING.md` tem a frase
+velha na linha 49; `git show a7d5f2d:CONTRIBUTING.md` tem a nova na mesma linha 49. A
+opção 2 do item foi adotada, e a folha `CONC2.md:39-46` registrou o motivo técnico na
+mesma leva — «a regra como escrita estava errada, não o código». O que não aconteceu
+foi voltar a `CONC.md`: quem reescreveu a regra escreveu a explicação em outra folha.
+É o segundo caso do achado que a parte 8 nomeou, e agora com duas instâncias medidas:
+follow-up mora na folha de quem o abriu, e quem resolve o assunto escreve na do próprio
+lote. `CONC.md` fecha por medição, com os números de hoje, e a opção 1 continua
+registrada como decisão aberta do dono — não fiz handle de motor possuído pelo turno.
+
+### O que estava lá, medido
+
+| Onde | O que a varredura achou |
+|---|---|
+| `CONTRIBUTING.md:53-62` | a regra nova: o guard é segurado de propósito, quem precisa do motor espera **fora** da thread da janela, comando síncrono lê cache ou recusa com `try_lock` |
+| `src-tauri/src/state.rs:1068` | `pub fn acquire(` — a folha dizia `:431` |
+| `src-tauri/src/commands.rs:2427`, `:2497`, `:2771`, `:2884` | os quatro `acquire(` do arquivo, todos em comando `async` dentro de `spawn_blocking` |
+| `src-tauri/src/commands.rs:2558` | o `runtime.block_on` do gate, sob o guard — o caso que a folha citava em `:1173` |
+| `src-tauri/src/commands.rs:3652` | `crate::bancada::rodar(` — o motor alcançado por função de outro módulo, dentro de `spawn_blocking` (`:3645`) do comando `async` `bancada_rodar` |
+| `src-tauri/src/state.rs:930` | `trava_motor_sem_esperar` — o que um clique síncrono usa hoje |
+| `src-tauri/src/commands.rs` | 176 blocos de `#[tauri::command]`, cinco caminhos até o motor, **zero** deles segurados por comando síncrono |
+
+Ou seja: a regra e o fonte já diziam a mesma coisa. Faltava o que impede a volta.
+
+### O instrumento que entrou
+
+`contrato::testes::nenhum_comando_sincrono_espera_o_motor` varre `commands.rs` bloco a
+bloco e afirma quatro coisas: vê os 176 comandos (piso de 170), vê ao menos três
+caminhando até o motor (piso de 3, medido 4 blocos), nenhum bloco **síncrono** cite
+`acquire(`, `aplicar_adaptadores(` ou `bancada::rodar(`, e todo bloco assíncrono que
+cite tenha `spawn_blocking` antes da primeira citação. A agulha `bancada::rodar(` está
+ali porque é o único caminho que chega ao motor por função de outro módulo — um wrapper
+esconde a aquisição de quem só lê `acquire(`.
+
+Bateria I, corrida de `src-tauri/` com `python -u ../scratch/mut-motor.py`. O painel é o
+que o `cargo test` cuspiu em cada caso:
+
+| caso | mutação | resultado |
+|---|---|---|
+| I1 | comando síncrono `sonda_motor_espera_aqui` chamando `state.ai.aplicar_adaptadores()` | VERMELHO — `commands.rs:246 → pub fn sonda_motor_espera_aqui(…)` |
+| I2 | comando síncrono `sonda_bancada_espera_aqui` chamando `crate::bancada::rodar(&ai, &gerente, None, &cancel, \|_\| {})` | VERMELHO — mesmo assert, e este é o caso que paga a agulha nova |
+| I3 | busca por `spawn_blocking` trocada por `spawn_blocking_ok` | VERMELHO na lista de async — `commands.rs:1964 → pub async fn acoes_painel( espera o motor sem sair da thread da janela` |
+| I4 | marcador lido como `#[tauri::commando]` | VERMELHO no piso de 170 |
+| I5 | caminho lido → `src/comandos.rs` | VERMELHO em «não li» |
+| I6 | agulha `acquire(` → `aquire(` | VERMELHO no piso de 3 |
+
+Saída 101 nos seis, `restaurado=True` em cada caso e `integridade final: True`;
+`git status` mostra `commands.rs` fora da lista de modificados, que é a prova externa do
+byte por byte.
+
+Dois casos precisaram de refação, e nenhum dos dois foi registrado como vermelho.
+
+A primeira versão de I3 trocava `spawn_blocking` por `spawn_blockin` — que é **prefixo**
+do original, então continua casando com o texto do fonte. O painel saiu VERDE, e verde
+aqui não era o guarda aprovando: era a mutação não existir. A conta voltou para a
+primeira lição da parte 6 — se a mutação não muda o que o programa vê, a corrida não
+aconteceu. I3 foi refeito com `spawn_blocking_ok`, que não casa, e veio vermelho.
+
+A primeira versão de I5 ancorava três linhas de uma vez, com `\n`. O arquivo tem
+terminação CRLF, a agulha não apareceu nenhuma vez, e o caso saiu `AGULHA AMBIGUA (0)`
+— não rodou, não passou, não falhou. Refeito com uma agulha de uma linha (`join("src/commands.rs")`,
+que mora nos dois guardas; a corrida filtra só o do motor), e veio vermelho.
+
+### O lote de ponteiros que a mesma passada carregou
+
+As folhas `REDE.md`, `ROTA.md` e `MCP.md` tinham ponteiros caindo em linha em branco. A
+re-derivação foi por conteúdo: para cada um, leu-se a frase que carrega o ponteiro, o
+símbolo que ela nomeia foi procurado no alvo, e o número novo é a linha cujo texto
+literal confere — nenhuma conta de «soma o deslocamento». Vinte e quatro alvos conferidos
+linha por linha antes de qualquer edição. Dois agentes de busca produziram as
+candidaturas; nada entrou no documento por alegação de agente, tudo passou por leitura
+própria.
+
+Achei também o que o auditor não vê: ponteiro que **resolve mas mente**.
+`local/mod.rs`, citado três vezes em `:382` como o braço de despacho de `buscar_na_web`,
+hoje tem `pub fn inteiro(` nessa linha; o braço está em `:454`. `mcp/servidor.rs`, de
+`:412` como se citava, cai em código alheio; a `PRAZO_DRENO` está em `:417`.
+`local/mod.rs`, `:570` apontado como o teste
+`o_parar_do_turno_chega_a_busca_web`, hoje pertence a outro teste — o nomeado começa em
+`:778`. Linha em branco é só a metade visível do apodrecimento.
+
+A convenção que faltava estava na tabela «O ponteiro que a própria roda quebrou»
+(`REDE.md:633-651`): a coluna da esquerda é número de ontem, e o auditor lê `arquivo:NNN`
+adjacente como ponteiro de hoje. Ficou `:829` sem o prefixo do arquivo — a linha continua
+legível, o auditor para de contar, e o número histórico deixa de virar defeito inventado.
+É a mesma lição dos três «à época» da parte 8, aplicada em série em vez de caso a caso.
+
+O auditor antes desta roda: **157** (144 VAZIO + 13 AUSENTE), EOF 0, 159 ambíguos.
+Depois: **TOTAL 114**, EOF **0**, 159 ambíguos, `REDE.md` e `ROTA.md` fora da lista por
+completo e `MCP.md` restando 1 VAZIO + 2 AUSENTE. A conta passou por 116 antes de 114 porque a
+redação desta própria parte criou quatro, e criou mais quatro ao contá-los: a frase que
+explica o defeito citava os dois números no formato `arquivo:NN`, que é justamente a
+forma que o auditor lê como ponteiro vivo — ele não distingue usar um número como alvo
+de uma frase sobre ele. Os oito voltaram para a forma sem adjacência (`arquivo`, linha
+NN), e a conta bateu em 114. Lição da parte 8 aplicada a mim duas vezes na mesma semana:
+citar número velho é criar defeito novo, e a explicação do defeito não é exceção. Os 2 AUSENTE de `MCP.md` são
+`intent.rs` e `audit.py`, que já estavam na lista de itens documentados: arquivo que
+saiu do fonte e script que não está no repositório — não são número a corrigir, são
+afirmação a reaprender, e isso é outra frente.
+
+### Gates
+
+`node scripts/chaves.mjs`: 664 chaves em 78 arquivos, 14 famílias em runtime, dois
+idiomas, tudo presente. `npx tsc --noEmit`: exit 0. `npm run build`: ok em 477 ms, chunk
+de entrada **121 580 B** contra o teto de 160 000 B. `cargo test --lib`: **1547 passaram,
+0 falharam, 35 ignoradas** (1546 → 1547: o guarda novo). `cargo check --all-targets` com
+`touch src/contrato.rs` antes, para não sair do cache: **zero warnings**, com
+`Checking aether v0.1.0` impresso e 9,71 s. Nenhum
+`.rs` de produção mudou: entrou um teste de forma de fonte, e o comportamento do
+aplicativo continua o medido na parte 6.
+
+### ALEGADO, não medido
+
+(1) As agulhas são de texto. Um síncrono que chegue ao motor por um wrapper novo em
+`state.rs` — `fn motor_do(state) -> Guard` — não é visto por nenhuma das três agulhas, e
+`contrato.rs` não faz análise de fluxo. O que a varredura garante é a forma atual da
+casa; a travessa de verdade continua sendo a revisão de quem abre o comando.
+(2) O piso de 170 blocos e o de 3 citações são escolhas sobre medidas de hoje (176 e 4).
+Deixam folga para um comando novo, e acusam um leitor que parou de ver o arquivo.
+(3) Não abri o aplicativo nativo nesta passada. Nada mudou em runtime — entrou um teste
+de fonte e mexeu-se em documentos.
+(4) A cronologia vem de `git log -S` e `git show` de dois commitos de 2026-11-20, medidos
+acima. O que isso **não** prova é que nenhuma outra folha ficou dizendo o contrário do
+fonte: conferi `CONC.md`, `CONC2.md` e `CONTRIBUTING.md` sobre o motor, não as 26 folhas.
+(5) Dos 116 ponteiros que sobram, conferi por conteúdo os 36 que esta roda tocou. Os
+restantes continuam na fila como estavam, com a numeração desta árvore.
