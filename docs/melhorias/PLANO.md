@@ -3131,3 +3131,112 @@ sem mexer nos JSON, e essa continua sendo o caso que o item 2 do mesmo follow-up
 (5) Dos 110 ponteiros que sobram na conta final, esta roda escreveu e conferiu por conteúdo os
 que a própria parte 10 cita, mais os dois que consertou em `I18N.md`. Os demais continuam na
 fila como estavam.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 11: trinta e uma chaves mudas saem do catálogo, e a guarda ganha a direção inversa (medido 2026-12-19)
+
+### Por que esta passagem existe
+
+A parte 10 tirou duas chaves mortas porque um documento as nomeava. Caça de uma vez só: na roda
+seguinte ninguém tinha lista nenhuma. A pergunta desta passada tem duas pontas. A primeira é de
+medida — quanto ainda há de mudo nos catálogos. A segunda é de instrumento: `scripts/chaves.mjs`
+conferia «o front pede, o catálogo tem» e «a família montada em runtime não diverge entre
+idiomas», e nenhuma das duas vê «o catálogo tem, alguém pede». A paridade entre `pt-BR` e `en-US`
+tampouco vê, porque uma chave ausente dos dois lados falta igual nos dois. É exatamente esse o
+formato do defeito que deixou as duas chaves da parte 10 morarem ali — e é o buraco que esta roda
+fecha.
+
+### O que foi medido antes de apagar
+
+| Conferência | Medida |
+|---|---|
+| censo correndo contra os bytes de `HEAD` — o mesmo classificador de `scratch/censo-orfaos.py`, apontado para `git show HEAD:locales/pt-BR.json` | `pt-BR`: 1 988 chaves-folha; 1 957 cobertas — 1 642 por literal, 145 por família `${…}`, 110 por `format!` com cauda, 60 por `format!` sem cauda; 31 por explicar |
+| causa das 31 | 27 têm o último segmento citado solto no fonte — a palavra `"nome"`, `"abrir"` escrita em lista de ids, que é candidato a montado em runtime e não prova de vida; 2 têm o prefixo do grupo citado; 2 sobram de todo: `catalogo.cabecalho` e `catalogo.omitidas` |
+| prova por chave (`scratch/prova-orfaos.py`) | para cada uma, os sítios que montam uma chave começando por um pedaço do nome. Nenhuma das 31 tem cabeça que a alcance pelo ponto |
+| armadilha da subcadena | um `grep` por `bancada.aprovado` acusa quatro chamados: `src/components/Conversation.tsx:171`, `:177` e `:183` pedem `bancada.aprovados`, e `src/components/ToolCard.tsx:214` pede `cartao.depois`. Fechando o nome entre aspas, zero de 31 |
+| guarda da escrita (`scratch/apaga-mudas.py`) | recusa escrever se o literal não for zero em algum lado, se alguma cabeça de família alcança o nome, ou se `JSON.stringify(…, 2)` não devolve o arquivo byte por byte. Passou nos dois idiomas e apagou as 31 em cada |
+
+### O que entrou
+
+**Os catálogos voltam ao formato canônico antes de emagrecer.** O grupo `ponte` estava com dez
+chaves na coluna 0 e uma linha em branco sobrando, e foi isso que fez a guarda recusar a primeira
+escrita: 129 844 contra 129 805 bytes. A normalização veio antes da remoção, não no lugar dela —
+`scratch/normaliza-catalogo.py` confere com `difflib` que toda linha que muda pertence ao grupo
+`ponte` ou está em branco. Sem essa conferência o próprio script acusou 524 linhas fora do grupo,
+porque comparava posição a posição duas listas de tamanhos diferentes.
+
+**Saem 31 chaves e o grupo que elas deixaram vazio.** `adaptadores.modelo`,
+`bancada.{aprovado,reprovado,naoRodado}`, `cartao.{conteudo,de,escrita,linguagem,modificado,para}`,
+`catalogo.{cabecalho,omitidas}`, `conversa.sinais`,
+`geral.{abrir,arquivo,buscar,bytes,itens,limpar,nome,pasta,remover,tamanho,valor}`,
+`idioma.escolher`, `pastas.{arquivos,concedida,erroJaConcedida}`, `servidores.nenhum`,
+`tela.{duracao,linhas}`. Os dois `catalogo` eram os únicos itens do grupo; apagadas as folhas, a
+linha 1083 dos dois idiomas ficou `"catalogo": {}` — a mesma desordem com outra cara, então o grupo
+saiu inteiro. Os dois catálogos ficam com 2 211 linhas (eram 2 245), 1 957 chaves-folha, 50 grupos,
+`pt-BR` 130 986 B (era 131 991) e `en-US` 127 750 B (era 128 687), paridade `True`. Diff por
+arquivo: 10 inserções, 44 remoções.
+
+**A guarda ganha a terceira direção.** `scripts/chaves.mjs:144` varre os três lados — `src`,
+`src-tauri/src` e `scripts` — e clama toda chave de `locales/` que nenhum fonte pede. São quatro
+leitores, um por motivo que o censo mostrou: `scripts/chaves.mjs:157` pega o nome escrito entre
+aspas em qualquer lugar, porque é assim que entram as tabelas (`{ nome: "geral.fechar" }`), cujo
+valor nunca aparece dentro de um chamado; `scripts/chaves.mjs:161` e `scripts/chaves.mjs:164` pegam
+a cabeça e a cauda do template — varrer o template inteiro não serve, a crase de dentro de
+`` ${t(`registro.motivo.${x}`)} `` engole o literal e a família some; `scripts/chaves.mjs:165` e
+`scripts/chaves.mjs:166` pegam `format!("argumentos.{chave}Descricao")` e `"prefix." + x`, que é
+como o núcleo monta a palavra, não a tela. `scripts/chaves.mjs:170` é a válvula de exceção nomeada
+e está vazia hoje: entrar nela é confessar que o pedido não deixa rastro, e a revisão tem de ler o
+motivo.
+
+**Três pisos, cada um uma medida de hoje.** `scripts/chaves.mjs:225` exige 150 arquivos lidos,
+`scripts/chaves.mjs:227` exige 1 200 literais, `scripts/chaves.mjs:229` exige 15 cabeças e 3
+caudas. Um leitor que parou de ver os arquivos tem de sair vermelho sozinho; verde por ausência de
+evidência não é verde. A linha impressa é o conjunto de nomes distintos, não o número de
+ocorrências: 2 129 literais contados uma vez cada, não 2 129 chamadas.
+
+### Bateria K: a guarda vê o que diz ver
+
+Corrida da raiz do repo com `python -u scratch/mut-mudas.py`: cada caso muta, roda
+`node scripts/chaves.mjs`, restaura o texto e confere `sha256`. Os alvos são os dois JSON, o
+próprio gate e `src/components/AcoesDialog.tsx`.
+
+| caso | mutação | painel |
+|---|---|---|
+| K1 | reinserir uma chave morta em `geral` dos dois idiomas | VERMELHO exit 1 — «chave do catálogo que nenhum fonte pede (2)» |
+| K2 | a mesma chave só em `pt-BR` | VERMELHO exit 1 — «… pede (1)» |
+| K3 | trocar o leitor de literal por um padrão que não casa | VERMELHO exit 1 — «a varredura achou só 0 literais de chave: o leitor de aspas quebrou» **e** «… pede (1 748)» |
+| K4 | trocar o leitor de cabeça por um padrão que não casa | VERMELHO exit 1 — «… pede (108)» |
+| K5 | renomear a família da tela para `` `registro.motivo2.${…}` `` | VERMELHO exit 1 — «família registro.motivo2. não tem nenhuma chave em en-US — pedida em src\components\AcoesDialog.tsx:153» |
+| K6 | alargar a cabeça `` `registro.motivo.` `` para `` `registro.` `` | **VERDE** exit 0, com 52 cabeças no lugar de 51 |
+| K7 | fazer a tela pedir `geral.abrir`, uma das 31 removidas | VERMELHO exit 1 — «chave geral.abrir não existe em en-US, pt-BR — pedida em src\components\AcoesDialog.tsx:152», mais «… pede (2)» |
+
+K6 é o caso que não derruba nada, e é preciso escrevê-lo: cabeça larga cobre de propósito, porque a
+família inteira continua viva. O que a conferência garante é que nenhuma chave fique fora de todo
+padrão, não que cada padrão seja estreito. K5 e K7 foram corridos também à mão para ler o assert
+inteiro, e a bateria foi estendida depois para que o painel os capture direto. `restaurado=True` em
+todos os casos e `integridade final: True`. K7 é a resposta direta à objeção de apagar rótulos
+genéricos: `geral.abrir` sai do catálogo e, se alguém voltar a pedi-lo, a primeira direção nomeia o
+arquivo e a linha na hora.
+
+### Gates
+
+| Gate | Medida |
+|---|---|
+| `node scripts/chaves.mjs` | exit 0 — «chaves do catálogo: 182 arquivos varridos nos três lados, 2 129 literais e 51 cabeças + 17 caudas de família montada em runtime — nenhuma chave muda em 3 914 chaves» |
+| `npx tsc --noEmit` | exit 0, sem saída |
+| `npm run build` | 379 ms; chunk de entrada 121 580 B ≤ teto 160 000 B; `pt-BR-*.js` 114,74 kB e `en-US-*.js` 111,52 kB, os idiomas continuam fora do chunk de entrada |
+| `cargo test --lib` | 1 547 passed; 0 failed; 35 ignored; 10,70 s |
+| `cargo check --all-targets` com `touch src/idiomas.rs` | concluído em 8,12 s, zero linhas `warning` |
+| `python -u scratch/censo-orfaos.py` depois da remoção | 1 957 chaves; 1 957 cobertas; 0 por explicar, com a repartição por classe idêntica à medida em `HEAD` (1 642/145/110/60) — nenhuma chave coberta foi tocada |
+| `python scratch/audita-ponteiros.py` | TOTAL 110, além-do-fim 0, 159 ambíguos: a mesma conta com que a parte 10 fechou |
+
+### ALEGADO, não medido
+
+(1) Não abri o aplicativo nativo nesta roda. A mudança é de catálogo e de guarda, e o que prova a
+remoção é a censo e o gate, não uma tela. (2) As 60 chaves que ficam de pé só pela regra «`format!`
+sem cauda» dependem de um prefixo largo: passam sem que ninguém tenha lido o sufixo delas. O número
+é impresso pelo censo a cada corrida, não escondido. (3) `MUDAS_ABAIXO` está vazia hoje e nada
+garante que continue; cada entrada ali é uma chave que a guarda deixa de ver por decisão escrita.
+(4) Nenhum caso da bateria derruba o piso de arquivos sozinho — em K3 ele não chega a valer porque
+o leitor de aspas quebra antes. É o piso menos provado dos três. (5) Os 110 ponteiros que sobram
+na conta do auditor seguem na fila como estavam; desta parte só os ponteiros que ela própria cita
+foram re-derivados e conferidos.
