@@ -3613,3 +3613,124 @@ leitura. (5) `824d98d` foi lido em `git show --stat` e no texto da própria mens
 chave foi conferida por busca em `src`, `src-tauri/src` e `locales`, que não acham `catalogoNota` nem
 a classe de CSS — não se abriu o diff linha a linha. (6) A contagem de 1 092 nomes inclui os
 ponteiros que esta própria passagem escreve; o número pré-F de 1 083 é o das folhas sem ela.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 15: a lista de ferramentas atravessa a folha e vira porta da engrenagem (medido 2026-12-19)
+
+### Por que esta passagem existe
+
+O pedido do dono, na palavra dele: *"melhor levar pro menu da engrenagem mesmo, assim não fica nada
+na área do chat"*. A lista do que se pode chamar abria na própria folha da conversa — o mesmo
+`CapabilityCards` pendurado embaixo do pedido — e competia com o que se diz logo que a janela abre.
+Levá-la para o menu não esconde nada: o que se pode chamar passa a ser **pedido**, pelo menu ou pelo
+`/` da barra, e a folha volta a ser só do que se diz.
+
+A mudança é de lugar, não de conteúdo. Os cartões continuam agrupados por servidor, com a régua de
+cada grupo, e escolher um fecha a janela e abre o formulário do argumento: é a mesma mão `onPick` de
+antes, agora passada por `escolher` (`src/components/FerramentasDialog.tsx:22`), que chama
+`onClose()` antes de `onPick(tool)` para a janela não ficar em pé sobre o formulário.
+
+### O que entrou no fonte
+
+| Arquivo | Onde | O que é |
+|---|---|---|
+| `src/components/FerramentasDialog.tsx` (novo, 52 linhas) | `:28` | a concha do diálogo: `.modal`, `role="dialog"`, `aria-modal`, `.modal-card`, `.sheet-head` |
+| | `:19` | `useFecharComEscape(onClose)`, como toda tela do menu |
+| | `:47` | o `CapabilityCards` de sempre, com `onPick={escolher}` |
+| `src/lib/telas.ts` | `:10`, `:48` | a variante `ferramentas` e o item de menu com o ícone `ferramenta` |
+| `src/App.tsx` | `:87`, `:224`, `:1612`, `:2619` | o `lazy` da janela, o estado, a porta em `aberturas` e o ramo que desenha |
+| `src/App.tsx` | `:2392-2398` | a folha do chat: nota quando não há servidor nem ferramenta, `null` quando há |
+| `src/components/Icon.tsx` | `:60-61` | o glifo `ferramenta`, dois cursores com manípulo |
+| `src/styles.css` | `:983` | `.ferramentas-card` a `min(720px, 100%)` para duas colunas de cartão caberem sem apertar |
+| `locales/pt-BR.json:641`, `locales/en-US.json:641` | — | `ferramentas.titulo`, uma chave em cada catálogo |
+
+Nenhum comando novo no núcleo, nenhuma ferramenta nova, nenhum pedido de rede a mais: uma `useState`
+de bandeira e o resto é mudança de lugar. O `Record<TelaAjuste, () => void>` de `aberturas` fez a
+costura sozinho — acrescentar a variante à união sem ligar a porta seria `tsc` vermelho antes de
+qualquer teste.
+
+**MEDIDO com `node scratch/mede_atalhos.mjs`**: a lista do `/` vai de 16 (contado em `FRONT5.md`,
+linha 57) para **21** atalhos — `ferramentas` entre eles — e nenhum repetido. É a derivação de
+`TELAS` (`src/lib/telas.ts:77`) fazendo o trabalho: uma porta por tela, menos `bancada`, sem código
+novo na barra.
+
+**MEDIDO com `npm run build` e `ls` no `dist`**: chunk de entrada **120 621 B** contra os 160 000 B
+do teto, e a janela sai sozinha em `FerramentasDialog-CKnb7Z_G.js`, **2 373 B**. É o que paga virar
+`lazy`: quem nunca abre a tela nunca baixa a lista.
+
+### O que crescer o fonte cobra nos ponteiros
+
+Onze linhas a mais em `src/App.tsx`, duas em `src/lib/telas.ts`, sete em `src/styles.css`, uma em
+cada catálogo. Não parece nada, e é o suficiente para o ponteiro que jurava a linha 454 cair em
+branco. O auditor voltou vermelho em três classes — **8 `VAZIO`**, **1 `FORA`**, **1 `DEPOIS`** — e
+cada um dos dez foi re-derivado lendo a linha de destino antes de escrever:
+
+| Folha | Alvo | O que a frase prometia | Velho → novo |
+|---|---|---|---|
+| linha 48 de `FRONT.md` | `src/App.tsx` | o `ocupado={talking || calling}` | 2241 → 2249 |
+| linha 83 de `FRONT.md` | `src/App.tsx` | o `onChange` do `RuntimeDialog` | 2618 → 2629 |
+| linha 84 de `FRONT.md` | `src/App.tsx` | o `}, []);` que fecha o `useCallback` de `refresh` | 454 → 461 |
+| linha 433 de `FRONT2.md` | `src/App.tsx` | a classe `FronteiraDeCarregamento` | 158-181 → 162-185 |
+| linha 90 de `FRONT4.md` | `src/App.tsx` | o `iniciou` que faz a linha voltar | 498 → 885 |
+| linha 31 de `FRONT5.md` | `src/lib/telas.ts` | o `export const TELAS` | 67 → 77 |
+| linha 48 de `FRONT5.md` | `src/App.tsx` | a mão `rodarBancada` da lista de `/` | 1627 → 1635 |
+| linha 279 de `IDE.md` | `src/styles.css` | a `grid-template-rows` da grade larga | 4679 → 4686 |
+| linha 640 de `IDE.md` | `src/App.tsx` | o retorno cedo do `defaultPrevented` | 543 → 550 |
+| linha 217 de `FFI.md` | `src/styles.css` | a classe `memoria-chip aviso` | 4135 → 4863 |
+
+Cada número novo foi lido no fonte antes de escrever, e não por casamento de texto: a classe
+`FronteiraDeCarregamento` abre na linha 162 e fecha na 185; o `case` que liga `andando` está na 885 e
+o memo que o lê na 2006; o `useCallback` mais perto do `}, []);` da 461 é o de `refreshVoz`, na 466;
+e o seletor `.memoria-chip.aviso` tem logo acima, na 4861, o comentário que repete a frase exata que a
+folha de `FFI.md` cita.
+
+Dois desses dez não eram desta ronda. A linha 217 de `FFI.md` apontava para a chave de fecho de
+`.lig-no`, a 728 linhas do seletor prometido; a linha 90 de `FRONT4.md` apontava para o efeito de
+idioma. Ambos já estavam fora no HEAD — o `+7` do CSS apenas converteu o primeiro em linha em branco
+e o tornou visível. Onde o número estava velho, reassentou-se no alvo que a frase promete, não na
+linha que o HEAD guardava.
+
+### O varrido mecânico que foi tentado e desfeito
+
+Antes de qualquer correção à mão, tentou-se o lote: `git show HEAD:<arquivo>` contra a árvore,
+`difflib.SequenceMatcher`, e cada linha dentro de bloco `equal` ganhando o deslocamento do bloco. A
+primeira versão somava o **tamanho** do bloco em vez do deslocamento, e devolveu 284 linhas reescritas
+com números impossíveis: a linha 1968 do catálogo `pt-BR` virando 3540 num arquivo de 2 213, a linha
+4135 do CSS virando 12235 num de 9 084. A cópia tirada antes de escrever
+(`scratch/backup-drift`, 34 arquivos) deshaz o estrago, conferida por `diff -r` vazio.
+
+Consertado o deslocamento, o método continuou errado por **premissa**, não por bug: o mapa só vale
+para ponteiro que estava certo no HEAD. Os dois casos da tabela acima provam que existem ponteiros já
+fora do alvo no HEAD, e para esses o mapa move o número para longe do que a frase promete, sem que
+instrumento nenhum acuse. O script foi apagado do `scratch`; ficou o `scratch/_mede-drift.py`, que só
+mede. Ficou também o caminho da casa: re-derivar um por um, olhando o fonte onde o nome mora.
+
+### Gates
+
+| Gate | Medido nesta roda |
+|---|---|
+| `python scratch/audita-ponteiros.py` | TOTAL 0, zero ambíguos, 51 ponteiros dentro de bloco cercado |
+| nomes conferidos | zero fora em 1 094, zero fora entre os 159 lidos depois do número |
+| `npm run build` | `✓ built in 850 ms`, chaves e `tsc` antes dele sem queixa, chunk de entrada 120 621 B ≤ 160 000 B |
+| `cargo test --lib` | 1547 passed, 0 failed, 35 ignored, 10,72 s |
+| `_mede-drift.py` | 114 ponteiros conferidos para os arquivos movidos, 102 com texto de linha diferente do HEAD |
+
+### ALEGADO, não medido
+
+(1) **Nenhuma janela aberta.** A lista no menu da engrenagem nunca foi vista num app real — o que se
+tem é o `tsc`, o CSS lido e o ramo de `src/App.tsx:2619`. É a mesma dívida que a linha 174 de
+`FRONT5.md` já registrava como item 1 do §6, e continua sendo do front inteiro: sem test runner, o
+`build` prova que compila, não que aparece. (2) Os 21 atalhos vêm do instrumento, mas a resolução por
+Enter foi conferida só para `/rede` e `/bancada`; `/ferramentas` entra pela mesma linha de código e
+não foi visto resolvedor a resolver. (3) As contagens históricas das folhas não foram refeitas: a
+linha 29 de `FRONT5.md` ainda diz "as treze telas" e a linha 6 ainda diz "67 linhas" quando a tabela
+tem 18 variantes em 77 linhas — é registro da ronda 37, e a linha 169 da própria folha diz que número
+de rodada passada não se refaz. (4) A janela de oito linhas do auditor continua o buraco que a parte
+14 denunciou: dos 114 ponteiros desta roda, 102 citam linha cujo texto é outro hoje e passaram verdes
+porque o símbolo mora a menos de oito linhas. Nenhum deles foi tocado aqui. (5) O `cargo test --lib`
+foi rodado depois das chaves novas; dos 28 lugares onde `src-tauri/src` cita `docs/melhorias`, todos
+são comentário de doc — nenhum teste lê as folhas. (6) O commit das folhas carrega 22 arquivos e a
+maior parte das linhas ali não é desta ronda: é a varrida anterior que a máquina segurava sem commit.
+Foi separada do fonte, mas as duas camadas não foram separadas folha a folha. (7) A contagem de 1 094
+nomes inclui os ponteiros que esta própria passagem escreve — o instrumento foi rodado depois do
+texto acrescentado, e é por isso que ela não bate com os 1 092 da parte 14. Escrita a passagem, o
+auditor voltou a zero nas três classes.
