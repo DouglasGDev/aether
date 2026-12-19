@@ -1667,7 +1667,7 @@ censo de `local/mod.rs:492,503-504` confessa a troca: o catálogo local foi de 1
 com a rede desligada** e **18 com ela ligada**. Três comandos IPC (`commands.rs:1177`,
 `:1185`, `:1200`; `lib.rs:241-243`) alimentam a tela nova — `AgendaDialog.tsx` (313 linhas),
 montada lazy em `App.tsx:53`, com a entrada `agenda` em `telas.ts:16,60` (o `/` conheceu a
-tela sozinho, porque a lista sai do `SECOES`), o cartão `agenda` (`ToolCard.tsx:432`,
+tela sozinho, porque a lista sai do `SECOES`), o cartão `agenda` (`ToolCard.tsx:484`,
 vista em `local/vista.rs:269` e no tipo `types.ts:719`) e o ouvinte `agenda-evento`.
 
 **O que a medição consertou no caminho — dois defeitos meus.** (1) A primeira versão do
@@ -1817,7 +1817,7 @@ reais: **154 buracos exercitados um a um** e 18 casos escritos à mão, veredito
 prova não depende de quem chama: para cada par, cada buraco recebe `"1"`, depois `"3"`,
 `"1,5"` e `"1.000"`, com os outros recebendo o que não é número.
 
-**Três chamados da tela pararam de escrever o singular à mão** (`ToolCard.tsx:529`,
+**Três chamados da tela pararam de escrever o singular à mão** (`ToolCard.tsx:543`,
 `AgentesDialog.tsx:136`, `CanaisDialog.tsx:167`). A substituição é exata porque as chaves
 velhas diziam o que a irmã diz — «1 volta»/«1 turn», «1 sessão»/«1 session», byte por byte
 nos dois idiomas. As duas que ficaram (`agenda.umaVez`, `ide.umaAba`) são rótulo e frase que
@@ -2335,8 +2335,8 @@ Três builds pendurados = três vitórias registradas = nenhuma batida na segund
 folha de ações o buraco era do mesmo tipo: `is_error` vem de `Saida.erro` (`execucao.rs:607`)
 e o único lugar do backend que acende esse sinal é a própria rota de escalada
 (`opencode.rs:2800`), então a folha chamava «ato concluído» a um processo morto no prazo. E na
-tela as duas metades discordavam: `Conversation.tsx:348-355` pinta pelo `tool.ok` cru,
-`ToolCard.tsx:287` calcula `vista.codigo === 0 && !vista.estourou` — chip verde fora, cruz
+tela as duas metades discordavam: `Conversation.tsx:348-355` (hoje `:355-362`) pinta pelo `tool.ok`
+cru, `ToolCard.tsx:287` (hoje `:301`) calcula `vista.codigo === 0 && !vista.estourou` — chip verde fora, cruz
 vermelho dentro, sobre a mesma chamada.
 
 ### A escolha: um sinal novo, não virar o velho
@@ -2411,10 +2411,10 @@ escrever; a regra de re-derivar depois de o arquivo crescer continua pagando alu
 (1) **Nenhuma corrida viva.** Os cartões de prazo foram fabricados em teste
 (`cartao_de_comando`); o único processo real foi o `ping -n 30` com `tempoLimite: 1` do teste da
 folha, que prova que o filho é morto e a linha rubricada, não que o dono vê a régua nova na
-tela. (2) **O chip de fora continua mentindo**: `Conversation.tsx:348` lê `tool.ok`, não a carta,
-então um comando derrubado pelo prazo ainda nasce verde na lista. O que se consertou foi o núcleo;
-a borda visível do conflito está aberta e o ponto exato é `:358`. (3) A **persistência da escada
-entre turnos** não foi tocada — `Atolar` nasce dentro de `run_turn`, e três turnos que atolam do
+tela. (2) **O chip de fora mentia**: `Conversation.tsx:348` (hoje `:355`) lia `tool.ok`, não a carta,
+então um comando derrubado pelo prazo nascia verde na lista. O que se consertou ali foi o núcleo; a
+borda visível ficou aberta naquela passada e **fechou na parte 6**, que pôs `cartaSemFim` no
+chip. (3) A **persistência da escada entre turnos** não foi tocada — `Atolar` nasce dentro de `run_turn`, e três turnos que atolam do
 mesmo jeito ainda não fecham a escada (`ROTA.md:883`), decisão do dono. (4) Não se mediu o efeito
 da régua nova sobre o **custo** da escalada: com prazo contando como falha, turns de build longo
 podem pedir a segunda cabeça mais vezes do que o dono quer, e isso é ajuste de política, não de
@@ -2513,3 +2513,141 @@ recusa genérica do `$` continua **aberta como decisão do dono**, não como dev
 um motor concatenar valor, os cinco testes novos caem primeiro, e aí a régua do `filtro_de` passa a
 ser desejável. (5) O follow-up 3 (TLS opt-in de mssql/postgres) e o 4 (symlink em `listar`) não
 foram tocados nesta frente.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 6: o chip de fora aprende a régua do cartão (medido 2026-12-18)
+
+### O pedido
+
+A parte 4 consertou o núcleo e deixou escrito o que não consertou. A folha de `ROTA.md` fechou
+assim: «a folha ganhou a régua, mas o **chip de fora** ainda pinta verde um comando que o prazo
+derrubou, porque ele lê `tool.ok` e não a carta». O dono autorizou seguir o lote com commit, push
+e merge. Esta passada é esse item (3).
+
+### O que a leitura decidiu
+
+**Não virei `tool.ok` do avesso.** Ele quer dizer «`run_tool` não devolveu `Err`» e é o sinal que
+as outras vistas da lista também consultam; invertê-lo mentiria sobre ferramenta que não tem
+código de saída. O que estava errado é a lista **concluir** a partir dele que o comando chegou a
+fim.
+
+**Pus a régua onde ela já morava.** `cartaSemFim` nasceu no arquivo do cartão
+(`src/components/ToolCard.tsx:74`), que é dono da forma da vista, e o cartão passou a derivar o
+próprio `ok` dela (`:301`). A divergência deixa de ser um par que precisa ser lembrado e vira
+impossibilidade estrutural: só existe uma conta na frente.
+
+**A tabela do cartão não mudou de cor.** Comparada antes e depois, linha por linha:
+
+| `codigo` | `estourou` | antes (`:287` velho) | depois (`:301`) |
+|---|---|---|---|
+| `0` | `false` | verde | verde |
+| `0` | `true` | vermelho | vermelho |
+| `null` | `false` | vermelho | vermelho |
+| `null` | `true` | vermelho | vermelho |
+| `1` | `false` | vermelho | vermelho |
+
+O que mudou é o **chip**, que nos dois casos de `codigo: null` dizia verde. Um `grep` sem achado
+(`codigo: 1`) continua verde por fora: isso é o item (1), decisão do dono, e esta frente não o
+tocou.
+
+### O que entrou no lugar
+
+| Onde | O que faz |
+|---|---|
+| `src/components/ToolCard.tsx:74` | `cartaSemFim` — a régua, traduzida de `Vista::sem_fim` (`src-tauri/src/local/vista.rs:443`) |
+| `src/components/ToolCard.tsx:301` | o cartão deriva o próprio `ok` da régua em vez de refazê-la |
+| `src/components/Conversation.tsx:354` | a lista lê a régua uma vez, em `parado` |
+| `src/components/Conversation.tsx:355-362` | o estado do chip: `tool.ok && !parado` |
+| `src/components/Conversation.tsx:365` | a fita do cartão recebe `falha={tool.ok === false \|\| parado}` |
+| `src-tauri/src/local/vista.rs:627` | guarda de fonte `a_frente_tem_uma_regua_so_para_o_comando_que_parou` |
+
+A guarda é do tipo que a casa já usa para a frente (não há vitest no `package.json`): lê os dois
+arquivos TSX, exige que `cartaSemFim` contenha os três testes da vista de comando, que o chip a
+chame, e que a lista **não** volte a escrever `codigo === null` nem `.estourou` por conta própria.
+
+### As seis mutações, todas vermelhas
+
+| Caso | Agulha | O mutante | Painel que a guarda cuspiu |
+|---|---|---|---|
+| F1 | `: tool.ok && !parado` | chip cru de novo | «o chip da lista voltou a acreditar no `tool.ok` cru» |
+| F2 | `const parado = cartaSemFim(tool.vista);` → `false` | lista para de perguntar | «a lista não pergunta ao cartão se o comando parou» |
+| F3 | mesma agulha → conta própria refazida | lista refaz a conta | «a lista não pergunta ao cartão se o comando parou» |
+| F4 | `!cartaSemFim(vista) && vista.codigo === 0` | cartão volta a calcular | «o cartão voltou a calcular o `ok` por conta» |
+| F5 | `(vista.codigo === null \|\| vista.estourou)` → só código | régua perde o relógio | «a régua da frente perdeu estourou» |
+| F6 | `export function cartaSemFim` → privada | some a função | «sumiu o `cartaSemFim` do ToolCard» |
+
+Cada caso restaurou o arquivo byte a byte (sha256 igual ao do início) e a varredura final de
+integridade deu `True` nos quatro arquivos.
+
+### O 404 que não era da casa, e a medição que eu tinha errado
+
+Abri o aplicativo nativo com `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`
+e recarreguei a página por CDP (`scratch/cdp-erros.mjs`). Primeira medição: **zero exceções**
+(`Runtime.exceptionThrown`) e um erro de log — `GET http://localhost:5173/favicon.ico` 404. O
+`index.html` nunca pediu favicon: a sonda é automática do WebView e não existe `public/`. Cortei a
+sonda com `<link rel="icon" href="data:," />` (`index.html:9`), sem adicionar binário ao
+pacote, e medii de novo: **zero exceções, zero erros de log**, `#root` montado, `.stage-sheet`
+presente, `lang="pt-BR"` aplicado por `src/lib/i18n.tsx:83`, e `dist/index.html` carrega o link —
+a correção vai no artefato, não só no dev.
+
+**Onde eu errei antes de acertar:** as duas primeiras medições printavam `rede: []` como se fosse
+prova. Os ouvintes de `error` e `unhandledrejection` eram injetados *antes* de `Page.navigate`, e a
+navegação destrói o documento que os continha — o array medido era um zero que nunca existiu.
+Reescrevi o coletor para injetar depois da navegacao e passar a depender de
+`Runtime.exceptionThrown`, que vive no alvo e pega o carregamento inteiro. Registro aqui porque é a
+mesma classe de erro que esta folha vem nomeando: medir um vazio e chamar de veredito.
+
+### Ponteiros re-derivados
+
+Inserir 14 linhas em `ToolCard.tsx` (a régua) e 7 em `Conversation.tsx` (o chip) moveu todo
+ponteiro abaixo delas. A varredura achou 16 ocorrências em sete folhas e todas foram re-derivadas
+**pelo conteúdo da linha de destino**, não por aritmética. Cinco já estavam erradas antes desta
+passada — o arquivo cresceu por outras frentes e ninguém refez:
+
+| Folha | Citava | Real hoje | Estado |
+|---|---|---|---|
+| `FRONT2.md:132` | `ToolCard.tsx:428` | `:624` | já estava defasado |
+| `FRONT4.md:103` | `Conversation.tsx:405` | `:489` | já estava defasado |
+| `FRONT4.md:111,115` | `:282-331`, `:318` | `:344-417`, `:402` | já estava defasado |
+| `FRONT4.md:123` | `ToolCard.tsx:335-355` | `:413-433` | já estava defasado |
+| `KB.md:184` | `ToolCard.tsx:191-234` | `:224-267` | já estava defasado |
+| `PLANO.md:1670` | `ToolCard.tsx:432` | `:484` | já estava defasado |
+| `PLANO.md:1820`, `I18N.md:342` | `ToolCard.tsx:529` | `:543` | +14 desta passada |
+| `IDE.md:794` | `:178`, `:206` | `:192`, `:220` | +14 desta passada |
+| `ROTA.md:976,979` | `:287`, `:325-327` | `:301`, `:339-341` | +14, e a linha citada foi reescrita |
+| `ROTA.md:1083` | `ToolCard.tsx:543` | `:555` | +14 desta passada |
+| `ROTA.md:978` | `Conversation.tsx:348-355` | `:355-362` | +7 desta passada |
+
+Os textos históricos (a tabela «antes desta passada» de `ROTA.md:976` e a prosa da parte 4)
+mantiveram a formulação antiga e ganharam o número de hoje entre parênteses: a afirmação é sobre o
+estado daquele dia, o ponteiro tem de resolver hoje. A alegação (2) da parte 5, que dizia «o chip de
+fora continua mentindo», foi reescrita para o pretérito e aponta para esta parte.
+
+**Achado que sobra para o dono:** ponteiro de doc apodrece em silêncio. As folhas que esta frente
+não tocou (`BANCOS`, `MEDICAO-19`, `CPU`, `CATALOGO`, `ECO`, `FRONT3`, `CONC*`, `MEM`) não foram
+varridas — cinco erros em sete folhas inspecionadas sugere que há mais.
+
+### Gates
+
+`node scripts/chaves.mjs`: 664 chaves escritas à mão em 78 arquivos, 14 famílias em runtime, dois
+idiomas, tudo presente. `npx tsc --noEmit`: exit 0. `cargo test --lib`: **1545 passaram, 0
+falharam, 35 ignoradas** (1544 → 1545: a guarda nova). `cargo check --all-targets`: **zero
+warnings**, com a compilação forçada (`Checking aether` impresso) porque o segundo run veio do
+cache e não diria nada. `npm run build`: ok em 845 ms, chunk de entrada **121 580 B** contra o teto
+de 160 000 B. Bateria F1–F6: seis vermelhos, restauração idêntica, integridade `True`.
+
+**Um acidente desta passada, registrado:** rodei a bateria primeiro de `scratch/`, onde o `cargo`
+não acha `Cargo.toml`. Os seis casos saíram `SEM RESULTADO` — que não é «passou sem pegarmutar», é
+«não rodou». Comparei com a corrida boa, que imprime `1579 filtered out`, refiz de `src-tauri/` e
+aí sim os seis falharam. Se o log não diz o que aconteceu, a corrida não aconteceu.
+
+### ALEGADO, não medido
+
+(1) **Nenhum turno real com comando estourado apareceu na tela.** A janela nativa foi aberta,
+recarregada e inspecionada (DOM, exceções, log), mas nenhum `ping -n 30` com prazo foi disparado
+numa conversa desta vez: o que se provou ao vivo é que a frente **carrega com a regra nova e sem
+erro de console**, não que o dono viu o chip rubro. (2) As vistas conferidas por `curl` no vite
+(`ToolCard.tsx` 2 ocorrências, `Conversation.tsx` 4) provam o módulo servido, não o pixel pintado.
+(3) `codigo: 1` fora da régua continua decisão do dono, e o `href="data:,"` só corta a sonda — se a
+marca visual na aba do WebView importar, é outro trabalho. (4) Não rodei `npm ci` completo nem build
+de release; nada foi verificado em macOS/Linux, e `dist/` é gerado local. (5) A varredura de
+ponteiros cobriu só os dois arquivos que esta frente tocou; as demais folhas seguem sem auditoria.

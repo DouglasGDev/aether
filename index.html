@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- A janela não usa ícone de aba: o atalho de identidade é o ícone nativo do
+         Tauri. Sem esta linha o WebView pede /favicon.ico sozinho e o console abre
+         com um 404 que não é de ninguém. -->
+    <link rel="icon" href="data:," />
     <title>Aether</title>
   </head>
   <body>

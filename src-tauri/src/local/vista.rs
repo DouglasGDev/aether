@@ -614,6 +614,60 @@ mod tests {
         assert!(!comando_sem_fim(Some(&apagado.para_json())));
     }
 
+    /// A régua do "não chegou a fim" mora em três lugares — o pré-serializado
+    /// `Vista::sem_fim`, o JSON do turno `comando_sem_fim`, e a frente — e a
+    /// frente já teve duas contas próprias que discordavam na tela: o chip da
+    /// lista lia `tool.ok`, que quer dizer "devolveu sem Err", e pintava verde o
+    /// comando que o prazo derrubou enquanto o cartão de dentro mostrava a cruz.
+    ///
+    /// É guarda de fonte, não de comportamento: nenhum teste desta suíte abre o
+    /// WebView, e a alternativa a ela é deixar cada tela refazer a conta — que é
+    /// exatamente como as duas se separaram da primeira vez.
+    #[test]
+    fn a_frente_tem_uma_regua_so_para_o_comando_que_parou() {
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let carta = std::fs::read_to_string(raiz.join("src/components/ToolCard.tsx"))
+            .expect("li src/components/ToolCard.tsx");
+        let lista = std::fs::read_to_string(raiz.join("src/components/Conversation.tsx"))
+            .expect("li src/components/Conversation.tsx");
+        assert!(
+            carta.len() > 5_000 && lista.len() > 5_000,
+            "os dois cartões têm mais de 5 000 bytes: {} / {}",
+            carta.len(),
+            lista.len()
+        );
+
+        // A função única, com as três peças da régua do núcleo.
+        let abre = carta
+            .find("export function cartaSemFim")
+            .expect("sumiu o `cartaSemFim` do ToolCard");
+        let corpo = &carta[abre..abre + carta[abre..].find("\n}\n").expect("o fim da função") + 3];
+        for agulha in ["type === \"comando\"", "codigo === null", "estourou"] {
+            assert!(corpo.contains(agulha), "a régua da frente perdeu {agulha}: {corpo}");
+        }
+
+        // O cartão passa a consultar a própria função, em vez de contar de novo.
+        assert!(
+            carta.contains("!cartaSemFim(vista) && vista.codigo === 0"),
+            "o cartão voltou a calcular o `ok` por conta"
+        );
+
+        // A lista consulta, importa, e não escolhe o estado só pelo `tool.ok`.
+        assert!(lista.contains("const parado = cartaSemFim(tool.vista)"), "a lista não pergunta ao cartão se o comando parou");
+        assert!(
+            lista.contains("from \"./ToolCard\"") && lista.contains("cartaSemFim"),
+            "a lista parou de importar a régua"
+        );
+        assert!(
+            lista.contains("tool.ok && !parado"),
+            "o chip da lista voltou a acreditar no `tool.ok` cru"
+        );
+
+        // Uma segunda conta da mesma régua é o defeito original de volta.
+        let fora = lista.matches("codigo === null").count() + lista.matches(".estourou").count();
+        assert_eq!(fora, 0, "a lista refez a régua do cartão em vez de chamar `cartaSemFim`");
+    }
+
     #[test]
     fn cada_variante_tem_um_rotulo_de_uma_palavra_so() {
         let vistas = [

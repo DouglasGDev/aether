@@ -66,6 +66,20 @@ function Cabecalho({
   );
 }
 
+/// O cartão de um comando que nunca chegou a fim: sem código de saída — o prazo
+/// estourou ou o `try_wait` recusou — ou com o relógio marcado. É a mesma régua do
+/// núcleo, `Vista::sem_fim` em `src-tauri/src/local/vista.rs:443`, e mora aqui uma
+/// vez só: o chip da lista de ferramentas e a fita do cartão já discordaram antes,
+/// porque cada um refazia a conta por conta própria.
+export function cartaSemFim(vista: Vista | null | undefined): boolean {
+  return (
+    vista !== null &&
+    vista !== undefined &&
+    vista.type === "comando" &&
+    (vista.codigo === null || vista.estourou)
+  );
+}
+
 export function ToolCard({ vista, falha = false }: Props) {
   const { id, t } = useIdioma();
   const classe = `card card-${vista.type}${falha ? " fail" : ""}`;
@@ -284,7 +298,7 @@ export function ToolCard({ vista, falha = false }: Props) {
       );
 
     case "comando": {
-      const ok = vista.codigo === 0 && !vista.estourou;
+      const ok = !cartaSemFim(vista) && vista.codigo === 0;
       const fatos = [duracao(vista.duracaoMs, id)];
       if (vista.codigo !== null) fatos.push(t("cartao.codigoSaida", { n: vista.codigo }));
       return (

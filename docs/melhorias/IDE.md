@@ -791,7 +791,7 @@ como se fosse desta. Na barra de estado, um interruptor com `aria-pressed` diz o
 guardada em `aether.ide.partilhar`, `:43`); o botão de perguntar religa e leva o foco (`:1292-1294`).
 
 **A edição do agente vira revisão.** Os cartões de escrita e de edição ganharam «Ver na IDE»
-(`ToolCard.tsx:21`, usados em `:178` e `:206`), por um contexto React (`src/lib/ide.ts`) provido em
+(`ToolCard.tsx:21`, usados em `:192` e `:220`), por um contexto React (`src/lib/ide.ts`) provido em
 volta da conversa (`App.tsx:2358`). O clique troca o palco para a IDE (`App.tsx:283`) e quem decide a
 aba é o git (`abrirDaConversa`, `Ide.tsx:628`): se o arquivo está nas mudanças do `git status`, abre a
 aba de diff de duas colunas da §6.1 — exatamente o que o agente mudou contra o índice —; fora de um

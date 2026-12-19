@@ -18,7 +18,7 @@ import type {
 } from "../lib/types";
 import { Icon } from "./Icon";
 import { RichText } from "./RichText";
-import { ToolCard } from "./ToolCard";
+import { ToolCard, cartaSemFim } from "./ToolCard";
 
 export interface ToolRun {
   /// Nome qualificado tal como o modelo pediu.
@@ -345,17 +345,24 @@ export const Conversation = memo(function Conversation({
               <div className="talk-tools">
                 <span className="talk-tools-label">{t("conversa.ferramentas")}</span>
                 {turn.tools.map((tool, at) => {
+                  /// `tool.ok` quer dizer "a ferramenta devolveu sem Err", não
+                  /// "o comando chegou a fim": um `ping` que o prazo corta chega
+                  /// aqui com `ok: true`, e a lista pintava verde enquanto o
+                  /// cartão de dentro dizia o contrário. A régua é a do cartão,
+                  /// lida uma vez — `cartaSemFim` é a tradução de
+                  /// `Vista::sem_fim` do núcleo.
+                  const parado = cartaSemFim(tool.vista);
                   const estado =
                     tool.ok === undefined
                       ? turn.streaming
                         ? "running"
                         : "fail"
-                      : tool.ok
+                      : tool.ok && !parado
                         ? "ok"
                         : "fail";
                   const cartao =
                     tool.vista !== null && tool.vista !== undefined ? (
-                      <ToolCard vista={tool.vista} falha={tool.ok === false} />
+                      <ToolCard vista={tool.vista} falha={tool.ok === false || parado} />
                     ) : null;
                   /// Sem vista, o que a ferramenta devolveu é texto cru. Ele não
                   /// é resposta do modelo e não merece o corpo da conversa: entra

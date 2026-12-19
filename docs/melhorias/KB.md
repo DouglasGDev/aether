@@ -181,7 +181,7 @@ de memória já mostram, e o diálogo só tem o botão de ir até lá
 (`base.irMemoria`, a cadeia `App.tsx:1150-1152`).
 
 A entrada: `/base` no composer (`atalhos.ts:42`), item no menu (`AppMenu.tsx:63`)
-e o cartão da ferramenta (`ToolCard.tsx:191-234`), com o chip de efeito vindo de
+e o cartão da ferramenta (`ToolCard.tsx:224-267`), com o chip de efeito vindo de
 `display.ts` para a origem nova (`fixada` → `memoria.origemFixada` `:70`,
 `documento` → `memoria.fonteDocumento` `:78`). O `ResultCard.tsx:24` declara
 `base: true` para o cartão saber que existe vista nova.

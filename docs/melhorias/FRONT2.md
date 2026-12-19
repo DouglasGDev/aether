@@ -129,7 +129,7 @@ estado vazio; a unidade `ms` só aparece colada num número que o núcleo devolv
 medida da casa para "valor não medido". O grep depois da minha edição —
 `grep -rn '"—"' src` — devolve 6 ocorrências, uma delas a minha:
 `BarraDeTrabalho.tsx:56`, `GrafoNeural.tsx:959`, `RuntimeDialog.tsx:322`
-(`${t("runtime.medido")}: ${arquivo.medido || "—"}`), `ToolCard.tsx:428`, mais
+(`${t("runtime.medido")}: ${arquivo.medido || "—"}`), `ToolCard.tsx:428` (hoje `:624`), mais
 dois comentários que documentam a mesma escolha (`BarraDeTrabalho.tsx:40`,
 `RuntimeDialog.tsx:292`). Numa leitura anterior, mais cedo no mesmo lote, a
 mesma consulta devolvia também `MemoriaDialog.tsx:632`, `ModelManager.tsx:471`,

@@ -973,11 +973,11 @@ máquina registra como três vitórias e nunca pede a segunda cabeça.
 |---|---|---|---|
 | A escada do turno | `Execucao.ok` = «`run_tool` não devolveu `Err`» | `session.rs:1157-1159` | deu certo |
 | A folha de ações | `is_error` ← `Saida.erro`, cujo único produtor do backend inteiro era `opencode.rs:2800` | `execucao.rs:607` | ato concluído |
-| O cartão na tela | `vista.codigo === 0 && !vista.estourou` | `ToolCard.tsx:287` | **não** deu certo |
+| O cartão na tela | `vista.codigo === 0 && !vista.estourou` | `ToolCard.tsx:287` (à época; hoje `:301`, que chama `cartaSemFim` de `:74`) | **não** deu certo |
 
-Ou seja: a mesma chamada vestia chip verde na lista (`Conversation.tsx:348-355`), cruz vermelha
-dentro do cartão (`ToolCard.tsx:325-327`) e linha de «feito» na folha. A frente já sabia a
-resposta honesta; o núcleo era que não a escutava.
+Ou seja: a mesma chamada vestia chip verde na lista (`Conversation.tsx:348-355`, hoje `:355-362`),
+cruz vermelha dentro do cartão (`ToolCard.tsx:325-327`, hoje `:339-341`) e linha de «feito» na folha. A
+frente já sabia a resposta honesta; o núcleo era que não a escutava.
 
 **Por que não virar `Saida.erro` a saída não-nula.** Era o remendo de uma linha e ele custa dois
 pedaços de trabalho real. (a) `texto_para_modelo` derrama a saída longa no disco **só quando
@@ -1048,10 +1048,14 @@ build` pendurado, continua por rodar.
 **O que fica aberto, dito com o número.** (1) **Contar código ≠ 0 na escada** é decisão do dono:
 a máquina hoje trata `1` como resultado lido. (2) A escada continua **viva só dentro do turno** —
 `Atolar` nasce dentro de `run_turn`, então três turnos que atolam do mesmo jeito não fecham a
-escada (`ROTA.md:883`). (3) A folha ganhou a régua, mas o **chip de fora** (`Conversation.tsx:348`)
-ainda pinta verde um comando que o prazo derrubou, porque ele lê `tool.ok` e não a carta: a
-contradição visual sobrevive na borda, e o `_2` da linha 358 (`falha={tool.ok === false}`) é o
-ponto exato onde ela se resolve.
+escada (`ROTA.md:883`). ~~(3) O chip de fora ainda pinta verde~~ — **fechado em 2026-12-18**: a
+frente ganhou uma régua só, `cartaSemFim` (`src/components/ToolCard.tsx:74`), que é a tradução
+frente-a-frente de `Vista::sem_fim` (`src-tauri/src/local/vista.rs:443`), e tanto o chip da lista
+(`src/components/Conversation.tsx:354-362`) quanto a fita do cartão (`:365`) passaram a consultá-la.
+O que NÃO mudou é o item (1): código `1` continua verde na lista, e verde dentro do cartão é
+cruz — contradição que só some quando o dono decidir contar saída não-zero como falha. Guarda de
+fonte em `local/vista.rs::a_frente_tem_uma_regua_so_para_o_comando_que_parou`, com seis mutações
+provadas (F1 a F6) em `PLANO.md`.
 
 ---
 
@@ -1076,7 +1080,7 @@ e que devolve o parecer como resultado de ferramenta, não como mensagem nova na
 | `Vigia` | `opencode.rs:2691`, `Drop` em `:2720` | ponte entre o `Parar` (closure) e o `AtomicBool` da reserva |
 | `escala_em_saida` | `opencode.rs:2735` | `Parecer` → cartão lido; `Vazio` → o mesmo cartão com `erro: true` |
 | `Vista::Parecer` | `local/vista.rs:341` | `quem`, `texto`, `ms` |
-| frente | `src/lib/types.ts:942`, `src/components/ToolCard.tsx:543`, `src/components/ResultCard.tsx:33` | a união, o `case` do cartão e a lista de vistas que o cartão aceita |
+| frente | `src/lib/types.ts:942`, `src/components/ToolCard.tsx:555`, `src/components/ResultCard.tsx:33` | a união, o `case` do cartão e a lista de vistas que o cartão aceita |
 | frases | `locales/pt-BR.json` `:125` `:126` `:577` `:729` `:1452` (`en-US.json` nas mesmas linhas) | quadro do pedido, motivo, rótulo do cartão, título/descrição, recusa |
 
 **Três escolhas que não são de gosto.**

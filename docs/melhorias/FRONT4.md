@@ -100,7 +100,7 @@ a folha desenha; (b) o tempo mostrado é a **soma dos `ms` por caso** (cada um
 medido em Rust com `inicio.elapsed()`, `bancada.rs:95-103`), não o relógio da
 rodada — por isso o rótulo é "duração", e não "no motor".
 
-A linha mora **fora do array `turns`**, no fim de `.talk` (`Conversation.tsx:405`).
+A linha mora **fora do array `turns`**, no fim de `.talk` (`Conversation.tsx:489`).
 Entrar como turno exigiria uma variante nova em `Turn` e tocaria a guarda
 `last.role !== "assistant"` do ouvinte de chat (`App.tsx:370`), que hoje anexa
 cada delta ao último turno: um turno de bancada no fim da lista engoliria o
@@ -108,11 +108,11 @@ streaming. Também por isso `Conversation` passou a ser desenhada com
 `turns.length > 0 || rodada !== null` (`App.tsx:1018`) — com a conversa vazia, a
 rodada ainda tem onde aparecer.
 
-## 4. O que parou de ser despejado — `Conversation.tsx:282-331`
+## 4. O que parou de ser despejado — `Conversation.tsx:344-417`
 
 Antes: `tool.text` cru ia direto para `<pre className="talk-tool-out">`
 (`HEAD:src/components/Conversation.tsx:209`), um muro por ferramenta de
-terceiro. Agora o bloco é `<details>` fechado por padrão (`:318`) e a linha que
+terceiro. Agora o bloco é `<details>` fechado por padrão (`:402`) e a linha que
 se vê é o cabeçalho que já existia + a medida do corpo (`conversa.caracteres`) +
 a seta que gira (`styles.css:1919-1943`).
 
@@ -120,7 +120,7 @@ O que **não** foi escondido, porque a regra do dono é o contrário:
 
 - o bloco de medidas do turno (`.talk-medidas`) está intacto (`:342-393`);
 - o cartão de aprovação continua a faixa do palco (`App.tsx:991-995`);
-- o cartão do derrame (`ToolCard` vista `resultado`, `ToolCard.tsx:335-355`) é
+- o cartão do derrame (`ToolCard` vista `resultado`, `ToolCard.tsx:413-433`) é
   uma vista — `cartao === null` é o único caminho que produz `<pre>` colapsável,
   então o derrame continua visível e o `ler_resultado` continua com o id à mão;
 - toda vista estruturada continua desenhada aberta.
