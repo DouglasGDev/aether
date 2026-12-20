@@ -1234,3 +1234,141 @@ Quatro coisas que estavam escritas como intenção e agora têm medida:
 da volta), ou seja: 6,6 s entre o `abrir` e o parecer de uma única volta bem-sucedida da OpenRouter. Não
 se mediu aqui o pior caso das duas voltas quando a primeira chega em branco, nem o que acontece quando o
 portão devolve **negado** — o `resolve_approval(id, false)` não foi exercitado nesta folha.
+
+## 16. A pasta concedida volta a ser lida pela rota de fora (2026-12-19)
+
+O pedido do dono, na palavra dele: *«o problema que já permiti a pasta e ele não consegue
+acessar»* e, depois, *«pode ajustar pra poder voltar leitura de pasta e ele poder ver»*.
+A concessão nunca foi o obstáculo: `E:\teste` estava em
+`%APPDATA%\ai.aether.core\pastas.json` (seis raízes hoje) e o turno corria no braço
+`gratis` de `opencode.json` (`openrouter/openrouter/auto`). O que barrava era a resposta
+que a rota dava a cada pergunta de permissão.
+
+Tocados nesta roda: `src-tauri/src/ai/opencode.rs` — a régua (`:1432-1469`), o laço de
+evento (`:1993`) e nove testes — e uma linha em `src-tauri/src/lib.rs:145`, onde
+`Maquina::novo` passa a receber as pastas. Nenhum componente, nenhum `styles.css`,
+nenhuma chave de idioma.
+
+### 16.1 O livro-razão já dizia qual era a pergunta
+
+Nesta máquina não há `sqlite3` (`which sqlite3` vazio); quem leu o banco foi o
+`node:sqlite` do Node 24, em somente leitura, sobre
+`%LOCALAPPDATA%\ai.aether.core\acoes.sqlite`, tabela `acoes` — **635 linhas** na leitura
+de partida. Nove linhas trazem `ferramenta = 'permissão'`, todas `negada-modo`:
+
+| seq | quando | o que pediu | padrões |
+|---|---|---|---|
+| 137 | 12-14 03:45 | `bash` | `node -e … readFileSync('landing_page.html')` |
+| 139 | 12-14 03:46 | `external_directory` | `E:\teste\*` |
+| 485 | 12-15 01:58 | `external_directory` | `E:\teste\*` |
+| 491 | 12-15 04:25 | `external_directory` | `E:\teste\*` |
+| 499, 500 | 12-16 23:06 | `glob` | `**/landing_page.html`, `**/*.html` |
+| 501 | 12-16 23:06 | `external_directory` | `…\aether-cargo\projeto\*` |
+| 632 | 12-20 00:47 | `external_directory` | `E:\teste\*` |
+| 633 | 12-20 00:48 | `bash` | `ls -R "E:\teste"`, `head -n 200` |
+
+**Nenhuma linha nomeia `read`.** A pergunta que barredava a pasta era o portão de escopo,
+com o padrão `<pasta>\*`. A primeira versão desta correção aceitava só `read` e `list` e
+não teria resolvido nada — o que a folha registra em 16.5.
+
+### 16.2 O vocabulário, lido no binário
+
+O `opencode.exe` de 213 026 184 B (8 de dezembro) carrega o esquema das permissões com os
+ids `read, edit, glob, grep, list, bash, task, external_directory, todowrite, question,
+webfetch, websearch, lsp, doom_loop, skill`, monta o recurso do portão como
+`join(diretório, "*")` sob `action:"external_directory"` — o `<pasta>\*` do livro-razão —
+e diz no texto de ajuda que workdir externo exige aprovação de `external_directory`.
+`grep -a -o` conta 150 ocorrências do nome no arquivo e 14 na forma citada.
+
+### 16.3 A régua, e por que abrir o portão não dá mão
+
+`ruleset()` (`:1427`) continua perguntando tudo. Quem responde é `resposta_para`
+(`:1462`), e a resposta tem três portas:
+
+1. sem padrões → `reject`;
+2. permissão que não é `read, list, glob, grep` (`LEITURA`, `:1440`) nem
+   `external_directory` (`ESCOPO`, `:1454`) → `reject`;
+3. qualquer padrão que não caia dentro de uma raiz concedida → `reject`.
+
+A contenção é `Pastas::resolver` (`local/pastas.rs:149`), a mesma régua de todo o
+aplicativo: `..` no meio, link para fora e caminho sem concessão saem recusados do mesmo
+jeito de sempre. A resposta aceita é `once`, nunca `always` — cada pedido passa de novo
+por esta folha.
+
+Abrir o portão não entrega escrita: `external_directory` não é efeito, é escopo. Quem
+escreve pergunta a própria permissão (`edit`, `write`, `patch`, `bash`) e continua
+recusada — o teste `escrita_e_comando_nao_passam_mesmo_dentro_da_concessao` (`:3726`)
+segura essa linha com as quatro ferramentas dentro da concessão.
+
+### 16.4 Provas
+
+**Unidade.** Nove testes na família da resposta; três nasceram nesta roda:
+`portao_de_escopo_dentro_da_concessao_responde_uma_vez` (`:3767`), com o padrão na forma
+que o livro-razão mostra (`<raiz>\*`), `portao_de_escopo_fora_da_concessao_responde_recusa`
+(`:3782`) e `procura_relativa_dentro_da_primeira_raiz_responde_uma_vez` (`:3792`), que
+cobre `glob` e `grep` mandando padrão relativo.
+
+**Mutante.** Tirando a porta do `ESCOPO` da condição, `portao_de_escopo_dentro...` fica
+vermelho em `:3775` com `left: "reject"`, `right: "once"`; a volta foi conferida relendo
+a função (`:1462-1469`), não só pelo `Edit`.
+
+**Vivo, na janela.** Instância de dev com `--remote-debugging-port=9333`, o pedido escrito
+em `input.intent-input` e enviado por `button.intent-send` (`scratch/_turno.mjs`). O
+livro-razão fechou com quatro linhas novas:
+
+| seq | ferramenta | veredicto | alvo |
+|---|---|---|---|
+| 636 | `publicar` | aprovada | `http://127.0.0.1:62514/v1` |
+| 637 | `servidor` | aprovada | `…\opencode.exe`, braço `gratis` |
+| 638 | `permissão` | **permitida** | `{ferramenta: "external_directory", padroes: ["E:\teste\*"]}` |
+| 639 | `permissão` | **permitida** | `{ferramenta: "read", padroes: ["E:\teste\landing_page.html"]}` |
+
+E a resposta que ficou na tela traz o `<title>` do arquivo: *«Lendo
+E:\teste\landing_page.html para extrair o título.Café Aconchego — Experiência que
+Encanta»*. A linha 6 de `E:\teste\landing_page.html` é
+`<title>Café Aconchego — Experiência que Encanta</title>` — igual, acento e travessão
+inclusos.
+
+**Limpeza medida.** A porta 9333 ficou com **0** ouvintes depois da corrida
+(`Get-NetTCPConnection -LocalPort 9333 -State Listen`), o app voltou a subir sem a
+variável de depuração e `localhost:5173` responde 200. O turno deixou uma quarta rodada na
+conversa do dono — é o efeito visível da prova.
+
+### 16.5 O erro que esta roda escreveu e corrigiu
+
+A primeira versão da régua aceitava `read` e `list`, com o comentário afirmando que a
+leitura não pergunta. O turno vivo derrubou a afirmação: `read` perguntou (seq 639) — e
+pergunta justamente porque o portão de escopo, antes, caía primeiro e a leitura nem
+chegava à sua própria pergunta. O comentário em `:1442-1453` agora diz o que foi medido.
+
+### 16.6 Gates
+
+| Gate | Medido nesta roda |
+|---|---|
+| `cargo test --lib` | **1556 passed; 0 failed; 35 ignored** em 10,75 s — censo 1591 |
+| `cargo check --all-targets` com `touch` antes | `Checking aether v0.1.0` impresso, **0** linhas de `warning:`, Finished em 10,08 s |
+| mutante | vermelho em `:3775`, revertido e relido |
+
+O censo da folha anterior (918, em `FRONT5.md`) não foi reescrito: são populações de
+rodadas diferentes, e a regra da casa é anotar o delta, não corrigir o número de ontem.
+
+### 16.7 O que ficou de fora
+
+1. **`bash` dentro da concessão continua recusado.** O padrão de `bash` é texto de
+   comando, não caminho: não há régua que leia `ls -R "E:\teste"` sem interpretar shell,
+   e interpretar shell é justamente o portão que o ruleset fecha. A leitura volta por
+   `read`, `list`, `glob` e `grep`.
+2. **Escrita em pasta concedida continua negada.** O pedido do dono foi leitura; `edit`,
+   `write` e `patch` seguem na recusa, e o cartão de aprovação desta rota não foi
+   exercitado nesta folha.
+3. **O que a pessoa vê.** As duas permissões permitidas não viraram cartão na conversa: o
+   único cartão da rodada foi o de memória. A trilha fica no livro-razão, não na tela —
+   registrado, não corrigido.
+4. **A origem da recusa.** O arquivo `ai/opencode.rs` nasce no commit 867e900 (2026-12-14
+   13:39) já com `ruleset()` e `"reject"` — `git log -S` nos dois termos devolve só esse
+   commit — e o livro-razão tem a primeira recusa de `E:\teste\*` às 03:46 do mesmo dia,
+   antes do commit, na árvore de trabalho. Não há no histórico uma versão deste arquivo sem
+   o portão fechado: o «antes funcionava» do dono não se aponta para uma linha deste
+   módulo, e fica como alegado.
+5. **As outras cinco raízes.** A mesma régua as cobre, mas só `E:\teste` foi caminhado ao
+   vivo nesta roda.

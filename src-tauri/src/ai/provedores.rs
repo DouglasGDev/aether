@@ -601,6 +601,7 @@ pub fn salvar(caminho: &Path, ajustes: &Ajustes) -> Result<()> {
 pub fn painel(caminho: &Path, resposta: usize) -> Painel {
     let (ajustes, ilegiveis) = carregar(caminho);
     let escolha = ajustes.escolha();
+    let plugins = crate::plugins::listar();
     let mut fontes = vec![
         FonteView { id: LOCAL.to_string(), nome: tr("fontes.local", &[]), responde: true },
         FonteView {
@@ -616,6 +617,20 @@ pub fn painel(caminho: &Path, resposta: usize) -> Painel {
         nome: p.nome.clone(),
         responde: true,
     }));
+    // O plugin de agente entra na mesma fila: para o seletor ele é uma escolha
+    // como as outras, e o turno o serve pelo comando do manifesto.
+    fontes.extend(plugins.plugins.iter().map(|v| FonteView {
+        id: v.manifesto.id.clone(),
+        nome: v.manifesto.nome.clone(),
+        responde: true,
+    }));
+    let ativo = if matches!(escolha, Fonte::Local)
+        && plugins.plugins.iter().any(|v| v.manifesto.id == ajustes.ativo)
+    {
+        ajustes.ativo.clone()
+    } else {
+        escolha.id().to_string()
+    };
     Painel {
         itens: ajustes
             .provedores
@@ -623,7 +638,7 @@ pub fn painel(caminho: &Path, resposta: usize) -> Painel {
             .filter(|p| p.id != VISION_ID)
             .map(|p| p.para_tela(resposta))
             .collect(),
-        ativo: escolha.id().to_string(),
+        ativo,
         fontes,
         ilegiveis,
     }
@@ -702,7 +717,10 @@ pub fn remover(caminho: &Path, id: &str) -> Result<Ajustes> {
 /// sem dono é a conversa que volta a rodar no local sem ninguém ter pedido.
 pub fn escolher(caminho: &Path, id: &str) -> Result<Ajustes> {
     let (mut ajustes, _) = carregar(caminho);
-    if !matches!(id, LOCAL | OPENCODE) && ajustes.encontrado(id).is_none() {
+    if !matches!(id, LOCAL | OPENCODE)
+        && ajustes.encontrado(id).is_none()
+        && !crate::plugins::tem(id)
+    {
         bail!(tr("erros.provedorIdAusente", &[("id", &id)]));
     }
     ajustes.ativo = id.to_string();

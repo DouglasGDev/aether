@@ -1359,6 +1359,16 @@
     "sumiuTexto": "Depois de «{ato}», {janela} não está mais na área de trabalho. {janelas} janelas abertas agora."
   },
   "erros": {
+    "pluginId": "o id {id} não pode virar plugin: use de 2 a 40 letras minúsculas, números e traço, sem começar nem terminar com traço",
+    "pluginIdReservado": "o id {id} é reservado para a resposta da casa",
+    "pluginNome": "o manifesto do plugin não traz um nome",
+    "pluginComando": "o manifesto do plugin não traz um comando para responder",
+    "pluginRepetido": "já existe um plugin com o id {id}",
+    "pluginSemManifesto": "a pasta do plugin não traz um manifesto.json",
+    "pluginSpawn": "falha ao falar com o plugin {comando}: {detalhe}",
+    "pluginPrazo": "o plugin ficou calado por {prazo} segundos e o filho caiu",
+    "pluginFalhou": "o plugin {comando} falhou: {detalhe}",
+    "pluginSilencioso": "o plugin respondeu sem texto nenhum",
     "ideEdicaoVazia": "o modelo não devolveu código nenhum para o trecho",
     "ideEdicaoSemInstrucao": "diga o que mudar no trecho",
     "ideEdicaoGrande": "o trecho e o contexto não cabem na janela do modelo; marque um trecho menor",
@@ -1854,6 +1864,7 @@
   },
   "fontes": {
     "titulo": "Quem responde",
+    "pluginsQuebrados": "Plugins fora da lista",
     "local": "Placa desta máquina",
     "cadastrar": "Adicionar serviço com chave de API",
     "editar": "Editar",

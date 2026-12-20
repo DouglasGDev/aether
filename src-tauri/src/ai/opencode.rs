@@ -1421,15 +1421,70 @@ fn registrar_conta(andamento: &mut Andamento, tokens: Option<&Value>) {
 /// rodar `bash` e escrever arquivos fora do gate do aplicativo, e o laço de conversa
 /// do Aether não tem como parar isso no meio de um `gerar`.
 ///
-/// Por isso o ruleset é fechado e só apertado: tudo vira `ask`, e o `ask` é recusado
-/// aqui mesmo, com linha na folha. A escalada tem de passar pelas ferramentas do
-/// aplicativo, que é onde existe aprovação de gente.
+/// Por isso o ruleset é fechado e só apertado: tudo vira `ask`, e o `ask` é decidido
+/// aqui mesmo, com linha na folha. O que a pessoa aprova ou nega continua sendo
+/// registrado pela porta do aplicativo.
 fn ruleset() -> Vec<Value> {
     vec![json!({ "permission": "*", "pattern": "*", "action": "ask" })]
 }
 
-/// A resposta que a rota dá a um pedido de permissão.
+/// A resposta que a rota dá a um pedido de permissão que não passa na concessão.
 const RECUSA: &str = "reject";
+
+/// A resposta que a rota dá a uma leitura que cai dentro de uma pasta concedida.
+/// `once`, e não `always`: cada pedido continua passando por esta régua.
+const UMA_VEZ: &str = "once";
+
+/// As ferramentas do `opencode` que só leem: os padrões delas são caminhos, e
+/// abrir uma dentro da concessão não dá mão a nenhuma escrita.
+const LEITURA: &[&str] = &["read", "list", "glob", "grep"];
+
+/// O portão de escopo do `opencode`: ele se abre quando qualquer ferramenta quer
+/// um caminho fora do diretório da sessão, com padrão `<pasta>\*`. Não é efeito
+/// nenhum — quem escreve (`edit`, `write`, `patch`, `bash`) pergunta a própria
+/// permissão, e esta régua continua recusando.
+///
+/// É este portão, e não o `read`, que barredava as pastas concedidas: o
+/// livro-razão do aplicativo tem quatro linhas de `external_directory` pedindo
+/// `E:\teste\*` — e uma quinta, para um diretório temporário sem concessão — e
+/// nenhuma linha de `read`, porque o portão caía antes da pergunta da leitura.
+/// Com o portão aberto, o turno medido em 2026-12-19 deixou as duas linhas
+/// `permitida`: `external_directory` em `E:\teste\*` e `read` em
+/// `E:\teste\landing_page.html`, e a resposta trouxe o `<title>` do arquivo.
+const ESCOPO: &str = "external_directory";
+
+/// A resposta a um `permission.asked`: `once` quando a ferramenta é de leitura e
+/// cada padrão cai dentro de uma pasta concedida, `reject` no resto.
+///
+/// A régua é a mesma do aplicativo inteiro — [`crate::local::pastas::Pastas::resolver`]
+/// —, então `..` no meio, link simbólico para fora e caminho sem concessão saem
+/// recusados do mesmo jeito que sairiam de uma ferramenta local.
+fn resposta_para(pedida: &Pedida, pastas: &crate::local::pastas::Pastas) -> &'static str {
+    if pedida.padroes.is_empty() {
+        return RECUSA;
+    }
+    if pedida.permission != ESCOPO && !LEITURA.contains(&pedida.permission.as_str()) {
+        return RECUSA;
+    }
+    if pedida.padroes.iter().all(|padrao| pastas.resolver(padrao).is_ok()) {
+        return UMA_VEZ;
+    }
+    RECUSA
+}
+
+/// Uma concessão de teste: a pasta existe de verdade e é a única raiz.
+#[cfg(test)]
+fn pastas_com(raiz: &std::path::Path) -> Arc<std::sync::RwLock<crate::local::pastas::Pastas>> {
+    let mut pastas = crate::local::pastas::Pastas::default();
+    pastas.conceder(&raiz.to_string_lossy()).expect("concedi a raiz do teste");
+    Arc::new(std::sync::RwLock::new(pastas))
+}
+
+/// Pastas vazias: quem só precisa de uma rota viva, sem concessão nenhuma.
+#[cfg(test)]
+fn pastas_de_teste() -> Arc<std::sync::RwLock<crate::local::pastas::Pastas>> {
+    Arc::new(std::sync::RwLock::new(crate::local::pastas::Pastas::default()))
+}
 
 /// O runtime de uma rota, guardado para poder morrer em qualquer lugar.
 ///
@@ -1512,6 +1567,10 @@ pub struct Rota {
     silencio: Duration,
     janela: usize,
     registro: Arc<crate::registro::Registro>,
+    /// As pastas concedidas, o mesmo estado que o aplicativo inteiro lê. A rota
+    /// responde a um `permission.asked` contra elas, e não contra uma cópia: uma
+    /// revogação no meio do turno tem de valer na próxima pergunta.
+    pastas: Arc<std::sync::RwLock<crate::local::pastas::Pastas>>,
     /// A conversa do Aether que este turno continua, com o mapa de sessões do filho.
     /// `None` é a sonda: sessão nova e o prompt inteiro, como sempre foi.
     continuidade: Option<(Sessoes, Continuidade)>,
@@ -1558,12 +1617,14 @@ impl Rota {
         alvo: Alvo,
         janela: usize,
         registro: Arc<crate::registro::Registro>,
+        pastas: Arc<std::sync::RwLock<crate::local::pastas::Pastas>>,
     ) -> Result<Self> {
         Self::com_prazos(
             acesso,
             alvo,
             janela,
             registro,
+            pastas,
             PRAZO_SERVIDOR,
             Duration::from_secs(crate::ai::provedores::SILENCIO_SEGUNDOS),
         )
@@ -1577,6 +1638,7 @@ impl Rota {
         alvo: Alvo,
         janela: usize,
         registro: Arc<crate::registro::Registro>,
+        pastas: Arc<std::sync::RwLock<crate::local::pastas::Pastas>>,
         prazo_de_controle: Duration,
         silencio: Duration,
     ) -> Result<Self> {
@@ -1609,6 +1671,7 @@ impl Rota {
             enviado: None,
             janela,
             registro,
+            pastas,
         })
     }
 
@@ -1925,10 +1988,14 @@ impl Rota {
                         emit(Emission::Delta(novo));
                     }
                     if let Some(pedida) = andamento.pedida.take() {
+                        let resposta = {
+                            let guard = self.pastas.read().unwrap_or_else(|pois| pois.into_inner());
+                            resposta_para(&pedida, &guard)
+                        };
                         // Registrar antes de responder: a folha diz o que foi pedido,
                         // não só o que a rota respondeu.
-                        self.gravar_permissao(&pedida);
-                        let corpo = json!({ "reply": RECUSA });
+                        self.gravar_permissao(&pedida, resposta);
+                        let corpo = json!({ "reply": resposta });
                         let _ = self
                             .pedido(
                                 &self.controle,
@@ -1947,7 +2014,7 @@ impl Rota {
         }
     }
 
-    fn gravar_permissao(&self, pedida: &Pedida) {
+    fn gravar_permissao(&self, pedida: &Pedida, resposta: &str) {
         let mut argumentos = serde_json::Map::new();
         argumentos.insert("ferramenta".into(), Value::String(pedida.permission.clone()));
         argumentos.insert(
@@ -1956,13 +2023,20 @@ impl Rota {
         );
         // `NegadaPeloModo` é o caso certo, e não uma improvisação: a rota recusa por
         // política sua, antes de existir card para alguém responder. O que a pessoa
-        // aprova ou nega continua sendo registrado pela porta do aplicativo.
+        // aprova ou nega continua sendo registrado pela porta do aplicativo. Quando a
+        // política aceita — leitura dentro de pasta concedida — o veredicto é
+        // `Permitida`, porque também não houve card: foi a régua que deixou passar.
+        let veredicto = if resposta == RECUSA {
+            crate::registro::Veredicto::NegadaPeloModo
+        } else {
+            crate::registro::Veredicto::Permitida
+        };
         let mut entrada = crate::registro::Entrada::abrir(
             PROVEDOR,
             "permissão",
             crate::permissions::ToolEffect::Rede,
             crate::permissions::AgentMode::Default,
-            crate::registro::Veredicto::NegadaPeloModo,
+            veredicto,
             None,
             &argumentos,
         );
@@ -2093,6 +2167,9 @@ pub struct Maquina {
     /// A sessão do `opencode` de cada conversa do Aether. Em memória: um filho novo não
     /// conhece as sessões do anterior, e a chave já leva a url dele.
     sessoes: Sessoes,
+    /// As pastas concedidas, entregues pela rota a cada turno para responder a um
+    /// `permission.asked`. É o mesmo estado do aplicativo, não uma leitura de disco.
+    pastas: Arc<std::sync::RwLock<crate::local::pastas::Pastas>>,
 }
 
 impl Maquina {
@@ -2100,6 +2177,7 @@ impl Maquina {
         registro: Arc<crate::registro::Registro>,
         raiz: PathBuf,
         arquivo: PathBuf,
+        pastas: Arc<std::sync::RwLock<crate::local::pastas::Pastas>>,
     ) -> Self {
         Self {
             servidor: Arc::new(Mutex::new(None)),
@@ -2110,6 +2188,7 @@ impl Maquina {
             preferencias: Arc::new(Mutex::new(carregar_preferencias(&arquivo))),
             arquivo,
             sessoes: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            pastas,
         }
     }
 
@@ -2556,7 +2635,13 @@ impl Maquina {
             .as_ref()
             .map(|s| s.acesso())
             .ok_or_else(|| anyhow!(tr("erros.opencodeServidorParado", &[])))?;
-        Rota::novo(acesso, alvo, janela, Arc::clone(&self.registro))
+        Rota::novo(
+            acesso,
+            alvo,
+            janela,
+            Arc::clone(&self.registro),
+            Arc::clone(&self.pastas),
+        )
     }
 
     /// A cadeia toda que a tela mostra: o binário está lá, o filho está de pé, e no
@@ -3170,6 +3255,7 @@ mod tests {
             Alvo::placa(),
             4096,
             crate::registro::Registro::em_memoria().expect("registro de teste"),
+            pastas_de_teste(),
         )
         .expect("rota de teste");
 
@@ -3345,6 +3431,7 @@ mod tests {
             crate::registro::Registro::em_memoria().expect("registro de teste na memória"),
             std::env::temp_dir(),
             std::env::temp_dir().join("aether-opencode-anel.json"),
+            pastas_de_teste(),
         );
         ecoa(&maquina.saida, "linha do filho".to_string());
         assert!(maquina.servindo().is_none(), "a máquina não inventa servidor");
@@ -3596,6 +3683,126 @@ mod tests {
         assert_eq!(pedida.padroes, vec!["git push".to_string()]);
     }
 
+    fn pedida_para(ferramenta: &str, padroes: &[&str]) -> Pedida {
+        Pedida {
+            id: "per_1".into(),
+            permission: ferramenta.into(),
+            padroes: padroes.iter().map(|padrao| padrao.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn leitura_dentro_da_concessao_responde_uma_vez() {
+        let raiz = pasta_de_teste("resposta-dentro");
+        std::fs::write(raiz.join("nota.txt"), "oi").unwrap();
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        let pedido = raiz.join("nota.txt").to_string_lossy().into_owned();
+        assert_eq!(resposta_para(&pedida_para("read", &[&pedido]), &guard), UMA_VEZ);
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn leitura_fora_da_concessao_responde_recusa() {
+        let raiz = pasta_de_teste("resposta-fora");
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        let fora = raiz.parent().unwrap().join("segredo.txt").to_string_lossy().into_owned();
+        assert_eq!(resposta_para(&pedida_para("read", &[&fora]), &guard), RECUSA);
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn ponto_ponto_para_fora_da_concessao_responde_recusa() {
+        let raiz = pasta_de_teste("resposta-ponto-ponto");
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        let fuga = raiz.join("sub").join("..").join("..").join("segredo.txt").to_string_lossy().into_owned();
+        assert_eq!(resposta_para(&pedida_para("read", &[&fuga]), &guard), RECUSA);
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn escrita_e_comando_nao_passam_mesmo_dentro_da_concessao() {
+        let raiz = pasta_de_teste("resposta-mao");
+        std::fs::write(raiz.join("nota.txt"), "oi").unwrap();
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        let pedido = raiz.join("nota.txt").to_string_lossy().into_owned();
+        for ferramenta in ["edit", "write", "patch", "bash"] {
+            assert_eq!(
+                resposta_para(&pedida_para(ferramenta, &[&pedido]), &guard),
+                RECUSA,
+                "{ferramenta} não pode virar mão por estar dentro da concessão"
+            );
+        }
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn um_padrao_fora_recusa_a_pedida_inteira() {
+        let raiz = pasta_de_teste("resposta-misto");
+        std::fs::write(raiz.join("nota.txt"), "oi").unwrap();
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        let dentro = raiz.join("nota.txt").to_string_lossy().into_owned();
+        let fora = raiz.parent().unwrap().join("segredo.txt").to_string_lossy().into_owned();
+        assert_eq!(
+            resposta_para(&pedida_para("read", &[&dentro, &fora]), &guard),
+            RECUSA
+        );
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn pedido_sem_padrao_recusa() {
+        let raiz = pasta_de_teste("resposta-vazia");
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        assert_eq!(resposta_para(&pedida_para("read", &[]), &guard), RECUSA);
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn portao_de_escopo_dentro_da_concessao_responde_uma_vez() {
+        let raiz = pasta_de_teste("resposta-escopo");
+        std::fs::write(raiz.join("nota.txt"), "oi").unwrap();
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        // O padrão que o opencode manda leva o astro no fim: `<pasta>\*`.
+        let padrao = format!("{}\\*", raiz.to_string_lossy());
+        assert_eq!(
+            resposta_para(&pedida_para(ESCOPO, &[&padrao]), &guard),
+            UMA_VEZ
+        );
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn portao_de_escopo_fora_da_concessao_responde_recusa() {
+        let raiz = pasta_de_teste("resposta-escopo-fora");
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        let fora = format!("{}\\*", raiz.parent().unwrap().to_string_lossy());
+        assert_eq!(resposta_para(&pedida_para(ESCOPO, &[&fora]), &guard), RECUSA);
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn procura_relativa_dentro_da_primeira_raiz_responde_uma_vez() {
+        let raiz = pasta_de_teste("resposta-procura");
+        std::fs::write(raiz.join("pagina.html"), "oi").unwrap();
+        let chave = pastas_com(&raiz);
+        let guard = chave.read().expect("a chave não envenena");
+        // `glob` e `grep` mandam padrão relativo (`**/*.html`), que a régua junta
+        // à primeira raiz concedida.
+        assert_eq!(
+            resposta_para(&pedida_para("glob", &["**/*.html"]), &guard),
+            UMA_VEZ
+        );
+        std::fs::remove_dir_all(&raiz).ok();
+    }
+
     #[test]
     fn o_erro_do_servidor_nao_passa_por_resposta() {
         let mut andamento = Andamento::default();
@@ -3788,7 +3995,7 @@ mod tests {
             let acesso =
                 Acesso { url: self.url.clone(), senha: "sonda".into(), ponte: "sonda".into() };
             let registro = crate::registro::Registro::em_memoria().expect("registro de teste");
-            Rota::novo(acesso, Alvo::placa(), 4096, registro).expect("rota de teste")
+            Rota::novo(acesso, Alvo::placa(), 4096, registro, pastas_de_teste()).expect("rota de teste")
         }
 
         /// A rota com um relógio de controle apertado, para o teste ver a diferença
@@ -3802,6 +4009,7 @@ mod tests {
                 Alvo::placa(),
                 4096,
                 registro,
+                pastas_de_teste(),
                 prazo,
                 Duration::from_secs(crate::ai::provedores::SILENCIO_SEGUNDOS),
             )
@@ -3973,7 +4181,8 @@ mod tests {
     fn esquecer_a_sessao_tira_so_a_da_conversa() {
         let registro = crate::registro::Registro::em_memoria().expect("registro de teste");
         let pasta = std::env::temp_dir().join("aether-opencode-esquecer");
-        let maquina = Maquina::novo(registro, pasta.clone(), pasta.join("opencode.json"));
+        let maquina =
+            Maquina::novo(registro, pasta.clone(), pasta.join("opencode.json"), pastas_de_teste());
         {
             let mut mapa = trava_estado(&maquina.sessoes);
             mapa.insert("http://127.0.0.1:1|c1".into(), "ses_a".into());
@@ -4516,6 +4725,7 @@ mod tests {
             crate::registro::Registro::em_memoria().expect("registro de teste na memória"),
             pasta.clone(),
             pasta.join(ARQUIVO),
+            pastas_de_teste(),
         )
     }
 
@@ -4566,7 +4776,9 @@ mod tests {
             let acesso =
                 Acesso { url: "http://127.0.0.1:1".into(), senha: "sonda".into(), ponte: "sonda".into() };
             let registro = crate::registro::Registro::em_memoria().expect("registro de teste");
-            let rota = Rota::novo(acesso, Alvo::placa(), 4096, registro).expect("rota de teste");
+            let rota =
+                Rota::novo(acesso, Alvo::placa(), 4096, registro, pastas_de_teste())
+                    .expect("rota de teste");
             drop(rota);
             1
         });

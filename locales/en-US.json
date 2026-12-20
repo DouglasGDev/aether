@@ -1359,6 +1359,16 @@
     "sumiuTexto": "After \"{ato}\", {janela} is no longer on the desktop. {janelas} windows open now."
   },
   "erros": {
+    "pluginId": "the id {id} cannot become a plugin: use 2 to 40 lowercase letters, digits and dashes, not starting or ending with a dash",
+    "pluginIdReservado": "the id {id} is reserved for the house answer",
+    "pluginNome": "the plugin manifest carries no name",
+    "pluginComando": "the plugin manifest carries no command to answer",
+    "pluginRepetido": "a plugin with the id {id} already exists",
+    "pluginSemManifesto": "the plugin folder carries no manifesto.json",
+    "pluginSpawn": "failed to talk to the plugin {comando}: {detalhe}",
+    "pluginPrazo": "the plugin stayed silent for {prazo} seconds and the child was dropped",
+    "pluginFalhou": "the plugin {comando} failed: {detalhe}",
+    "pluginSilencioso": "the plugin answered without any text",
     "ideEdicaoVazia": "the model returned no code for the snippet",
     "ideEdicaoSemInstrucao": "say what to change in the snippet",
     "ideEdicaoGrande": "the snippet and its context do not fit the model's window; select a smaller snippet",
@@ -1854,6 +1864,7 @@
   },
   "fontes": {
     "titulo": "Who answers",
+    "pluginsQuebrados": "Plugins off the list",
     "local": "This machine's GPU",
     "cadastrar": "Add a service with an API key",
     "editar": "Edit",

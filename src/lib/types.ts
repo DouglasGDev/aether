@@ -305,6 +305,34 @@ export interface PainelFontes {
   ilegiveis: number;
 }
 
+/** O que um `manifesto.json` de plugin declara. */
+export interface PluginManifesto {
+  id: string;
+  nome: string;
+  comando: string;
+  argumentos: string[];
+  contexto: number;
+  prazo: number;
+}
+
+/** Um manifesto lido do disco, e onde ele mora. */
+export interface PluginVisto {
+  manifesto: PluginManifesto;
+  caminho: string;
+}
+
+/** Uma pasta de plugin que não virou escolha, com o motivo dito. */
+export interface PluginQuebrado {
+  caminho: string;
+  motivo: string;
+}
+
+/** O que `plugin_listar` devolve: os válidos e os quebrados. */
+export interface PluginColecao {
+  plugins: PluginVisto[];
+  quebrados: PluginQuebrado[];
+}
+
 export interface ServidorMcpEstado {
   ativa: boolean;
   url: string;

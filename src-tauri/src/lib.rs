@@ -16,6 +16,7 @@ pub mod ligacoes;
 pub mod local;
 pub mod mcp;
 pub mod permissions;
+pub mod plugins;
 pub mod registro;
 pub mod runtime;
 pub mod state;
@@ -146,6 +147,7 @@ pub fn run() {
                 Arc::clone(&registro),
                 opencode_root,
                 app.path().app_config_dir()?.join(ai::opencode::ARQUIVO),
+                Arc::clone(&pastas),
             ));
             // A memória tem pasta própria dentro de `models`: apagar um LLM de
             // conversa não leva o índice nem o codificador junto.
@@ -387,6 +389,7 @@ pub fn run() {
             commands::fonte_escolher,
             commands::fonte_salvar,
             commands::fonte_remover,
+            commands::plugin_listar,
             commands::bancos_listar,
             commands::bancos_salvar,
             commands::bancos_remover,

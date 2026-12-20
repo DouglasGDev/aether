@@ -3876,3 +3876,330 @@ ainda pode estar escondido numa dessas linhas. (6) Os 111 restantes ficam por le
 reconciliada ponteiro a ponteiro: o número de chegada (111) é medido, o caminho até ele tem folga.
 (8) `scratch` não é versionado neste repo, então os três instrumentos desta passagem vivem só na
 máquina do maintainer: o que fica como prova são os números desta folha.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 17: a janela aberta confere as duas promessas que faltavam (medido 2026-12-19)
+
+A parte 15 moveu a lista de ferramentas para a porta da engrenagem e a parte 16 re-assentou os
+ponteiros que esse movimento deslocou; as duas folhas pararam na compilação, no chunk e no CSS
+lido. O dono cobrou a janela («então abre o app e confere a lista de ferramentas atrás da
+engrenagem na janela real, isso tava devendo») e, no mesmo dia, cobrou a pasta que ele já tinha
+concedido («o problema que já permiti a pasta e ele não consegue acessar»). As duas promessas
+foram cumpridas com a janela aberta, e a segunda virou código: a folha que mede o caminho é a 16
+de `ROTA.md`.
+
+### O que a janela aberta mostrou
+
+`scratch/_ferramentas.mjs`, sobre a instância de dev com `--remote-debugging-port=9333`:
+
+- o painel da engrenagem tem as quatro seções com 4 + 5 + 4 + 5 = **18** itens, a mesma tabela
+  de `src/lib/telas.ts` que a folha da barra deriva;
+- o item **Ferramentas** abre `.modal[aria-modal]` de rótulo «Ferramentas», com um grupo
+  «Este computador» e **46** cartões, **46** ícones `svg` desenhados e o chip de risco de cada
+  um («Só lê», «Altera», «Pode apagar»); a captura recortada do card vive em
+  `scratch/ferramentas-janela.png` (66 870 B, 560x688);
+- `Escape` fecha a janela (0 modais depois), e o `ide.json` ficou com o mesmo `sha256` antes e
+  depois da corrida — a sonda não tocou estado.
+
+### O que a janela aberta mudou no código
+
+A rota de fora recusava toda pergunta de permissão desde que nasceu (`867e900`, 2026-12-14), e o
+portão que barredava `E:\teste` era `external_directory`, não o `read`: o livro-razão tinha
+quatro linhas do portão para `E:\teste\*` e nenhuma do `read`. A régua de `resposta_para`
+(`ai/opencode.rs:1462`) passou a aceitar o portão e as quatro ferramentas de leitura quando cada
+padrão cai dentro de uma raiz concedida, com `once` e nunca `always`. Ao vivo, o turno deixou as
+linhas 638 e 639 do livro-razão `permitida` e a resposta trouxe o `<title>` do arquivo lido.
+Detalhes, mutante e gates na folha 16 de `ROTA.md`.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1556 passed; 0 failed; 35 ignored — censo 1591 |
+| `cargo check --all-targets` com `touch` | `Checking aether v0.1.0`, 0 `warning:` |
+| porta 9333 depois da limpeza | 0 ouvintes; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) As outras cinco raízes concedidas não foram caminhadas ao vivo. (2) As permissões permitidas
+não viraram cartão na conversa: a trilha fica no livro-razão. (3) `bash` dentro da concessão
+continua recusado, por design. (4) A captura da janela é de uma instância de dev, não do binário
+empacotado.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 18: o plugin de agente entra no seletor «quem responde» e fala no chat (medido 2026-12-20)
+
+A fatia pedida era um conector de agente plugável: uma pasta na configuração com um
+`manifesto.json`, e o manifesto declara um comando que responde ao turno. Não é ferramenta e
+não entra no catálogo: ele mora no mesmo seletor «quem responde» que a placa e o `opencode`,
+porque para o laço do turno é um `Gerador` como os outros três.
+
+### O que entrou
+
+- `src-tauri/src/plugins.rs` (novo, 520 linhas): a pasta `<config>/plugins` lida na ordem dos
+  nomes, o `Manifesto` com `deny_unknown_fields`, a régua de `falha` (forma do id, os ids
+  reservados `local` e `opencode`, nome e comando vazios, id repetido) e o `listar` devolvendo
+  `plugins` e `quebrados` com o motivo dito; o `Agente` como quarto `Gerador`, com a janela
+  estimada (`conta_estimada`) e o prefixo recusado; o `falar` escrevendo o prompt no stdin do
+  filho, lendo o stdout em pedaços e esperando o fim com o prazo do manifesto na mão.
+- `src-tauri/src/lib.rs:19` o módulo declarado e `commands::plugin_listar` no `invoke_handler`;
+  `src-tauri/src/commands.rs:928` o comando, `:2310` o `plugin_pronto`, `:2072` e `:2623` o
+  braço `Respondente::Plugin`.
+- `src-tauri/src/ai/provedores.rs`: o `painel` passa a listar os plugins válidos como fontes, e
+  o `escolher` aceita um id que tem manifesto válido por trás.
+- `src/lib/types.ts`, `src/lib/api.ts:317` e os dois catálogos, com a chave
+  `fontes.pluginsQuebrados` espelhada nos dois.
+- `src/components/ServerDialog.tsx:41`, `:146`, `:180` e `:704`: a coleta, o efeito e a seção
+  «Plugins fora da lista», uma linha por pasta com o motivo que o núcleo disse.
+
+### O travamento que a suíte acusou
+
+A primeira corte escrevia o stdin e drenava o stderr em tarefas `tokio::spawn`, e o `gerar`
+chamava `Handle::block_on`. Nos dois testes de filho o `cargo test --lib` parou: 1561 `... ok`
+e o log congelado por 77 s com o binário de teste vivo. A instrumentação disse onde:
+`[dbg] fim do stdout` saiu e `[dbg] escrita inicio` nunca saiu — dentro de um `block_on` de um
+runtime `new_current_thread` as tarefas lançadas não chegam a ser polidas, e o `await` do stdin
+esperava um agendador que não rodava.
+
+O caminho do plugin não precisa de agendador nenhum: o `gerar` é síncrono e o turno o chama de
+uma thread bloqueante. O `falar` passou a usar `std::process::Command` e três threads do `std`
+(o escritor do stdin, o leitor do stdout por um canal e o dreno do stderr), com a thread
+principal pollando Parar e prazo num `recv_timeout` de 60 ms e matando o filho quando um dos
+dois chega — um `read` preso só desperta quando o pipe fecha. O prazo agora conta a fala
+inteira, inclusive a espera do código de saída (`try_wait` contra o mesmo limite). Os oito
+testes do módulo fecham em 0,05 s.
+
+O segundo teste também estava torto, e não no produto: o `cmd.exe` recebeu a ordem inteira
+entre aspas, então `1>&2` e `&&` viraram literal e o stdout trouxe `"deu-errado 1>&2 && exit /b 3"`
+com código 0. Os argumentos foram separados um a um.
+
+### A régua da casa que barrava o comando
+
+`commands::tests::todo_comando_registrado_tem_um_chamador_na_frente` reprovou com o motivo
+exato: `src/lib.rs:392 registra plugin_listar, e o wrapper pluginListar da api.ts não é chamado
+por ninguém`. O wrapper só passou a existir junto da seção que ele alimenta: sem ela, uma pasta
+torta sumia da lista sem dizer por quê.
+
+### A prova ao vivo
+
+Na janela de dev com a porta de depuração, com `eco` instalado e `torto` instalado de propósito
+com um campo desconhecido:
+
+- «Quem responde» trouxe três chips: «Placa desta máquina» (`ghost small`), «opencode»
+  (`primary small`, desabilitado) e «Eco da conversa» (`ghost small`).
+- Clicar em «Eco da conversa» trocou as classes — o plugin virou `primary small` desabilitado e
+  o `opencode` voltou a `ghost small` — e o `visao.json` foi a disco com `ativo: "eco"`.
+- «Plugins fora da lista» trouxe uma linha, `torto`, com o motivo dito pelo núcleo:
+  "unknown field `campoNovo`, expected one of `id`, `nome`, `comando`, `argumentos`,
+  `contexto`, `prazo` at line 5 column 13".
+- Um turno de verdade respondeu começando com `eco: system: Você é Aether, ...` — o prompt
+  renderizado pelo `TEMPLATE` volta pelo stdout do comando, com as trocas em `papel: conteúdo`.
+- A escolha voltou pelo mesmo caminho: clique em «opencode» e o `ativo` de volta a
+  `"opencode"` no disco.
+
+### Limpeza
+
+A pasta `torto` saiu. A árvore de dev foi morta pelos processos dela (20140, 27896, 5024, 7912,
+2008, 18800, 35532) e relançada sem a variável de depuração: `aether` vivo 10 s depois e a
+porta 9333 fechada (`Test-NetConnection` = False). O `eco` ficou instalado como exemplo.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1564 passed; 0 failed; 35 ignored — 11,10 s; o censo era 1591 na passagem 17 e é 1599 agora, os oito a mais são os do plugin |
+| `cargo check --all-targets` | `Checking aether v0.1.0`, 0 `warning:` |
+| `npm run build` | chunk de entrada 120657 B <= teto 160000 B |
+| porta 9333 depois da limpeza | False; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) O caminho do plugin foi caminhado uma vez, com o `eco` no Windows. (2) Os deltas de
+streaming não foram contados pedaço a pedaço na janela: a resposta chegou de uma vez. (3) O
+Parar no meio de uma fala de plugin não foi apertado ao vivo. (4) O prazo e o filho mudo só
+têm prova de unidade. (5) Manifesto que declara ferramenta ou painel não é fatia desta: o que
+entra hoje é o conector de agente no seletor.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 19: as três promessas do plugin medidas na janela viva (medido 2026-12-20)
+
+A parte 18 entrou com o conector de agente e deixou escrito, no «ALEGADO, não medido», que o
+streaming não foi contado pedaço a pedaço, que o Parar no meio de uma fala não foi apertado ao
+vivo e que o prazo só tinha prova de unidade. Esta passagem fecha os três. Nenhum arquivo de
+fonte mudou: o que entrou foi sonda em `scratch/`, e o produto foi medido como estava.
+
+### As duas sondas
+
+Em `%APPDATA%/ai.aether.core/plugins`, ao lado do `eco`:
+
+- `lento` — lê o stdin até o fim e escreve `pedaco N` a cada 900 ms, quatro pedaços, `prazo: 60`.
+- `mudo` — `Start-Sleep -Seconds 45` sem escrever nada, `prazo: 3`.
+
+`scratch/_plugin_vivo.mjs` tem as três fases (`stream`, `parar`, `prazo`): grava o `ativo` no
+`visao.json`, manda o pedido pela `input.intent-input` e amostra a janela por CDP de 250 em 250 ms,
+lendo `.talk-agent`, `.talk-text`, `.talk-loading` e `button.intent-send.stop`. `scratch/_diag.mjs`
+despeja o fim da conversa, os avisos e o estado do envio.
+
+### O streaming chegou em pedaços
+
+Fase `stream`, pedido «conta ate quatro devagar»:
+
+- 30 amostras de 250 ms. `ocupado=true` desde t+255 ms e a última bolha só mudou de comprimento a
+  partir de t+3971 ms: 8 → 18 → 28 → 38 caracteres, três crescimentos medidos, com 1054, 1057 e
+  797 ms entre as amostras em que o texto mudou.
+- O turno ficou livre em t+7928 ms e o texto final foi `pedaco 1\r\npedaco 2\r\npedaco 3\r\npedaco 4`.
+- Nas catorze primeiras amostras o comprimento lido (3369) era o da resposta anterior: o seletor
+  pega a última bolha que tem `.talk-text`, e a do turno novo ainda não tinha essa peça.
+
+### O Parar matou o filho no meio da fala
+
+Fase `parar`, pedido «para no meio»:
+
+- 1,4 s depois do envio a última bolha trazia duas peças (`len=18`, `pedaco 1\r\npedaco 2`) com
+  `ocupado=true`; a conta de filhos, lida um segundo depois, trouxe 1.
+- Clique em `button.intent-send.stop`: o turno ficou livre **252 ms** depois, com o texto parado
+  nos mesmos 18 caracteres — o terceiro pedaço não veio — e a conta de filhos voltou a **0**.
+
+### O prazo caiu o filho mudo
+
+Fase `prazo`, pedido «so de mudez»:
+
+- Antes do envio a barra da corrida anterior ainda estava na tela; a 1,8 s do turno novo ela já era
+  `null`, o filho mudo estava vivo (`filhos=1`) e `ocupado=true`.
+- O turno terminou em **3176 ms** depois do envio, com `.fault-bar` valendo "o plugin ficou calado
+  por 3 segundos e o filho caiu", `.chats-item--erro` presente e `.chats-status--erro` = "Falhou".
+  A conta de filhos voltou a **0**.
+- A conta de `.talk-agent` foi 7 antes, 8 no meio do turno e 7 depois: o turno perdido não deixa
+  bolha na folha, só a barra.
+
+### Duas mentiras da sonda, corrigidas
+
+- `contaFilhos` contava a si mesmo: o powershell que conta tem o filtro na própria linha de
+  comando, então o «filhos: 1» antes de qualquer envio era o contador. Com
+  `-and $_.ProcessId -ne $PID` a base foi a 0. O «filhos depois: 1» que a fase `stream` imprime
+  saiu antes da correção e não vale como medida.
+- A primeira corrida do prazo não marcou fim: ela esperava uma bolha nova (`rodadas > antes.rodadas`)
+  e um turno que falha não cria bolha. O laço passou a esperar `ocupado` virar verdadeiro e depois
+  falso, e a barra passou a ser lida de `.fault-bar`.
+
+### Limpeza
+
+- `lento` e `mudo` saíram; o `eco` ficou como exemplo. O `visao.json` foi lido depois de gravado:
+  `ativo` = `"opencode"`.
+- A árvore de dev foi morta pela raiz (33372, `taskkill /T /F`); a cadeia do vite
+  (29280 → 29388 → 27896 → 38256) tinha por pai o 6740 do CLI do tauri e caiu junto. Depois não
+  sobrou `aether.exe`, vite nem tauri — os cinco que o filtro ainda achava eram as próprias conchas
+  que contam processo.
+- Relançada sem a variável de depuração: `aether` vivo 55 s depois, vite pronto em 5173
+  (`Invoke-WebRequest http://localhost:5173/` = 200) e 18 processos `msedgewebview2`. O
+  `Test-NetConnection` contra 127.0.0.1:5173 disse False e o HTTP disse 200; quem manda é o HTTP.
+  Porta 9333 = False.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1564 passed; 0 failed; 35 ignored — 10,82 s; o censo é o mesmo da parte 18, nenhum teste novo entrou |
+| `cargo check --all-targets` | `Checking aether v0.1.0`, 0 `warning:` — forçado com `touch src/lib.rs src/plugins.rs` para o cache não calar o diagnóstico |
+| `npm run build` | chunk de entrada 120657 B <= teto 160000 B |
+| porta 9333 depois da limpeza | False; app relançado sem a variável de depuração |
+
+### O que fecha da parte 18
+
+Os itens (2), (3) e (4) do «ALEGADO, não medido» da parte 18 estão medidos aqui: o streaming foi
+contado pedaço a pedaço na janela, o Parar foi apertado no meio de uma fala de plugin e o prazo
+caiu um filho mudo de verdade. O item (1) também passou a valer por três caminhadas, além da que a
+parte 18 já contava. O item (5) continua fora da fatia.
+
+### ALEGADO, não medido
+
+(1) Os ~4 s antes da primeira peça na corrida do streaming não foram atribuídos: na corrida do
+Parar, aos 1,4 s já havia duas peças na tela, e a diferença entre as duas não foi medida.
+(2) Qual peça da folha segura o lugar do carregando enquanto não há texto não foi inspecionada.
+(3) Parar antes de o filho existir, na fase de montar o prompt, não foi apertado.
+(4) O prazo medido foi só o do filho que nunca escreve; o ramo do `try_wait`, para um filho que
+fecha o stdout e segue vivo, continua com prova de unidade.
+(5) Manifesto que declara ferramenta ou painel não é fatia desta.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 20: o prazo do plugin era contado depois do pipe, não depois do filho (medido 2026-12-20)
+
+A parte 19 mediu as três promessas na janela e deixou dois itens em aberto. Esta passagem foi
+validar mais, e a validação achou um defeito no próprio prazo: a mensagem certa saía, mas só
+depois que o pipe fechava — não quando o filho morria.
+
+### O defeito, medido de fora do app
+
+`scratch/_filho.mjs` cronometra um filho de sonda fora do aplicativo. O `lento` entrega a
+primeira peça em 300 ms e as quatro em 4002 ms, então os ~4 s que a janela levou na parte 19 não
+são do plugin. Já `scratch/_fecha.mjs` procura um filho que feche o stdout e siga vivo, para
+caminhar o ramo do `try_wait`:
+
+- `[Console]::Out.Close()`: eof só na saída, 8360 ms — o .NET não fecha o pipe com esse `Close`.
+- `CloseHandle(GetStdHandle(-11))`: eof em 8574 ms — o runtime guarda cópia do handle.
+- neto de `cmd /c` com `start /b`: o filho sai em 39 ms, mas o stdout só fecha em **12150 ms** e o
+  stderr em 12151 ms — o neto herda as duas pontas.
+- neto via `Diagnostics.Process` com stdout redirecionado: filho em 381 ms, stdout em **7494 ms**.
+- `Start-Process -RedirectStandardOutput 'nul'`: codigo=1, a sonda não subiu.
+
+Ou seja: nesta máquina não há sonda que segure só o stderr, e todo neto segura o stdout junto. O
+ramo do `try_wait` continua sem prova de fora, mas o caminho que ele protege é o mesmo que o
+defeito alcança.
+
+### O que o teste do filho que fala e trava disse
+
+Com `cmd /c "echo pedaco & ping -n 13 127.0.0.1"` e `prazo: 2`, o laço do `falar` matou o filho e
+devolveu a mensagem certa do prazo — e o turno levou **12,15 s**. A causa não era o laço: era o
+`stdout.join()` depois dele. Matar o `cmd` não fecha o pipe que o `ping` neto herdou, e o leitor
+só desperta no eof. O mesmo vale para o `stderr.join()`, que vinha antes de qualquer prazo: um neto
+segurando só o stderr prendia o turno sem limite nenhum. E o `escritor.join()` prendia quando o
+plugin não lê o stdin e o prompt passa do buffer do pipe.
+
+### A correção
+
+As três pontas andam desanexadas: nenhum `join` depois do laço. O leitor já terminou quando o
+canal desconecta (é assim que o laço sai no caminho de sucesso), o escritor morre sozinho quando o
+pipe fecha, e o dreno do stderr virou canal com `recv_timeout` de 500 ms depois de o código de
+saída estar na mão — um neto que segurou o pipe custa o detalhe do erro, não o turno. Com isso o
+prazo do manifesto passa a valer sobre a fala inteira, que era a promessa escrita no campo.
+
+### Os dois testes que provam
+
+- `o_filho_que_fala_e_trava_cai_no_prazo`: o erro é exatamente `tr("erros.pluginPrazo", prazo=2)`
+  e o turno fica abaixo de 8 s. Antes da correção: 12,15 s e reprova.
+- `o_parar_no_meio_da_fala_corta_o_filho`: `stop == Cancelled` abaixo de 8 s, com uma thread
+  ligando o `cancel` aos 1,2 s. Antes da correção: 12 s e reprova.
+
+Os dois nasceram vermelhos e foram medidos antes da correção, então provam a correção e não só o
+caminho. A suíte do módulo fechou em 2,05 s com dez testes. O teste do filho que faz ruido continua
+passando, e é ele que prova o detalhe do stderr ainda chega no caminho de falha normal.
+
+### A re-prova ao vivo depois da correção
+
+Com o binário recompilado (1m18s) e a sonda `lento` reinstalada:
+
+- `stream`: 28 amostras, três crescimentos, texto final `pedaco 1..4` e **filhos depois: 0** — a
+  primeira vez que essa conta saiu limpa, depois que o contador parou de contar a si mesmo.
+- `parar`: no meio da fala duas peças na tela e um filho vivo; depois do clique o turno ficou livre
+  em **263 ms**, o texto parou ali e a conta de filhos voltou a **0** (antes da correção: 252 ms).
+
+### Limpeza
+
+A sonda `lento` saiu e o `eco` ficou. O `visao.json` foi lido depois de gravado: `ativo` =
+`"opencode"`. A árvore com a porta de depuração foi morta pela raiz (38192) e a limpa foi relançada
+sem a variável: `aether` vivo 15 s depois, 5173 respondendo 200, 18 processos `msedgewebview2` e a
+porta 9333 fechada. Os três `cargo` que apareceram entre as duas contas eram a própria árvore
+morta acabando; na conferência seguinte não havia nenhum.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1566 passed; 0 failed; 35 ignored — 10,76 s; o censo era 1564 na parte 19 e são os dois testes novos |
+| `cargo check --all-targets` | `Checking aether v0.1.0`, 0 `warning:`, forçado com `touch src/lib.rs src/plugins.rs` |
+| `npm run build` | chunk de entrada 120657 B <= teto 160000 B; nenhum arquivo da frente mudou |
+| porta 9333 depois da limpeza | False; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) Os ~4 s antes da primeira peça na janela seguem sem dono: fora do app a primeira peça sai em
+300 ms, então o tempo está no laço do turno ou na frente, e nenhum dos dois foi cronometrado por
+dentro. (2) O ramo do `try_wait` não tem sonda externa: nesta máquina todo neto segura o stdout
+junto, medida acima. (3) Parar antes de o filho existir continua sem prova. (4) A peça da folha que
+segura o lugar do carregando não foi inspecionada.

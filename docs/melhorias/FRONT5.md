@@ -26,8 +26,8 @@ de `lib/` e não uma exportação a mais do `AppMenu.tsx`: `src/lib/atalhos.ts` 
 camada de lógica e não importa `.tsx` nenhum — apontar a barra para o componente
 seria inverter a camada para cima do registro.
 
-- `telas.ts:3` `TelaAjuste` — as treze telas.
-- `telas.ts:33` `SECOES` — as quatro seções do menu, 13 itens.
+- `telas.ts:3` `TelaAjuste` — as dezoito telas de hoje (treze na roda desta folha).
+- `telas.ts:33` `SECOES` — as quatro seções do menu, 18 itens hoje.
 - `telas.ts:77` `TELAS` — `SECOES.flatMap(...)`: a mesma lista, em fila, sem
   seção. É daqui que a folha do `/` nasce.
 - `AppMenu.tsx:3` importa `SECOES` e `TelaAjuste` de `../lib/telas`; `App.tsx:4`
@@ -36,6 +36,15 @@ seria inverter a camada para cima do registro.
 **MEDIDO**: `git show HEAD:src/components/AppMenu.tsx | grep -c 'tela: "'` = **12**
 telas no menu de ontem; `grep -c 'tela: "' src/lib/telas.ts` = **13** hoje (`rede`
 é a décima terceira).
+
+**DELTA, lido em 2026-12-19 com a janela aberta**: o painel do menu na tela tem as
+mesmas quatro seções com 4 + 5 + 4 + 5 = **18** itens (`Motor`, `Conexões`, `Local`,
+`Sistema`) e a tabela tem 18 linhas — o menu desenhado é a tabela, conferido item por
+item contra `src/lib/telas.ts`, incluindo a ordem. Das treze daquela roda para as
+dezoito de hoje houve cinco telas criadas por outras folhas (`canais`, `agenda`,
+`acoes`, `agentes`, `bancada`: `git show d398a79:src/lib/telas.ts` devolve **17**), e
+a roda da engrenagem acrescentou exatamente **uma**, que é a própria `ferramentas`. O
+**13** do parágrafo acima continua sendo a leitura da roda, não a de hoje.
 
 ## 2. O `/` deriva da tabela — `src/lib/atalhos.ts`
 

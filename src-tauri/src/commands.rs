@@ -921,6 +921,14 @@ pub fn fonte_remover(
     Ok(crate::ai::provedores::painel(&caminho, state.ai.ajustes().max_tokens as usize))
 }
 
+/// O que a tela lê dos plugins de agente: os manifestos válidos, na ordem das
+/// pastas, e as pastas quebradas com o motivo de cada uma. Nenhum campo leva
+/// cifra nem chave — o manifesto é escolha, e escolha pode aparecer na tela.
+#[tauri::command]
+pub fn plugin_listar() -> Result<crate::plugins::Colecao, String> {
+    Ok(crate::plugins::listar())
+}
+
 /// Escolhe quem responde o turno e grava a escolha.
 ///
 /// É ato, e não preferência de tela: depois daqui os pedidos saem por outra porta.
@@ -1195,7 +1203,18 @@ pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
         turns: session::trava_historico(&ai.history).len(),
         downloading: ai.downloading(),
         runtime: runtime::estado(&ai.dlls),
-        fonte: cadastro.escolha().id().to_string(),
+        fonte: fonte_do_cadastro(&cadastro),
+    }
+}
+
+/// A palavra que a tela e a folha guardam como «quem respondeu»: a escolha
+/// gravada, e o id do plugin quando a escolha cita um manifesto válido que a
+/// placa não sabe servir — para ela, um id que não está na lista é a placa.
+fn fonte_do_cadastro(cadastro: &crate::ai::provedores::Ajustes) -> String {
+    let escolha = cadastro.escolha();
+    match escolha {
+        Fonte::Local if crate::plugins::tem(&cadastro.ativo) => cadastro.ativo.clone(),
+        _ => escolha.id().to_string(),
     }
 }
 
@@ -2014,6 +2033,13 @@ enum Respondente<'a> {
         remoto: crate::ai::provedores::Remoto,
         template: ChatTemplate,
     },
+    /// Um plugin de agente: o comando do manifesto, sem placa e sem rede. O
+    /// template é o de sempre, uma troca por linha — o comando não aprende
+    /// gramática de ferramenta sozinho.
+    Plugin {
+        agente: crate::plugins::Agente,
+        template: ChatTemplate,
+    },
 }
 
 /// O template que o turno usa com um serviço cadastrado.
@@ -2043,6 +2069,7 @@ impl Respondente<'_> {
             }
             Respondente::Rota { rota, template, .. } => (rota, template),
             Respondente::Remoto { remoto, template } => (remoto, template),
+            Respondente::Plugin { agente, template } => (agente, template),
         }
     }
 }
@@ -2277,6 +2304,27 @@ fn run_chat_turn(
         _ => None,
     };
 
+    // O plugin de agente responde sem placa e sem rede: o comando do manifesto
+    // recebe o prompt renderizado e devolve a resposta pelo stdout. Igual ao
+    // remoto, nenhum peso entra na placa para ele.
+    let plugin_pronto = match fonte {
+        Fonte::Local => match crate::plugins::buscar(&cadastro.ativo) {
+            Some(manifesto) => {
+                let rotulo = manifesto.nome.clone();
+                match ChatTemplate::from_string(crate::plugins::TEMPLATE, &manifesto.id) {
+                    Ok(template) => Some((
+                        crate::plugins::Agente::novo(manifesto),
+                        template,
+                        rotulo,
+                    )),
+                    Err(erro) => return Err(report(erro)),
+                }
+            }
+            None => None,
+        },
+        _ => None,
+    };
+
     // Só as ferramentas realmente conectadas entram no prompt. Um bloco de
     // ferramentas vazio custa tokens e não oferece nada ao modelo.
     //
@@ -2399,7 +2447,7 @@ fn run_chat_turn(
     };
 
     // O motor local só carrega quando é ele (ou a rota do opencode) que responde.
-    let guard_local = if remoto_pronto.is_some() {
+    let guard_local = if remoto_pronto.is_some() || plugin_pronto.is_some() {
         None
     } else {
     // Fixado pelo usuário: o roteador não passa na frente de uma escolha. O
@@ -2569,7 +2617,11 @@ fn run_chat_turn(
     // Quem responde, decidido uma vez aqui. `Local` segura o motor na mão até o
     // último token; a rota devolve o motor de propósito, porque quem o pega é a
     // ponte quando o agente de fora chama de volta; o remoto nem toca no motor.
-    let (mut respondente, janela, modelo) = if let Some((remoto, template, rotulo)) = remoto_pronto
+    let (mut respondente, janela, modelo) = if let Some((agente, template, rotulo)) = plugin_pronto
+    {
+        let janela = Gerador::janela(&agente);
+        (Respondente::Plugin { agente, template }, janela, rotulo)
+    } else if let Some((remoto, template, rotulo)) = remoto_pronto
     {
         let janela = Gerador::janela(&remoto);
         (Respondente::Remoto { remoto, template }, janela, rotulo)

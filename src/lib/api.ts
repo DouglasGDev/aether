@@ -51,6 +51,7 @@ import type {
   EstadoMemoria,
   EstadoPonte,
   PainelFontes,
+  PluginColecao,
   FonteCadastro,
   DescobertaOpencode,
   GarantiaOpencode,
@@ -313,6 +314,7 @@ export const api = {
   fonteSalvar: (cadastro: FonteCadastro) =>
     invoke<PainelFontes>("fonte_salvar", { cadastro }),
   fonteRemover: (id: string) => invoke<PainelFontes>("fonte_remover", { id }),
+  pluginListar: () => invoke<PluginColecao>("plugin_listar"),
   bancosListar: () => invoke<ConexaoBanco[]>("bancos_listar"),
   bancosSalvar: (conexao: ConexaoRegistro, senha: string | null) =>
     invoke<ConexaoBanco[]>("bancos_salvar", { conexao, senha }),

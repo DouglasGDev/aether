@@ -9,6 +9,7 @@ import type {
   DescobertaOpencode,
   EstadoPonte,
   PainelFontes,
+  PluginColecao,
   PreferenciasOpencode,
   ProvedorView,
   ProvaOpencode,
@@ -34,6 +35,12 @@ interface Props {
 interface Obra {
   fase: "instalando" | "removendo";
   linhas: string[];
+}
+
+/** O nome da pasta do plugin: o manifesto é sempre o último trecho do caminho. */
+function pastaDe(caminho: string) {
+  const partes = caminho.split(/[\\/]+/).filter(Boolean);
+  return partes.length > 1 ? partes[partes.length - 2] : caminho;
 }
 
 export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) {
@@ -70,6 +77,9 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
   // vai querer ler o que ele disse antes de cair.
   const [eco, setEco] = useState<string[]>([]);
   const [fontes, setFontes] = useState<PainelFontes | null>(null);
+  // As pastas de plugin que não viraram escolha: o motivo vem do núcleo dito, e
+  // sem ele a pessoa reinstala a pasta sem entender o que estava torto.
+  const [plugins, setPlugins] = useState<PluginColecao | null>(null);
   // O formulário de serviço com chave: `null` fechado, "novo" criando, ou a linha
   // que está sendo editada.
   const [cadastroFonte, setCadastroFonte] = useState<ProvedorView | "novo" | null>(null);
@@ -133,6 +143,14 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
     }
   }, []);
 
+  const recarregarPlugins = useCallback(async () => {
+    try {
+      setPlugins(await api.pluginListar());
+    } catch (cause) {
+      setErro(message(cause));
+    }
+  }, []);
+
   const escolherFonte = useCallback(async (id: string) => {
     if (escolhendo.current) return;
     escolhendo.current = true;
@@ -159,12 +177,14 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
     void recarregarPonte();
     void recarregarRota();
     void recarregarFontes();
+    void recarregarPlugins();
   }, [
     recarregar,
     recarregarServidor,
     recarregarPonte,
     recarregarRota,
     recarregarFontes,
+    recarregarPlugins,
     idioma,
   ]);
 
@@ -678,6 +698,22 @@ export function ServerDialog({ connectors, onRemove, onSaved, onClose }: Props) 
             )}
           </li>
         </ul>
+
+        {!!plugins?.quebrados.length && (
+          <>
+            <p className="sheet-sep">{t("fontes.pluginsQuebrados")}</p>
+            <ul className="server-rows">
+              {plugins.quebrados.map((quebrado) => (
+                <li key={quebrado.caminho} className="server-row">
+                  <span className="server-name">{pastaDe(quebrado.caminho)}</span>
+                  <div className="server-marcas">
+                    <span className="server-chip aviso">{quebrado.motivo}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
         <p className="sheet-sep">{t("ponte.titulo")}</p>
         <ul className="server-rows">
