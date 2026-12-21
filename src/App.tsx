@@ -764,7 +764,11 @@ export default function App() {
             turn.loading = null;
             break;
           case "loading":
-            turn.loading = event.model;
+            // Vazio é o turno dizendo que o carregamento acabou. Sem isto, um braço
+            // que não emite `choice` — o plugin do manifesto — deixaria o rótulo na
+            // tela até o último token, dizendo que carrega um modelo enquanto o
+            // filho já está falando.
+            turn.loading = event.model || null;
             break;
           case "thinking":
             turn.thinking += event.text;

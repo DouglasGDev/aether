@@ -2373,11 +2373,20 @@ fn run_chat_turn(
         .map(|t| t.qualified_name.clone())
         .collect();
 
-    let available: Vec<&'static ModelSpec> = catalog::CATALOG
-        .iter()
-        .filter(|m| catalog::status(&ai.models_root, m).complete)
-        .collect();
-    if available.is_empty() && remoto_pronto.is_none() {
+    // Quem responde sem placa — o plugin do manifesto e o serviço cadastrado — não
+    // percorre o catálogo nem é recusado por ele: modelo baixado não é o que esses
+    // dois braços usam. Medido antes da correção: com a biblioteca vazia e um plugin
+    // ativo, o turno recusava em 85 ms mandando baixar um modelo.
+    let na_placa = remoto_pronto.is_none() && plugin_pronto.is_none();
+    let available: Vec<&'static ModelSpec> = if na_placa {
+        catalog::CATALOG
+            .iter()
+            .filter(|m| catalog::status(&ai.models_root, m).complete)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if na_placa && available.is_empty() {
         return Err(tr("erros.semModelo", &[]));
     }
 
@@ -2409,6 +2418,18 @@ fn run_chat_turn(
     // injeção no mesmo instante — sem segundo interruptor a divergir.
     let sinapse = format!("{}__{}", local::CONECTOR, "buscar_memoria");
     let bloco = if manager.ferramenta_ativa(local::CONECTOR, "buscar_memoria") {
+        // O codificador é um modelo de duzentos milhões de parâmetros e, a primeira
+        // vez da execução, ele carrega dentro deste bloco: medido em 2 774 ms e
+        // 4 035 ms até a primeira peça da tela com um filho que responde sozinho em
+        // 291 ms. O rótulo entra só quando os pesos ainda não estão de pé — um que
+        // pisca por cinquenta milissegundos é ruído, não informação.
+        let frio = memoria.ajustes().trechos > 0 && !memoria.codificador_vivo();
+        let rotulo = frio
+            .then(|| memoria.spec().map(|s| s.display.to_string()))
+            .flatten();
+        if let Some(rotulo) = rotulo.as_deref() {
+            emit(SessionEventKind::Loading { model: rotulo.to_string() });
+        }
         // As conversas salvas entram no índice antes de a busca rodar: é isto que
         // faz "sobre o que falamos antes?" ter resposta numa sessão que começou
         // vazia. Um turno sem conversa nova não paga vetor nenhum — a prova de
@@ -2427,7 +2448,7 @@ fn run_chat_turn(
         // `trechos`. Chamar `buscar` diretamente deixaria o marcador do dono como
         // um enfeite gravado no arquivo — e "preso" só é real se mudar o prompt.
         let resposta = memoria.bloco_do_turno(text, &ignorar);
-        if resposta.achados.is_empty() {
+        let achado = if resposta.achados.is_empty() {
             None
         } else {
             let Resposta { achados, alcancados, modo } = resposta;
@@ -2441,7 +2462,13 @@ fn run_chat_turn(
                 ms: inicio.elapsed().as_millis() as u64,
             });
             Some(texto)
+        };
+        // O carregamento acabou, o rótulo sai com ele. Sem isto a tela seguiria
+        // dizendo que carrega um modelo enquanto o filho já está falando.
+        if rotulo.is_some() {
+            emit(SessionEventKind::Loading { model: String::new() });
         }
+        achado
     } else {
         None
     };

@@ -4203,3 +4203,102 @@ morta acabando; na conferência seguinte não havia nenhum.
 dentro. (2) O ramo do `try_wait` não tem sonda externa: nesta máquina todo neto segura o stdout
 junto, medida acima. (3) Parar antes de o filho existir continua sem prova. (4) A peça da folha que
 segura o lugar do carregando não foi inspecionada.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 21: o primeiro turno depois de abrir o aplicativo esperava o codificador sem dizer nada (medido 2026-12-20)
+
+A parte 20 deixou escrito, no item (1) do alegado, que os ~4 s antes da primeira peça não eram do
+plugin. Esta passagem deu dono a esse tempo e corrigiu duas coisas que o caminho até ele mostrou.
+
+### As réguas novas
+
+`scratch/_base_sonda.mjs` cronometra o filho do manifesto de sonda fora do aplicativo: primeira
+peça em 398/290/291 ms (mediana 291) e fim em 2010/1902/1892 ms (mediana 1902). O manifesto é
+`p0`, dorme 1500 ms, `p1` — assim a primeira peça diz quando o filho nasceu e a segunda diz se o
+pedaço de tempo é do app.
+
+`scratch/_turno.mjs` amostra o DOM de 25 ms em 25 ms a partir do clique, e lê a bolha por dentro do
+último `.talk-agent`: a versão anterior pegava o `.talk-text` da bolha velha enquanto a nova ainda
+não tinha texto nenhum, e marcava "primeira peça" em 41 ms. Corrigido, o mesmo script mede três
+coisas que antes se confundiam: o rótulo de carregamento, a primeira peça e a hora em que o turno
+libera a barra.
+
+### Onde estavam os ~3,7 s
+
+- Turno frio (instância recém-aberta): primeira peça em 4035 ms, turno livre em 5702 ms.
+- Turno seguinte, mesma instância: primeira peça em 373 ms, livre em 2027 ms. Não é custo por
+  turno — é aquecimento.
+- `scratch/_frio.mjs` paga o codificador por uma porta que o próprio produto tem (aba Memória →
+  testar busca), sem rodar turno nenhum: 2551 ms para quatro achados, com a instância fria. Feito
+  isso, o PRIMEIRO turno da mesma instância entrega a primeira peça em 275 ms e libera em 1931 ms.
+- Segunda instância fria, sem nada pago antes: 2774 ms até a primeira peça, livre em 4424 ms.
+
+O bloco da memória é o dono do tempo: carregar os pesos do codificador e vetorizar a consulta e o
+que mudou nas conversas. O braço do plugin em si não acrescenta nada mensurável — 275 ms e 380 ms
+medidos da janela contra 291 ms do filho sozinho. O mapa que a busca fez do caminho confirma o
+restante: não há `await` antes do `invoke("chat_send")`, `Started` é o primeiro evento do turno, e
+o braço do plugin não passa por `acquire`, `count_tokens` nem `hardware_agora`.
+
+### O que a tela dizia durante a espera
+
+Nada. `scratch/_espera.png`, batido 1,7 s dentro do turno frio: a bolha de três pontos, o botão
+vermelho de parar, `.talk-loading` nulo e a bolha nova ainda sem `.talk-text`. O dono da máquina
+vê o aplicativo ocupado e não vê o que ele carrega.
+
+### Correção 1: plugin e serviço cadastrado não pedem modelo baixado
+
+`commands.rs:2376` percorria o catálogo inteiro e recusava o turno se nada estivesse completo,
+olhando só para `remoto_pronto`. Com `model-library.json` apontando para uma pasta vazia e
+`ativo` = `sonda`, o turno recusou em 85 ms com "nenhum modelo completo em disco; baixe um modelo
+antes de conversar" — um plugin que não usa modelo nenhum. Depois da correção, o mesmo estado da
+biblioteca responde: primeira peça em 247 ms, turno livre em 1896 ms. A biblioteca voltou ao
+padrão apagando o arquivo, que não existia antes, e a pasta vazia.
+
+O catálogo agora é lido só quando o braço pisa na placa (`na_placa`), então os 58 `read_dir` por
+turno também saem do caminho do plugin e do remoto.
+
+### Correção 2: o turno diz o que está carregando, e só quando carrega
+
+Antes do bloco da memória, `Loading { model: <display do codificador> }`; depois,
+`Loading { model: "" }`, que a frente (`App.tsx:766`) lê como "nenhum carregamento". O rótulo entra
+somente se `trechos > 0` e se os pesos ainda não estão na memória — `Custodio::codificador_vivo()`,
+que lê o espelho `info_motor` e nunca o motor, porque perguntar não pode carregar duzentos milhões
+de parâmetros. Um rótulo que piscasse cinquenta milissegundos em todo turno seria ruído.
+
+- Frio, com a correção: ocupado em 43 ms, rótulo "Qwen3 Embedding 0.6B Q8_0" em 77 ms, rótulo fora
+  em 3387 ms, primeira peça em 3603 ms, livre em 5254 ms. Os 3310 ms que o rótulo cobre são os que
+  antes eram silêncio, e o número do próprio aplicativo na linha de medidas — `1,8 s no motor` —
+  fecha o resto: 5254 − 1801 = 3453 ms fora de `gerar`.
+- Quente, mesma instância: marca de rótulo nenhuma, primeira peça em 380 ms, livre em 2026 ms.
+
+### O teste que prova a pergunta barata
+
+`perguntar_pelo_codificador_nao_carrega_o_codificador` (`ai/memoria.rs`). Vermelho desta vez é
+compilação — o método não existia. Asserta o espelho entrando e saindo, e que `carregado` continua
+`None` depois de perguntar: é a asserção que morre se alguém responder a pergunta pelo motor.
+
+### Limpeza
+
+A sonda `sonda` saiu do diretório de plugins e o `eco` ficou; `visao.json` lido depois de gravado
+com `ativo` = `"opencode"`; `model-library.json` apagado e `scratch/_biblioteca_vazia` removida; a
+árvore com a porta de depuração morta pela raiz e a limpa relançada sem a variável.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1567 passed; 0 failed; 35 ignored — 11,05 s; o censo era 1566 na parte 20 e a diferença é o teste novo |
+| `cargo check --all-targets` | `Checking aether v0.1.0`, 0 `warning:` |
+| `npm run build` | chunk de entrada 120663 B <= teto 160000 B; +6 B da linha nova na frente |
+| porta 9333 depois da limpeza | False; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) A divisão entre "carregar os pesos" e "vetorizar a consulta e as conversas" dentro dos ~3,3 s
+não foi separada por dentro: a busca da aba (2551 ms) é carga mais uma consulta sem revalidação, e
+o turno frio carrega também a revalidação — os dois números não se decompõem. (2) Os 58 `read_dir`
+do catálogo por turno de placa não foram cronometrados, e a economia que o braço de plugin agora
+tem também não: ela cabe nos 275-380 ms que já são ruído de medição. (3) Aquecer o codificador num
+tarefa de fundo ao abrir o aplicativo foi considerado e NÃO feito — carregaria o modelo a cada
+abertura e disputaria a placa com o modelo de conversa; nenhum dos dois custos foi medido. (4) O
+rótulo no braço da rota (`opencode`) não foi exercido ao vivo, só o do plugin. (5) Parar antes de o
+filho existir continua sem prova, carried da parte 20.

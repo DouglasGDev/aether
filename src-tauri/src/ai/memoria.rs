@@ -2740,6 +2740,14 @@ impl Custodio {
         catalog::embeddings_instalados(&self.models_root)
     }
 
+    /// Os pesos do codificador estão de pé nesta execução. O turno pergunta isso
+    /// antes de anunciar um carregamento: `estado()` diria o mesmo, mas leria o índice
+    /// do disco para responder, e perguntar ao motor em si carregaria um codificador
+    /// inteiro só para saber se ele está carregado.
+    pub fn codificador_vivo(&self) -> bool {
+        trava_leitura(&self.info_motor).is_some()
+    }
+
     pub fn apagar(&self) -> Result<()> {
         if self.esta_indexando() {
             bail!(tr("erros.memoriaOcupada", &[]));
@@ -4282,6 +4290,63 @@ mod testes {
             .despacho
             .expect("uma tentativa também é estado");
         assert_eq!(lido, sem_conta, "o motivo da conta impossível chega junto");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A pergunta que o turno faz antes de anunciar o carregamento do codificador.
+    /// Vermelho desta vez é compilação: o método não existia, e sem ele o turno só
+    /// poderia saber se havia pesos na memória lendo o índice do disco.
+    #[test]
+    fn perguntar_pelo_codificador_nao_carrega_o_codificador() {
+        let base =
+            std::env::temp_dir().join(format!("aether-memoria-vivo-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let pastas = Arc::new(RwLock::new(Pastas::default()));
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            pastas,
+        );
+
+        assert!(
+            !custodio.codificador_vivo(),
+            "recém-criado não tem pesos de nada na memória"
+        );
+
+        let vivo = InfoMotor {
+            dispositivo: "AMD Ryzen 5 5600".to_string(),
+            na_placa: false,
+            agrupamento: "média".to_string(),
+            dimensao: 1024,
+            lote: 256,
+            despacho: Despacho {
+                camadas_gpu: 0,
+                previsto: None,
+                motivo: None,
+            },
+        };
+        *custodio.info_motor.write().expect("espelho do motor envenenado") = Some(vivo);
+        assert!(
+            custodio.codificador_vivo(),
+            "o espelho é o que responde a pergunta"
+        );
+
+        // A prova de que a pergunta é barata: o motor em si continua vazio. Carregar
+        // duzentos milhões de parâmetros para responder "está carregado?" é justamente
+        // o que o comentário do espelho proíbe um laço de desenho de fazer.
+        assert!(
+            trava_estado(&custodio.carregado).is_none(),
+            "perguntar não carrega o codificador"
+        );
+
+        *custodio.info_motor.write().expect("espelho do motor envenenado") = None;
+        assert!(
+            !custodio.codificador_vivo(),
+            "sem espelho a resposta volta a ser não"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
