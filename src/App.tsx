@@ -359,6 +359,12 @@ export default function App() {
   /// cancelado ainda poderia vincular o próximo turno.
   const submissaoPendente = useRef<number | null>(null);
   const parando = useRef(false);
+  /// O rascunho do turno em curso: o texto e os anexos exatamente como estavam antes de
+  /// enviar, marcados pela sequência do envio. O Parar devolve isto à barra, porque o turno
+  /// que não aconteceu não tem o direito de levar o que a pessoa digitou — e a sequência é
+  /// o que impede um texto velho de voltar quando o turno parado é de outra origem, como a
+  /// dobra, que abre turno sem pedido nenhum.
+  const rascunhoDoTurno = useRef<{ sequencia: number; texto: string; anexos: AnexoChat[] } | null>(null);
   /// Só uma operação de conversa por vez. O objeto é o token da operação: o
   /// `finally` de um pedido antigo não pode liberar o de um pedido novo.
   const operacaoConversa = useRef<object | null>({});
@@ -1009,7 +1015,9 @@ export default function App() {
       return;
     }
     setError(null);
-    setQuery("");
+    /// A dobra não é um pedido: não tem o direito de limpar a caixa. Quando ela vem do
+    /// atalho digitado, quem apaga o texto é o próprio atalho; quando vem do cartão, o
+    /// rascunho da pessoa fica onde estava.
     const assistente = { ...emptyTurn("assistant"), streaming: true };
     const conversaDoTurno = conversaVisivel.current;
     const sequencia = ++submissao.current;
@@ -1075,6 +1083,19 @@ export default function App() {
     }
   }, [atualizarAssistente, atualizarTurnosConversa, refresh, talking]);
 
+  /// Devolve à barra o rascunho do turno que não aconteceu. O Parar e o erro do envio
+  /// são os dois caminhos em que o pedido volta a ser palavra digitada em vez de linha
+  /// de registro — o núcleo desfaz a mensagem dele no mesmo instante, e seria a pessoa
+  /// perder o texto duas vezes. O que já está escrito na caixa manda: nada por cima.
+  const devolverRascunho = useCallback((sequencia?: number) => {
+    const rascunho = rascunhoDoTurno.current;
+    if (rascunho === null) return;
+    if (sequencia !== undefined && rascunho.sequencia !== sequencia) return;
+    rascunhoDoTurno.current = null;
+    setQuery((atual) => (atual.trim() === "" ? rascunho.texto : atual));
+    setAnexos((atual) => (atual.length === 0 ? rascunho.anexos : atual));
+  }, []);
+
   const cancelTalk = useCallback(async () => {
     if (parando.current || operacaoConversa.current !== null) return;
     parando.current = true;
@@ -1084,6 +1105,7 @@ export default function App() {
     submissao.current += 1;
     turnoEmCurso.current = null;
     setTalking(false);
+    if (ativo !== null) devolverRascunho(ativo.sequencia);
     if (ativo !== null) {
       const id = ativo.conversationId ?? conversaVisivel.current;
       if (id !== null) {
@@ -1120,7 +1142,7 @@ export default function App() {
       parando.current = false;
       await refresh();
     }
-  }, [atualizarAssistente, refresh, t]);
+  }, [atualizarAssistente, refresh, t, devolverRascunho]);
 
   const resetTalk = useCallback(async () => {
     if (
@@ -1919,6 +1941,10 @@ export default function App() {
     const usuario = { ...emptyTurn("user"), text: mensagemComAnexos };
     const assistente = { ...emptyTurn("assistant"), streaming: true };
     const sequencia = ++submissao.current;
+    /// O rascunho é marcado pela sequência deste envio: é por ela que o Parar sabe se o
+    /// texto devolvido é do turno que acabou de ser cortado ou de um envio que já virou
+    /// conversa — `query` e `anexos` aqui ainda são os valores de antes do corte.
+    rascunhoDoTurno.current = { sequencia, texto: query, anexos };
     submissaoPendente.current = sequencia;
     turnoEmCurso.current = {
       sequencia,
@@ -1942,6 +1968,9 @@ export default function App() {
         return;
       }
       ultimoTurno.current = Math.max(ultimoTurno.current, outcome.turnId);
+      /// O turno aconteceu: o rascunho deixou de ser palavra digitada e virou
+      /// conversa, e um Parar daqui pra frente não tem o que devolver daquele envio.
+      rascunhoDoTurno.current = null;
       const id = turnoEmCurso.current.conversationId ?? conversaVisivel.current;
       if (id !== null) {
         setExecucoesChat((current) => ({ ...current, [id]: "concluido" }));
@@ -1959,6 +1988,10 @@ export default function App() {
         return;
       }
       setError(message(cause));
+      /// A casa respondeu com erro, então o turno não aconteceu — e o núcleo já tirou a
+      /// linha dele do registro (`desfazer_pedido`). O pedido volta para a caixa em vez
+      /// de morrer com a barra de falha: é dali que a pessoa conserta o motivo e reenvia.
+      devolverRascunho(sequencia);
       const id = turnoEmCurso.current.conversationId ?? conversaVisivel.current;
       if (id !== null) {
         setExecucoesChat((current) => ({ ...current, [id]: "erro" }));

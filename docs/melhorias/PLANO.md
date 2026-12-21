@@ -4532,3 +4532,111 @@ pule a carga quando o catálogo inteiro já é visto. (4) O aquecimento não foi
 (`trechos == 0`) nem numa conversa que já tem histórico no buffer: as duas recusas estão no código, não
 foram vistas ao vivo. (5) Seguem da parte 22 (5) e da parte 21 (4): o Parar no braço do serviço cadastrado
 e o prazo do filho com o turno já parado — nesta passagem só o rótulo daquele braço foi visto.
+
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 24: o Parar e o erro devolvem o pedido que a barra entregou (medido 2026-12-21)
+
+A parte 23 abriu o item (2) do alegado com uma frase lida numa amostra de DOM: depois do toque no
+Parar, `campo: ""`. A pessoa perdia o texto duas vezes — o núcleo tirava a linha do registro e a frente
+esvaziava a caixa — e a volta para o motivo do erro (baixar um modelo, religar um serviço) tinha de ser
+reescrita de memória. Esta passagem fecha isso e mede as pontas.
+
+### A régua
+
+Não há banco de teste na frente, então a régua é o valor do campo no instante de cada marco, lido da
+página: `scratch/_rascunho.mjs` (tecla, envio, Parar num tempo escolhido, e o campo + os cartões de anexo
++ a barra de falha a cada 25 ms), `scratch/_anexo.mjs` (mesa com arquivo de verdade entrando pelo
+`input[type=file]` via `DOM.setFileInputFiles`, para o anexo ser contado junto com o texto),
+`scratch/_reenvio.mjs` (o que voltou tem de servir: parar, reenviar com um clique, esperar a resposta) e
+`scratch/_atropelo.mjs` (as duas pontas que faltavam: texto escrito dentro da corrida e o reenvio
+conferido no arquivo da conversa, não na tela). A sonda de rota lenta voltou a ser o plugin `demora`
+(dorme 8 s), e a de erro é um `falha` que fecha com código 3 — as duas saem no fim da passagem.
+
+### A mudança
+
+`rascunhoDoTurno` (`App.tsx:367`) guarda `{ sequencia, texto, anexos }` no instante em que o envio corta a
+caixa (`App.tsx:1947`) e `devolverRascunho(sequencia)` (`App.tsx:1090`) é o único caminho que devolve: no
+Parar (`App.tsx:1108`, antes de qualquer await, junto com o `setTalking(false)` que solta a barra) e no
+erro do envio (`App.tsx:1994`), e o rascunho é riscado quando o turno acontece (`App.tsx:1973`). Três
+regras dentro dela:
+
+- **a sequência manda**: o rascunho é do envio, não da barra. Um turno parado que não é de um pedido — a
+  dobra, ou um resto de `resetTalk` na janela do cancelamento — não tem o que devolver;
+- **o que está na caixa vence**: `setQuery((atual) => atual.trim() === "" ? rascunho.texto : atual)`.
+  Esta guarda quase saiu do texto com a justificativa errada: o argumento óbvio era que a caixa está
+  desabilitada durante o turno, e ela não está — `busy` (`App.tsx:2498`) vai para o microfone
+  (`IntentBar.tsx:394`) e para o botão de envio, o `<input>` (`IntentBar.tsx:286`) não recebe `disabled`
+  em lugar nenhum. A régua então teve de medir: com o turno correndo (`ocupado=true`) ela escreveu 32
+  caracteres na caixa e eles ficaram, e o Parar devolveu o texto novo, não o pedido parado. A guarda é o
+  peso real da regra, não um cinto de segurança de estoque. Perder o pedido parado quando a pessoa já
+  escreveu outra coisa é o preço de não atropelar o que ela escreveu: um campo só não guarda dois pedidos;
+- **os anexos voltam junto**: reenviar "resuma o arquivo anexado" sem o arquivo seria outro pedido. Os
+  `AnexoChat` são dados na memória (`imagemLocal` é data URL, `App.tsx:1763`), não alça em disco, então
+  devolver o cartão não reabre nada.
+
+Saiu junto o `setQuery("")` de `compactarAgora` (`App.tsx:1018`): a dobra não é pedido e não tinha direito
+de limpar a caixa. Quando o `/compactar` vem digitado, quem apaga o texto é o próprio atalho.
+
+### Medido ao vivo
+
+| caso | no envio | depois |
+|---|---|---|
+| `demora`, Parar em 1 200 ms | campo vazio em 35 ms | texto de volta em **1 228 ms**, 27 ms depois do toque; firme em +2 s |
+| `demora`, Parar com `turno.txt` anexado | campo e cartões vazios (`chips: []`) | **texto e o cartão `turno.txt` de volta**, `ocupado=false` |
+| `eco`, turno que aconteceu | campo vazio em 38 ms, livre em 486 ms | **nada voltou** em +2 s |
+| `falha`, plugin que sai com erro | campo vazio em 31 ms | barra de falha + texto de volta em **710 ms** |
+| reenvio do que voltou | — | um clique, resposta chegou (`demora: falei` no fim da bolha), campo limpo de novo, sem barra de falha, papel com 3 mensagens |
+| texto digitado durante a corrida | caixa aceita 32 caracteres com `ocupado=true` | Parar devolve **o que foi digitado**, não o pedido parado; esvaziada a caixa, o rascunho gasto não volta (+2,5 s: `campo: ""`, `chips: []`) |
+| reenvio com anexo, conferido no arquivo | `resuma o arquivo anexado` + o cartão | `1a299d24c25-0.json`: a linha `user` é `resuma o arquivo anexado\n\n[Anexo: turno.txt]\nTexto extraído localmente:…` com o `durazno` do arquivo dentro, e a resposta é `demora: falei`; o turno parado logo antes não deixou linha nenhuma |
+
+A outra metade da promessa — o que fica no disco de um turno que não aconteceu — é a da parte 23 e se
+repetiu aqui: a corrida parada deixou na lista «Sem título / Interrompido / **0 mensagens**».
+
+### O que a régua quase me fez escrever errado
+
+Duas vezes a mesma régua mentiu por minha conta. A primeira foi o `disabled={busy}` que eu li na linha 394
+e que é do microfone: a frase saiu errada e só voltou a ser verdade depois de contar os atributos do
+`<input>` e de escrever texto numa corrida em curso. A segunda foi o stdout: o plugin `demora` desta
+passada foi reescrito com `[Console]::In.ReadToEnd();` solto, e o PowerShell emite o valor de uma expressão
+não usada — a sonda despejou o prompt inteiro no stdout e a bolha respondeu com `system: Você é Aether…`
+seguido do pedido, que parecia um vazamento do núcleo. O manifesto foi reescrito com a leitura guardada em
+variável (`$d=[Console]::In.ReadToEnd();`) e a corrida seguinte respondeu só `demora: falei`, em tela e no
+arquivo da conversa: era a sonda. A folha fica com os dois registros para que a próxima pessoa que vir isso
+olhe o manifesto e os atributos antes de olhar o núcleo.
+
+### Limpeza
+
+As sondas `demora` e `falha` saíram do diretório de plugins (`eco` ficou), `ativo` de volta em
+`"opencode"`, e as conversas das corridas — inclusive os cartões de anexo — foram apagadas pelos dois
+toques da fileira lateral (`scratch/_varre_conversas.mjs`), o caminho que faz o núcleo esquecer os
+trechos. A lista ficou com a única conversa da pessoa («a pasta teste…», 31 mensagens); uma fileira que
+ficou armada por um toque a mais foi desarmada antes de sair. A árvore com a porta de depuração foi morta
+pela raiz (`aether vivos: 0 | 5173: 0 | 9333: 0`) e a limpa relançada sem a variável. Duas afirmações que
+circularam nesta sessão sobre sidecar de offload e `take_offload` sem chamada **não** são deste
+repositório: `llama/` não existe na árvore e não há arquivo `*offload*` em `%LOCALAPPDATA%/ai.aether.core`
+— conferido antes de entrar aqui, e por isso não entra.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1571 passed; 0 failed; 35 ignored — 10,70 s (nada em Rust mudou; o censo é o da parte 23) |
+| `cargo check --all-targets` | 0 `warning:`; `Finished dev profile` em 6,33 s — o `Checking aether v0.1.0` foi impresso na corrida da parte 23, e o cache não refez o trabalho porque o Rust está igual |
+| `tsc --noEmit` / `npm run build` | sem erro de tipo; chunk de entrada 121161 B <= teto 160000 B (era 120887 B; +274 B da frente) |
+| porta 9333 depois da limpeza | nenhum processo, nenhuma escuta; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) A guarda da sequência nunca exerceu efeito numa corrida: para o rascunho estar velho seria preciso um
+`resetTalk` na janela entre o envio e o `chatCancel` assentar, e isso não foi montado. O que foi exercido
+é o caminho simples — Parar, erro, sucesso. (2) A dobra (`/compactar`) com a caixa cheia agora preserva o
+texto por construção, e não foi vista ao vivo — a medida da parte 23 que exercitava aquele braço era
+justamente o `setQuery("")` que saiu. (3) O erro que devolve o texto foi exercido com um plugin que sai com
+código 3; recusa por placa, por modelo ausente e por prazo estourado não foram percorridas uma por uma.
+(4) O texto escrito durante a corrida foi posto pelo setter nativo do `<input>` com o evento `input`, que é
+o mesmo caminho do `onChange` do React, mas não são teclas de verdade: nenhum `keydown` atravessou o
+`teclar` nesse trecho. (5) Que o pedido parado se perca quando a caixa já tem outro texto é o que a guarda
+decide, e foi medido — que essa seja a escolha certa para a pessoa é uma decisão de produto que ninguém
+tomou ainda. (6) Carregam da parte 23: o pedido digitado e apagado sem envio deixa ~600 MB do codificador
+na placa até fechar o aplicativo; `rev_ms=2022 mudadas=Ok(0)`; o Parar no braço do serviço cadastrado e o
+prazo do filho com o turno já parado.
