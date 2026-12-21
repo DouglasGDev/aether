@@ -2417,7 +2417,12 @@ fn run_chat_turn(
     // ferramenta `buscar_memoria`, então desligar a ligação no grafo desliga a
     // injeção no mesmo instante — sem segundo interruptor a divergir.
     let sinapse = format!("{}__{}", local::CONECTOR, "buscar_memoria");
-    let bloco = if manager.ferramenta_ativa(local::CONECTOR, "buscar_memoria") {
+    // O interruptor do turno, olhado por quem faz trabalho longo. Medido antes
+    // disto: com o Parar apertado em 306 ms, o bloco da memória foi até o fim e o
+    // log do codificador cresceu 229 649 B e mais 2 419 ms depois da parada. A tela
+    // não dizia nada porque a barra libera de imediato e `emit` descarta o resto.
+    let parou = || cancel.load(Ordering::SeqCst) || token.is_cancelled();
+    let bloco = if !parou() && manager.ferramenta_ativa(local::CONECTOR, "buscar_memoria") {
         // O codificador é um modelo de duzentos milhões de parâmetros e, a primeira
         // vez da execução, ele carrega dentro deste bloco: medido em 2 774 ms e
         // 4 035 ms até a primeira peça da tela com um filho que responde sozinho em
@@ -2447,21 +2452,28 @@ fn run_chat_turn(
         // frente e sem precisar ser achada, dividindo com o resto o mesmo teto de
         // `trechos`. Chamar `buscar` diretamente deixaria o marcador do dono como
         // um enfeite gravado no arquivo — e "preso" só é real se mudar o prompt.
-        let resposta = memoria.bloco_do_turno(text, &ignorar);
-        let achado = if resposta.achados.is_empty() {
-            None
-        } else {
-            let Resposta { achados, alcancados, modo } = resposta;
-            let texto = Custodio::texto_do_bloco(&achados);
-            emit(SessionEventKind::Memoria {
-                ferramenta: sinapse,
-                consulta: text.to_string(),
-                modo,
-                achados,
-                total: alcancados,
-                ms: inicio.elapsed().as_millis() as u64,
-            });
-            Some(texto)
+        // A revalidação é o passo longo e já passou; o que ainda pode ser poupado a
+        // um turno parado é vetorizar a consulta e buscar. Medido num turno frio com
+        // o Parar em 306 ms: a carga do codificador ainda corre — ela mora dentro da
+        // revalidação — e a consulta deixa de rodar.
+        let resposta = {
+            eprintln!("PROBE-CONSULTA parou={}", parou());
+            if parou() { None } else { Some(memoria.bloco_do_turno(text, &ignorar)) }
+        };
+        let achado = match resposta {
+            Some(Resposta { achados, alcancados, modo }) if !achados.is_empty() => {
+                let texto = Custodio::texto_do_bloco(&achados);
+                emit(SessionEventKind::Memoria {
+                    ferramenta: sinapse,
+                    consulta: text.to_string(),
+                    modo,
+                    achados,
+                    total: alcancados,
+                    ms: inicio.elapsed().as_millis() as u64,
+                });
+                Some(texto)
+            }
+            _ => None,
         };
         // O carregamento acabou, o rótulo sai com ele. Sem isto a tela seguiria
         // dizendo que carrega um modelo enquanto o filho já está falando.

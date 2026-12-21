@@ -573,4 +573,35 @@ mod testes {
         assert_eq!(geracao.stop, StopReason::Cancelled);
         assert!(decorrido < Duration::from_secs(8), "o turno demorou {decorrido:?} com o filho vivo");
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn um_turno_ja_parado_nao_abre_nenhum_filho() {
+        let marca = std::env::temp_dir()
+            .join(format!("aether-filho-parado-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&marca);
+        let manifesto = Manifesto {
+            id: "marca".to_string(),
+            nome: "Marca".to_string(),
+            comando: "cmd.exe".to_string(),
+            argumentos: vec![
+                "/c".to_string(),
+                format!("echo filho>{}", marca.display()),
+            ],
+            contexto: 1_024,
+            prazo: 30,
+        };
+        let mut agente = Agente::novo(manifesto);
+        // O Parar chegou antes de o `gerar` ser chamado: o turno frio ainda estava no
+        // bloco da memória. Ao vivo, a conta de filhos ficou em zero por 11 s contra
+        // um filho vivo por 7 s na mesma corrida sem o Parar.
+        let cancel = AtomicBool::new(true);
+        let prompt = Prompt { texto: "pede".to_string(), ids: vec![0] };
+        let geracao = agente
+            .gerar(&prompt, &SamplingParams::default(), &[], &cancel, &mut |_| {})
+            .expect("o turno para sem erro");
+        assert_eq!(geracao.stop, StopReason::Cancelled);
+        assert!(!marca.exists(), "turno parado não pode abrir filho: {}", marca.display());
+        let _ = std::fs::remove_file(&marca);
+    }
 }

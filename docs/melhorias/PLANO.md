@@ -4302,3 +4302,91 @@ tarefa de fundo ao abrir o aplicativo foi considerado e NÃO feito — carregari
 abertura e disputaria a placa com o modelo de conversa; nenhum dos dois custos foi medido. (4) O
 rótulo no braço da rota (`opencode`) não foi exercido ao vivo, só o do plugin. (5) Parar antes de o
 filho existir continua sem prova, carried da parte 20.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 22: o Parar solta a barra antes de o aplicativo parar (medido 2026-12-20)
+
+A parte 21 deixou no item (5) do alegado que parar antes de o filho existir não tinha prova. A
+busca dessa prova achou o que o Parar não alcança, e a passagem fecha as duas pontas.
+
+### A régua nova
+
+`scratch/_parar.mjs` aperta enviar, aperta o Parar num instante escolhido do relógio da página e
+cronometra o crescimento de `scratch/_dev.log` a partir do node. O log é o único lugar onde o
+aplicativo ainda fala depois de a barra sumir. `scratch/_filhos.ps1` conta os `powershell.exe` cujo
+pai é o `aether.exe` — é assim que se vê se um filho nasceu.
+
+### O que a barra mede, e o que ela não mede
+
+`cancelTalk` (`App.tsx:1061`) incrementa `submissao`, zera `turnoEmCurso`, `loading` e `talking`
+antes de qualquer await. Medido: com o Parar em 306 ms, `livre` cai em 345 ms, 413 ms, 342 ms —
+sempre ~40 ms depois do toque — enquanto o aplicativo seguia trabalhando. O DOM de uma corrida
+parada não mede trabalho de trás; mede a promessa da frente.
+
+### A propriedade do filho que não nasce
+
+- Controle, com o plugin `demora` (dorme 8 s antes de falar): um filho vivo nas 14 primeiras
+  amostras de 500 ms, zero depois — a régua vê filho.
+- Mesma instância aquecida, Parar em 403 ms: zero filhos em 22 amostras, nenhuma peça de texto na
+  bolha. O filho do manifesto não nasce depois do Parar, e nada fica órfão.
+- O `gerar` olha o interruptor antes de abrir o `Command`, e é isso que a corrida mede.
+
+### O que o Parar não parava
+
+Turno frio, instância recém-aberta, Parar em 306 ms: o rótulo do codificador entrou em 221 ms — o
+bloco já tinha começado — e o log cresceu 229 649 B até +2 725 ms do clique. A carga dos pesos mora
+dentro de `revalidar_conversas`, então nenhuma guarda colocada fora dela a impede. Controle contra
+a hipótese de ser outra coisa: a instância ociosa por 100 s não passa de 14 linhas de log e nenhum
+`llama_model_loader`; o codificador só é lido por turno.
+
+### A correção
+
+`parou()` é o interruptor do turno (`cancel` ou o token), olhado duas vezes no bloco da memória: na
+entrada, que pula o bloco inteiro, e depois da revalidação, que pula vetorizar a consulta e buscar.
+A sonda temporária `PROBE-` registrou a entrada com `parou=false` (o toque de 306 ms veio depois do
+bloco) e a consulta com `parou=true` — num turno parado a busca não roda. As sondas saíram do
+código com a medida tirada.
+
+- O que ela não cobre é dito pela régua: entre o clique e o bloco há ~85 ms, e o botão de parar só
+  estava clicável entre 113 ms e 128 ms nas três corridas frias. A guarda de entrada raramente pega
+  num turno frio; a que pega é a da consulta.
+
+### O teste que trava a propriedade
+
+`um_turno_ja_parado_nao_abre_nenhum_filho` (`plugins.rs`): o manifesto é um `cmd.exe` que grava um
+arquivo-marca ao rodar; o `cancel` já chega ligado e a asserção é que a marca não existe e que o
+turno devolve `Cancelled`. Nasce verde — não prova correção nenhuma, tranca a propriedade medida ao
+vivo para que uma reordenação que abra o filho antes de perguntar morra em teste.
+
+### Regressão do caminho normal
+
+Instância limpa, conversa nova, turno frio com o plugin: ocupado em 38 ms, rótulo em 38 ms, rótulo
+fora em 3 031 ms, primeira peça em 3 357 ms, livre em 3 412 ms, com `305 ms no motor` na linha de
+medidas e nenhuma barra de falha. As guardas não tocaram no turno que não foi parado.
+
+### Limpeza
+
+A sonda `demora` saiu do diretório de plugins e o `eco` ficou; `ativo` de volta em `"opencode"`;
+as saídas temporárias das corridas (`_w0`, `_w0b`, `_w1`, `_filhos`) apagadas; a árvore com a porta
+de depuração morta pela raiz e a limpa relançada sem a variável. Na 9333 não há LISTEN — só um
+`TimeWait` pid=0 do filho morto. O `aether-ide` de outra árvore segue vivo e intocado.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1568 passed; 0 failed; 35 ignored — 10,93 s; o censo era 1567 na parte 21 e a diferença é o teste novo |
+| `cargo check --all-targets` | `Checking aether v0.1.0`, 0 `warning:` |
+| `npm run build` | chunk de entrada 120663 B <= teto 160000 B; a frente não mudou nesta passagem |
+| porta 9333 depois da limpeza | nenhum LISTEN; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) A divisão entre a carga dos pesos e a revalidação dentro dos ~2,4 s que o turno parado ainda
+pagou não foi separada; um interruptor dentro de `revalidar_conversas` foi considerado e NÃO feito,
+e o que ele pouparia não foi medido. (2) A atribuição da carga ao bloco foi por eliminação — a
+sonda de backtrace imprimiu `PROBE-CARGA` sem nenhum nome de quadro, então não há pilha que diga quem
+chamou. (3) O que a gravação da conversa faz com um turno parado não foi olhado no disco: o invólucro
+grava quando o turno ainda é o ativo, e se um turno cancelado escreve mensagem nenhuma na conversa não
+foi conferido. (4) A guarda de entrada do bloco nunca pegou numa corrida fria medida; só a da consulta
+foi exercida ao vivo. (5) O Parar no braço do serviço cadastrado, e o prazo do filho com o turno já
+parado, seguem sem prova.
