@@ -4390,3 +4390,9 @@ grava quando o turno ainda é o ativo, e se um turno cancelado escreve mensagem 
 foi conferido. (4) A guarda de entrada do bloco nunca pegou numa corrida fria medida; só a da consulta
 foi exercida ao vivo. (5) O Parar no braço do serviço cadastrado, e o prazo do filho com o turno já
 parado, seguem sem prova.
+
+### Correção da própria passagem
+
+A linha de sonda `PROBE-CONSULTA` sobreviveu à limpeza e entrou no commit que fechou esta parte: o
+recorte que desfaz as sondas levou a forma multi-linha e deixou a de linha única. Tirada na passada
+seguinte, com os gates re-rodados; o que está medido acima não muda, porque a sonda só escrevia no log.

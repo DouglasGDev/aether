@@ -2456,10 +2456,7 @@ fn run_chat_turn(
         // um turno parado é vetorizar a consulta e buscar. Medido num turno frio com
         // o Parar em 306 ms: a carga do codificador ainda corre — ela mora dentro da
         // revalidação — e a consulta deixa de rodar.
-        let resposta = {
-            eprintln!("PROBE-CONSULTA parou={}", parou());
-            if parou() { None } else { Some(memoria.bloco_do_turno(text, &ignorar)) }
-        };
+        let resposta = if parou() { None } else { Some(memoria.bloco_do_turno(text, &ignorar)) };
         let achado = match resposta {
             Some(Resposta { achados, alcancados, modo }) if !achados.is_empty() => {
                 let texto = Custodio::texto_do_bloco(&achados);
