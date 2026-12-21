@@ -1862,7 +1862,29 @@ pub(crate) fn lancar_turno(
         let resultado = if ai.active_turn().map(|t| t.id) == Some(turn_id) {
             let mensagens = session::trava_historico(&ai.history).clone();
             let resumo = session::trava_resumo(&ai.resumo).clone();
-            match (resultado, conversas.gravar(&id, &mensagens, resumo.as_ref())) {
+            // Um turno que não deixou linha também não deixa fileira. O desfazimento
+            // acima já tirou o pedido e a linha de sistema que ele semeou; gravar o
+            // vazio aqui é que fazia a lista crescer com «Sem título / 0 mensagens» de
+            // uma conversa em que nada foi dito — o resto do rastro de um turno que não
+            // aconteceu. A poda é pela conversa *deste* turno, e `podar_casca` recusa
+            // nome, pasta e arquivo com linhas: a pessoa não perde o que escreveu.
+            let gravado = if mensagens.is_empty() {
+                match conversas.podar_casca(&id) {
+                    Err(erro) => Err(erro),
+                    Ok(true) => {
+                        // Casca não tem trecho no índice de memória — `para_memoria`
+                        // pula o que nada foi dito — então isto é de graça na prática.
+                        // Vai chamado mesmo assim: se um dia a casca tiver linha lembrada,
+                        // ela sai junto com o arquivo.
+                        let _ = memoria.esquecer_conversa(&id);
+                        Ok(())
+                    }
+                    Ok(false) => conversas.gravar(&id, &mensagens, resumo.as_ref()).map(|_| ()),
+                }
+            } else {
+                conversas.gravar(&id, &mensagens, resumo.as_ref()).map(|_| ())
+            };
+            match (resultado, gravado) {
                 (Ok(desfecho), Ok(_)) => Ok(desfecho),
                 // A causa do turno vem primeiro: ela é o que a pessoa precisa ver.
                 (Err(erro), _) => Err(erro),

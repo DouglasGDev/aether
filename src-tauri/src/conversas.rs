@@ -403,6 +403,63 @@ impl Conversas {
         Ok(ficha)
     }
 
+    /// A casca de um turno que não aconteceu.
+    ///
+    /// Um pedido parado antes da primeira palavra não deixa linha no histórico — a
+    /// parte 23 tirou o prompt de sistema que ele semeava — mas deixava a fileira:
+    /// «Sem título / Interrompido / 0 mensagens», um registro de uma conversa em que
+    /// nada foi dito, que a pessoa tinha de caçar e apagar à mão. Casca é o que nunca
+    /// teve linha, nunca recebeu nome e nunca foi apontado para uma pasta: as três
+    /// coisas que a pessoa fez numa conversa de verdade.
+    ///
+    /// A ficha manda menos que o arquivo. O índice pode estar atrasado do histórico
+    /// (reconstrução, escrita interrompida), e uma `podar_casca` que confiasse só nele
+    /// apagaria conversa lida por causa de leitura velha — então o `mensagens == 0` da
+    /// ficha é reprovado no arquivo antes de qualquer remoção. Um arquivo que não abre
+    /// também não é colhido: o que não se lê não se declara vazio.
+    ///
+    /// Devolve `true` quando podou. Não é erro podar uma conversa que não está mais
+    /// na lista — quem chama é o fim de um turno, e um turno não falha por limpeza
+    /// que já aconteceu.
+    pub fn podar_casca(&self, id: &str) -> Result<bool> {
+        if !id_valido(id) {
+            bail!(tr("erros.conversaIdInvalido", &[("id", id)]));
+        }
+        // O mesmo lock de `renomear`, `gravar` e `apagar`: ler a ficha, conferir o
+        // arquivo e remover as duas pontas é uma troca, e uma escrita concorrente no
+        // meio dela deixaria um arquivo órfão de ficha ou uma ficha de arquivo morto.
+        let mut indice = trava_estado(&self.indice);
+        let Some(pos) = indice.conversas.iter().position(|f| f.id == id) else {
+            return Ok(false);
+        };
+        let ficha = &indice.conversas[pos];
+        if ficha.mensagens != 0 || !ficha.titulo.is_empty() || ficha.pasta.is_some() {
+            return Ok(false);
+        }
+        let caminho = arquivo(&self.raiz, id);
+        let Ok(conversa) = ler_json::<Conversa>(&caminho) else {
+            return Ok(false);
+        };
+        // O resumo é a marca de que já houve história suficiente para dobrar.
+        if conversa.nomeada || !conversa.mensagens.is_empty() || conversa.resumo.is_some() {
+            return Ok(false);
+        }
+        if caminho.is_file() {
+            std::fs::remove_file(&caminho).map_err(|e| {
+                anyhow::anyhow!(tr(
+                    "erros.falhaApagar",
+                    &[("caminho", &caminho.display().to_string()), ("detalhe", &e.to_string())]
+                ))
+            })?;
+        }
+        indice.conversas.remove(pos);
+        if indice.ativa.as_deref() == Some(id) {
+            indice.ativa = None;
+        }
+        self.salvar_indice(&indice)?;
+        Ok(true)
+    }
+
     /// Aponta a conversa para a pasta onde ela trabalha — ou, com `None`, diz que
     /// ela não tem pasta. O caminho chega canonicalizado e provado como pasta
     /// que existe: quem chama é `commands::abrir_pasta`, que tem as `Pastas` na
@@ -1323,6 +1380,94 @@ mod testes {
         // `trava_estado` devolve é o estado de verdade, não uma lavagem da
         // memória de que a thread caiu.
         assert!(conversas.indice.is_poisoned());
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn a_casca_de_um_turno_que_nao_aconteceu_sai_da_lista() {
+        let conversas = temporaria("casca");
+        let ficha = conversas.criar().unwrap();
+        let caminho = arquivo(&conversas.raiz, &ficha.id);
+        assert!(conversas.podar_casca(&ficha.id).unwrap());
+        assert!(!caminho.is_file());
+        let estado = conversas.estado();
+        assert!(estado.conversas.is_empty());
+        assert_eq!(estado.ativa, None);
+        // Casca que já foi colhida não é erro: quem poda é o fim de um turno, e o
+        // turno não falha por causa de uma limpeza que já aconteceu.
+        assert!(!conversas.podar_casca(&ficha.id).unwrap());
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn conversa_com_linhas_nao_e_casca() {
+        let conversas = temporaria("casca-cheia");
+        let ficha = conversas.criar().unwrap();
+        conversas.gravar(&ficha.id, &pedido("o que foi dito"), None).unwrap();
+        assert!(!conversas.podar_casca(&ficha.id).unwrap());
+        assert!(arquivo(&conversas.raiz, &ficha.id).is_file());
+        assert_eq!(conversas.estado().conversas[0].mensagens, 3);
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn conversa_nomeada_fica_mesmo_sem_linhas() {
+        let conversas = temporaria("casca-nome");
+        let ficha = conversas.criar().unwrap();
+        conversas.renomear(&ficha.id, "Obra do rio").unwrap();
+        conversas.gravar(&ficha.id, &[], None).unwrap();
+        assert!(!conversas.podar_casca(&ficha.id).unwrap());
+        let estado = conversas.estado();
+        assert_eq!(estado.conversas.len(), 1);
+        assert_eq!(estado.conversas[0].titulo, "Obra do rio");
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn conversa_com_pasta_fica_mesmo_sem_linhas() {
+        let conversas = temporaria("casca-pasta");
+        let ficha = conversas.criar().unwrap();
+        let pasta = conversas.raiz.join("projeto");
+        conversas.definir_pasta(&ficha.id, Some(pasta.clone())).unwrap();
+        assert!(!conversas.podar_casca(&ficha.id).unwrap());
+        assert_eq!(conversas.estado().conversas[0].pasta.as_ref(), Some(&pasta));
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn ficha_vazia_com_arquivo_cheio_nao_e_colhida() {
+        // O índice atrasado é um estado real: `gravar` escreve arquivo e ficha sob
+        // a mesma trava, mas um índice reconstruído ou uma escrita interrompida
+        // podem discordar. Podar pela ficha e apagar o que o arquivo ainda guarda
+        // seria perder conversa por leitura velha.
+        let conversas = temporaria("casca-mentira");
+        let ficha = conversas.criar().unwrap();
+        conversas
+            .gravar(&ficha.id, &pedido("ainda existe"), None)
+            .unwrap();
+        let mut indice = trava_estado(&conversas.indice);
+        indice.conversas.iter_mut().for_each(|f| {
+            if f.id == ficha.id {
+                f.mensagens = 0;
+                f.titulo = String::new();
+            }
+        });
+        drop(indice);
+        assert_eq!(conversas.estado().conversas[0].mensagens, 0);
+        assert!(!conversas.podar_casca(&ficha.id).unwrap());
+        assert!(arquivo(&conversas.raiz, &ficha.id).is_file());
+        assert_eq!(conversas.abrir(&ficha.id).unwrap().mensagens.len(), 3);
+        let _ = std::fs::remove_dir_all(&conversas.raiz);
+    }
+
+    #[test]
+    fn arquivo_que_nao_abre_nao_e_colhido() {
+        let conversas = temporaria("casca-ilegivel");
+        let ficha = conversas.criar().unwrap();
+        let caminho = arquivo(&conversas.raiz, &ficha.id);
+        std::fs::write(&caminho, "{ isso não é json").unwrap();
+        assert!(!conversas.podar_casca(&ficha.id).unwrap());
+        assert!(caminho.is_file());
         let _ = std::fs::remove_dir_all(&conversas.raiz);
     }
 }

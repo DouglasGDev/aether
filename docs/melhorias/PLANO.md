@@ -4640,3 +4640,91 @@ decide, e foi medido — que essa seja a escolha certa para a pessoa é uma deci
 tomou ainda. (6) Carregam da parte 23: o pedido digitado e apagado sem envio deixa ~600 MB do codificador
 na placa até fechar o aplicativo; `rev_ms=2022 mudadas=Ok(0)`; o Parar no braço do serviço cadastrado e o
 prazo do filho com o turno já parado.
+
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 25: a casca que o turno parado deixava na lista (medido 2026-12-21)
+
+A parte 23 fez o turno que não aconteceu parar de gravar linha — o papel voltou com **0 mensagens** — e a
+parte 24 devolveu o texto para a caixa. O que sobrou foi a fileira: «Sem título / Interrompido / **0
+mensagens**», uma conversa na lista lateral em que nada foi dito, que não abre nada, não lembra nada, e que
+a pessoa tinha de caçar e apagar pelos dois toques. Esta passagem tira a fileira.
+
+### A régua
+
+`scratch/_casca.mjs` corre as três pontas pela janela real e pelo disco: a lista da barra lateral
+(`.chats-item`, nome + meta) a cada 250 ms, o campo, a barra de falha, e `readdir` de
+`%APPDATA%/ai.aether.core/conversas` antes e depois de cada caso. O marco não é o toque no Parar — é o
+instante em que a fileira some, cronometrado dali para frente, porque o núcleo ainda está fechando o turno
+quando a barra já está livre. Rotas: `demora` (dorme 8 s) para o Parar, `eco` para o turno que acontece,
+`falha` (sai com código 3) para o erro; as três sondas saem no fim.
+
+### A mudança
+
+`podar_casca(id)` (`conversas.rs:424`) é chamada pelo fim do turno (`commands.rs:1871`), no lugar do
+`gravar` quando o histórico do turno voltou vazio. O que a torna segura é a regra do que é casca:
+
+- **três coisas que a pessoa faz numa conversa de verdade** — linha dita, nome escrito, pasta apontada. A
+  ficha com `mensagens == 0`, título vazio e `pasta: None` é o máximo que o índice permite dizer; e como
+  `nomeada` e `resumo` não estão na ficha, a poda é reprovada no arquivo antes de remover qualquer coisa;
+- **índice atrasado não apaga conversa**: o teste `ficha_vazia_com_arquivo_cheio_nao_e_colhida`
+  (`conversas.rs:1438`) põe a ficha em zero sobre um arquivo com três linhas e a poda recusa. É o estado
+  real de um `indice.json` reconstruído ou de uma escrita interrompida — a ficha sozinha não manda;
+- **arquivo que não abre não é declarado vazio** (`conversas.rs:1464`), pelo mesmo acordo de
+  `para_memoria` e `reconstruir_indice`: o que não se lê não se apaga por suposição;
+- **podar o que já foi podado não é erro**: devolve `false`, porque quem chama é o fim de um turno e um
+  turno não pode falhar por causa de uma limpeza que já aconteceu.
+
+Não toca em `chat_reset` (`commands.rs:1489`), que grava vazio de propósito: ali a pessoa esvaziou a
+conversa que estava olhando e a fileira continua sendo dela. A poda é o rastro de um turno, não a
+limpeza de uma conversa.
+
+Saiu junto o `memoria.esquecer_conversa(&id)` na mesma ponta (`commands.rs:1879`), pelo acordo do
+`conversa_apagar`: se um dia a casca tiver linha lembrada, ela sai com o arquivo. Lido no código, o custo
+é zero no caso presente — `escrever_indice` regrava só quando `feitos > 0`, e `para_memoria` nunca deixou
+conversa vazia entrar no índice.
+
+### Medido ao vivo
+
+| caso | no toque | depois |
+|---|---|---|
+| `demora`, Parar em 1 200 ms | a casca está na lista: «Sem título / 0 mensagens» | fileira sumiu em **1 809 ms**; disco de volta a um arquivo (o da pessoa); campo com o pedido inteiro |
+| `eco`, turno que aconteceu | — | lista ganhou «a conversa que vai ter res… / **3 mensagens**» e o arquivo `1a29afbddf4-1.json` — a poda não comeu conversa |
+| `falha`, plugin com código 3 | casca na lista | fileira sumiu em **754 ms**, barra de falha impressa, campo com o pedido, disco igual |
+
+Os 1 809 ms não são a barra presa — ela saiu em ~40 ms, como na parte 22. É o intervalo entre o corte e o
+fim do turno no núcleo: a lista é publicada pelo `finally` do envio (`App.tsx:2024`), que corre quando a
+promessa do `chat_send` assenta, e o `podar_casca` acontece dentro daquele corpo. Entre um e outro, a
+fileira fantasma ainda existe e diz a verdade de segundos atrás — zero mensagens.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1577 passed; 0 failed; 35 ignored — 10,77 s (seis testes novos; o da casca nasceu vermelho com `assertion failed: conversas.podar_casca(&ficha.id).unwrap()`, os cinco de borda nasceram verdes porque o esqueleto já recusava tudo, e continuam verdes depois da implementação) |
+| `cargo check --all-targets` | 0 `warning:`; `Finished dev profile` |
+| `tsc --noEmit` / `npm run build` | sem erro de tipo; chunk de entrada 121161 B <= teto 160000 B — igual ao da parte 24 porque nada na frente mudou |
+| porta 9333 depois da limpeza | nenhum processo, nenhuma escuta; app relançado sem a variável de depuração |
+
+### Limpeza
+
+`demora` e `falha` fora do diretório de plugins (`eco` ficou), `ativo` de volta em `"opencode"`, e a
+conversa do caso de sucesso apagada pelos dois toques da fileira lateral (`scratch/_varre_conversas.mjs`).
+A lista e o disco ficaram com a única conversa da pessoa («a pasta teste…», 31 mensagens,
+`1a290ea26e0-0.json`); a árvore de depuração morta pela raiz (`aether vivos: 0 | 5173: 0 | 9333: 0`) e a
+limpa relançada sem a variável.
+
+### ALEGADO, não medido
+
+(1) A poda não foi vista no caminho do **agente de fundo** nem no da **agenda**: os dois lançam turno por
+`lancar_turno`, então herdam a regra por construção, mas nenhum dos dois foi corrido com um pedido que não
+chega a falar. (2) A janela de 1 809 ms é uma corrida só; o número depende do que o filho do manifesto
+ainda faz depois do cancelamento e não foi medido em distribuição. (3) Multi-janela: com a casca podada, a
+outra janela fica com `conversaVisivel` apontando para um id morto até o próximo refresh — o mesmo estado
+que o `conversa_apagar` da fileira lateral já deixa, e aqui não foi conferido na segunda janela. (4) O
+`esquecer_conversa` da casca é lido no código (`escrever_indice` só regrava com `feitos > 0`), não medido.
+(5) O caso «conversa sem nome que a pessoa esvaziou com Limpar e depois parou um turno» agora perde a
+fileira — não foi corrido ao vivo, e é uma escolha, não uma consequência inevitável. (6) Carregam das
+partes 23 e 24: o pedido digitado e apagado sem envio deixa ~600 MB do codificador na placa até fechar o
+aplicativo; `rev_ms=2022 mudadas=Ok(0)`; a dobra (`/compactar`) com a caixa cheia vista só por construção;
+recusa por placa, por modelo ausente e por prazo estourado percorridas uma por uma; e o Parar no braço do
+serviço cadastrado.
