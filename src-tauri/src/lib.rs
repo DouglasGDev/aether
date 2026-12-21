@@ -454,6 +454,7 @@ pub fn run() {
             commands::rag_indexar_cancelar,
             commands::rag_apagar,
             commands::memoria_buscar,
+            commands::memoria_aquecer,
             commands::base_estado,
             commands::base_listar,
             commands::base_escrever,

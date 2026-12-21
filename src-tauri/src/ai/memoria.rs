@@ -2646,6 +2646,9 @@ pub struct Custodio {
     /// `carregado` antes de `consultas`.
     consultas: Mutex<CacheConsultas>,
     ocupado: AtomicBool,
+    /// Um aquecimento já foi tomado e ainda não terminou. Sem este carimbo, cada
+    /// tecla do pedido mandaria outra tarefa bloqueante abrir o mesmo codificador.
+    aquescendo: AtomicBool,
     cancelado: AtomicBool,
     progresso: RwLock<Progresso>,
     erro: Mutex<Option<String>>,
@@ -2681,6 +2684,7 @@ impl Custodio {
             escritores: Mutex::new(()),
             consultas: Mutex::new(CacheConsultas::default()),
             ocupado: AtomicBool::new(false),
+            aquescendo: AtomicBool::new(false),
             cancelado: AtomicBool::new(false),
             progresso: RwLock::new(Progresso::default()),
             erro: Mutex::new(None),
@@ -2746,6 +2750,17 @@ impl Custodio {
     /// inteiro só para saber se ele está carregado.
     pub fn codificador_vivo(&self) -> bool {
         trava_leitura(&self.info_motor).is_some()
+    }
+
+    /// Toma o direito de aquecer: `false` quando os pesos já estão de pé ou quando
+    /// alguém aquece agora. É o carimbo, não o trabalho — quem leva o `true` devolve
+    /// com [`Self::devolver_aquecimento`] no fim, senão a casa nunca mais tenta.
+    pub fn tomar_aquecimento(&self) -> bool {
+        !self.codificador_vivo() && !self.aquescendo.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn devolver_aquecimento(&self) {
+        self.aquescendo.store(false, Ordering::Release);
     }
 
     pub fn apagar(&self) -> Result<()> {
@@ -6315,4 +6330,37 @@ mod testes {
             "no empate de linha fica o trecho de índice menor, como na varredura antiga"
         );
     }
+
+    /// O carimbo do aquecimento é tomado uma vez e devolvido no fim. Sem a tomada,
+    /// cada tecla do pedido empilharia uma tarefa bloqueante abrindo o mesmo
+    /// codificador; sem a devolução, um aquecimento que falhou fecharia a casa para
+    /// os seguintes. O teste roda sem codificador instalado — é o carimbo que está
+    /// em prova, não a carga.
+    #[test]
+    fn o_aquecimento_e_tomado_uma_vez_e_devolvido_no_fim() {
+        let base = std::env::temp_dir()
+            .join(format!("aether-memoria-aquecer-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        );
+        assert!(custodio.tomar_aquecimento(), "a primeira tecla leva o carimbo");
+        assert!(
+            !custodio.tomar_aquecimento(),
+            "a tecla seguinte não abre segunda carga no mesmo motor"
+        );
+        custodio.devolver_aquecimento();
+        assert!(
+            custodio.tomar_aquecimento(),
+            "devolvido o carimbo, a casa tenta de novo"
+        );
+        assert!(custodio.aquecer().is_err(), "sem codificador instalado não há o que carregar");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
 }

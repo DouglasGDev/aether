@@ -345,6 +345,7 @@ export const api = {
   ragApagar: () => invoke<void>("rag_apagar"),
   memoriaBuscar: (consulta: string, trechos: number) =>
     invoke<RespostaMemoria>("memoria_buscar", { consulta, trechos }),
+  memoriaAquecer: () => invoke<void>("memoria_aquecer"),
   /// A base de conhecimento: o censo da pasta `base/`, o que o índice lembra dela
   /// e as três mãos que mexem nela. Cada número dos retornos foi lido no disco ou
   /// no índice durante a própria chamada, então a tela não soma nada por conta.

@@ -4396,3 +4396,139 @@ parado, seguem sem prova.
 A linha de sonda `PROBE-CONSULTA` sobreviveu à limpeza e entrou no commit que fechou esta parte: o
 recorte que desfaz as sondas levou a forma multi-linha e deixou a de linha única. Tirada na passada
 seguinte, com os gates re-rodados; o que está medido acima não muda, porque a sonda só escrevia no log.
+
+
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 23: o turno parado gravava a casa com o prompt de sistema e nenhum pedido (medido 2026-12-21)
+
+A parte 22 deixou dois itens no alegado que esta passagem foi olhar: o (1), que pedia a divisão entre
+a carga dos pesos e a revalidação dentro dos ~2,4 s que o turno parado ainda pagava, e o (3), que
+dizia que o efeito do Parar sobre o arquivo da conversa nunca tinha sido lido no disco. O (3) era um
+defeito real. O (1) saiu medido e com uma melhoria que a divisão apontou.
+
+### A régua nova
+
+`scratch/_aquece.mjs` separa o instante de **teclar** do instante de **clicar**, que as réguas
+anteriores colavam. Ela faz o campo receber o pedido, espera o tempo pedido, aperta enviar, e cronometra
+duas coisas ao mesmo tempo: as linhas novas de `scratch/_dev.log` desde a tecla — a carga do codificador
+escreve `llama_model_loader` nele, então uma linha antes do clique é a prova de que o trabalho aconteceu
+sem turno — e os marcos da tela (rótulo, rótulo saiu, primeira peça, livre) desde o clique. No fim ela
+despeja os papéis de conversa mais recentes com a lista de papéis e tamanhos, porque o que importa num
+turno parado mora no arquivo.
+
+### A divisão que a parte 22 (1) e a parte 21 (1) pediram
+
+Vem das sondas temporárias daquela passagem, relidas aqui com o que a régua nova confirmou: do bloco de
+memória de um turno frio, `modelo_de` levou **3 089 ms**, **3 178 ms** e **2 012 ms** nas três corridas,
+a revalidação comeu ~248–667 ms de vetorização própria e a consulta com os pesos de pé custou **19–23 ms**.
+Ou seja: o buraco é uma carga bloqueante só, e o que um interruptor dentro de `revalidar_conversas`
+poderia poupar é a parte pequena — ≤ ~250 ms — e não a parte que dói.
+
+Um interruptor ali foi considerado e **NÃO** foi feito, por dois motivos que a régua sustenta:
+
+- a carga não é interrompível de fora: ela acontece dentro de `carregado()`, segurada pelo mutex do
+  `carregado`, e a guarda da parte 22 já salta o bloco na entrada e antes da consulta;
+- o `Parar` típico chega depois de a guarda de entrada ser consultada. Medido naquela passagem: o toque
+  em 306 ms, a guarda de entrada lida em ~85 ms do clique com `parou=false`. Um gate entre a revalidação
+  e a consulta nunca seria alcançado a tempo de mudar o que a pessoa espera.
+
+Apareceu nisso um detalhe novo e anotado: `rev_ms=2022 mudadas=Ok(0)`. A revalidação abriu o motor,
+refez o catálogo e devolveu **zero** conversas mudadas — `conversas_pendentes` chamou trabalho que
+`conversa_vista`, tile por tile, recusou como já visto. Não custa tempo total, porque a consulta precisava
+dos pesos de pé de qualquer jeito, mas é um caminho que abre o codificador para nada quando a consulta é
+pulada; fica no alegado.
+
+### O que estava escrito no disco (parte 22, item 3)
+
+Lido no arquivo, não na tela: `conversas/1a29977eb99-0.json` de um turno parado — **1 mensagem**, o
+`system` de 687 caracteres, título vazio. A lista lateral dizia «Sem título / 1 mensagens» de uma conversa
+em que a pessoa nunca tinha sido respondida, porque o pedido foi estourado pelo `history.pop()` do
+desfazimento e a linha de sistema que o mesmo turno semeou ficou. Três papéis assim estavam no disco desta
+sessão (`1a29971464d-0`, `1a29973a1aa-1`, `1a29977eb99-0`).
+
+### A correção do registro
+
+`desfazer_pedido(history, antes)` (`commands.rs:2249`) corta até o tamanho que o buffer tinha **antes do
+pedido**, e só enquanto a última linha for o pedido — depois que o modelo falou, ou uma ferramenta rodou,
+aquilo aconteceu e fica. `antes_do_pedido` é lido antes do empurrão (`commands.rs:2652`) e o caminho de erro
+chama o auxiliar (`commands.rs:2848`) no lugar do pop cru. A linha de sistema desta conversa foi semeada
+por este mesmo turno, então devolvê-la junto é o que impede o registro de um turno que não aconteceu.
+
+Os dois testes nasceram vermelhos antes da correção, com a mensagem que descreve o defeito:
+
+- `o_turno_falido_na_conversa_nova_devolve_a_linha_de_sistema` — vermelho com
+  `sobrou 1 linha(s) de um turno que não aconteceu: ["system"]`;
+- `o_turno_falido_depois_de_a_casa_falar_nao_apaga_o_que_ja_foi` — tranca que o que a casa já disse não é
+  desfeito, mesmo com o pedido seguinte cortado.
+
+### A melhoria que a divisão abriu: os pesos sobem com a primeira tecla
+
+O turno frio pagava a carga inteira antes da primeira peça. `memoria_aquecer` (`commands.rs:3433`) é o
+comando que adianta esse trabalho para o tempo de digitar: a frente chama na primeira tecla que enche o
+campo (`digitarPedido`, `App.tsx:210`), com três recusas antes de tocar na placa — turno em curso, índice
+sem nenhum trecho, e um carimbo só de aquecimento (`tomar_aquecimento`/`devolver_aquecimento`,
+`memoria.rs:2758`, campo `aquescendo`). O serviço é o de sempre, `Custodio::aquecer()` → `carregado()`,
+então um pedido que chega no meio da carga espera o mesmo carregamento em vez de abrir um segundo; o erro
+morre no `spawn_blocking` de propósito, porque aquecer é adiantar o que a tela de memória e o turno já
+sabem dizer. Apagar o campo rearma a barra (`useEffect` em `App.tsx:220`): é a tecla seguinte que torna a
+tentar.
+
+### Medido ao vivo, instância fria, plugin `eco`
+
+| | teclar e clicar em seguida | teclar, esperar 5 s, clicar |
+|---|---|---|
+| linhas de carga antes do clique | 0 | 1 125, de +1 271 ms a +1 864 ms |
+| rótulo do codificador | 39 ms | **nenhum marco de rótulo** |
+| rótulo saiu | 3 281 ms | — |
+| primeira peça | 3 627 ms | **580 ms** |
+| livre | 3 692 ms | 619 ms |
+
+**3 047 ms** saíram da espera depois do clique, e foram morar no tempo que a pessoa leva digitando. A
+carga não veio da abertura da janela: os únicos caminhos que levantam os pesos são o turno e
+`aquecer()`, e o primeiro turno daquela instância era o próprio teste.
+
+O desfazimento, no disco: turno parado com o plugin `demora`, toque em 302 ms, `livre` em 326 ms, e o
+papel `1a29987b638-1.json` gravado com **0 mensagens** e título vazio; a lista dizia «Sem título /
+Interrompido / 0 mensagens». Os papéis de uma linha do parágrafo anterior são o antes disso.
+
+### Regressão do caminho normal
+
+- `eco`, conversa nova: papel com 3 mensagens (`system:687`, `user:25`, `assistant:6050`) e o título tirado
+  do pedido — o corte novo não alcança um turno que aconteceu.
+- Rota real `opencode`, conversa nova: rótulo `Ornith 1.5 9B Q4_K_M` em 68 ms, fora em 11 227 ms, primeira
+  peça em 23 136 ms, livre em 23 861 ms, 3 mensagens no papel, nenhuma barra de falha. É também a primeira
+  vez que um rótulo foi visto no braço do serviço cadastrado; o Parar naquele braço segue sem prova.
+- Índice de memória: os trechos das conversas apagadas saíram pelo caminho do produto, não à mão.
+
+### Limpeza
+
+A sonda `demora` saiu do diretório de plugins (`eco` ficou), `ativo` de volta em `"opencode"`, e as
+conversas das corridas — `oi da sonda A com aquecimento`, `oi da sonda B sem aquecer`,
+`me diz quantos caracteres tem esta frase`, `prova final do turno frio` e os três papéis órfãos do defeito —
+foram apagadas pelos dois toques da fileira lateral (`scratch/_limpa_conversas.mjs`), que é o caminho que
+faz o núcleo esquecer os trechos; a lista ficou com a única conversa da pessoa, «a pasta teste…», 31
+mensagens, e a fileira dela foi desarmada depois de um toque acidental no lixo. Os scripts de patch do lote
+foram riscados do `scratch/`. A árvore com a porta de depuração foi morta pela raiz (`aether vivos: 0 |
+5173: 0 | 9333: 0`) e a limpa relançada sem a variável. O `aether-ide` de outra árvore segue intocado.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1571 passed; 0 failed; 35 ignored — 11,00 s; o censo era 1568 na parte 22 e a diferença são os três testes novos |
+| `cargo check --all-targets` | `Checking aether v0.1.0`, 0 `warning:` |
+| `npm run build` | chunk de entrada 120887 B <= teto 160000 B |
+| porta 9333 depois da limpeza | nenhum processo, nenhuma escuta; app relançado sem a variável de depuração |
+
+### ALEGADO, não medido
+
+(1) A carga do codificador não tem volta: não existe caminho que baixe os pesos (`carregado` nunca é
+esvaziado), então um pedido digitado e apagado sem envio deixa ~600 MB na placa até fechar o aplicativo. O
+que isso custa em disputa com o modelo de conversa não foi medido. (2) O texto digitado some do campo
+depois do Parar — a amostra do teste voltou com `campo: ""` — e devolver o pedido à caixa na corrida
+parada foi visto e não feito. (3) `rev_ms=2022 mudadas=Ok(0)`: a revalidação abriu o motor para nenhuma
+conversa mudada, e não se contou com que frequência isso acontece por sessão, nem se existe um caminho que
+pule a carga quando o catálogo inteiro já é visto. (4) O aquecimento não foi exercido com o índice vazio
+(`trechos == 0`) nem numa conversa que já tem histórico no buffer: as duas recusas estão no código, não
+foram vistas ao vivo. (5) Seguem da parte 22 (5) e da parte 21 (4): o Parar no braço do serviço cadastrado
+e o prazo do filho com o turno já parado — nesta passagem só o rótulo daquele braço foi visto.

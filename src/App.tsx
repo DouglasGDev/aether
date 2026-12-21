@@ -202,6 +202,23 @@ export default function App() {
   const [query, setQuery] = useState("");
   /// Sobe a cada Ctrl+Alt+I do editor: a barra de pedido pega o foco.
   const [focoPedido, setFocoPedido] = useState(0);
+  /// Os pesos do codificador da memória levam ~3 s para levantar, e o primeiro
+  /// pedido da sessão pagava isso antes da primeira peça da tela. A primeira tecla
+  /// adianta a carga para o tempo de digitar; apagar o campo rearma, e o núcleo
+  /// recusa um segundo aquecimento enquanto há um em curso ou um turno na placa.
+  const aquecido = useRef(false);
+  const digitarPedido = useCallback((texto: string) => {
+    setQuery(texto);
+    if (texto.trim() !== "" && !aquecido.current) {
+      aquecido.current = true;
+      void api.memoriaAquecer();
+    }
+  }, []);
+  // Campo vazio por qualquer caminho — envio, atalho, apagar na mão — devolve a
+  // barra à primeira tecla: é ela que chama o aquecimento da frase seguinte.
+  useEffect(() => {
+    if (query.trim() === "") aquecido.current = false;
+  }, [query]);
   /// O que a IDE mostra agora. Ref e não estado: muda a cada tecla do editor, e
   /// só é lido no instante do envio.
   const contextoIde = useRef<ContextoIde | null>(null);
@@ -2446,7 +2463,7 @@ export default function App() {
         <IntentBar
           value={query}
           busy={calling || talking || processandoAnexos || anexos.some((anexo) => anexo.processandoOnline)}
-          onChange={setQuery}
+          onChange={digitarPedido}
           onSubmit={() => void submitQuery()}
           onTarefa={() => void enviarTarefa()}
           onCancel={talking ? () => void cancelTalk() : undefined}

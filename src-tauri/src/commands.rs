@@ -2238,6 +2238,22 @@ pub(crate) fn reserva_perguntada(
     session::Escala::Vazio { por_que: causa }
 }
 
+/// O que um turno malsucedido devolve no buffer: cai até o tamanho que o buffer
+/// tinha antes do pedido, e só faz isso enquanto a última linha for o pedido — depois
+/// que o modelo falou, ou uma ferramenta rodou, aquilo aconteceu e fica.
+///
+/// Cortar até `antes`, e não uma linha só, é o que fecha o buraco que a medição
+/// abriu: numa conversa nova, o pedido e a linha de sistema entram juntos no buffer,
+/// e devolver só o pedido deixava o arquivo gravado com o prompt de casa e nada mais
+/// — um registro de um turno que não aconteceu, contando uma mensagem na lista.
+fn desfazer_pedido(history: &mut Vec<ChatMessage>, antes: usize) -> bool {
+    if history.last().map(|m| m.role.as_str()) != Some("user") {
+        return false;
+    }
+    history.truncate(antes);
+    true
+}
+
 fn run_chat_turn(
     app: &AppHandle,
     ai: &AiRuntime,
@@ -2629,6 +2645,11 @@ fn run_chat_turn(
         resumo,
     };
 
+    // O tamanho do buffer antes deste pedido. É até aqui — e não uma linha só — que
+    // um turno malsucedido desfaz: a linha de sistema desta conversa foi semeada por
+    // este mesmo turno, e devolvê-la junto é o que evita a conversa ficar gravada com
+    // o prompt de sistema e nenhum pedido.
+    let antes_do_pedido = session::trava_historico(&ai.history).len();
     {
         let mut history = session::trava_historico(&ai.history);
         if history.is_empty() {
@@ -2824,9 +2845,7 @@ fn run_chat_turn(
         // frente. Só desfaz enquanto a última linha for o pedido — depois que o
         // modelo falou (ou uma ferramenta rodou), aquilo aconteceu e fica.
         let mut history = session::trava_historico(&ai.history);
-        if history.last().map(|m| m.role.as_str()) == Some("user") {
-            history.pop();
-        }
+        desfazer_pedido(&mut history, antes_do_pedido);
         // O que o Aether recusou a sessão do `opencode` já guardou como resposta dela:
         // um eco recusado aqui seria o último exemplo que ela lê na pergunta seguinte.
         // A próxima pergunta abre sessão nova, com a abertura sem ecos.
@@ -3401,6 +3420,31 @@ pub fn rag_indexar_cancelar(state: State<'_, AppState>) -> bool {
 #[tauri::command]
 pub fn rag_apagar(state: State<'_, AppState>) -> Result<(), String> {
     state.memoria.apagar().map_err(report)
+}
+
+/// Adianta a carga dos pesos do codificador para o tempo que a pessoa leva
+/// digitando o primeiro pedido. O turno frio pagava a carga inteira antes da
+/// primeira peça: medida em 3 089 ms e 3 178 ms de `modelo_de` dentro do bloco de
+/// memória, contra 19 ms de busca com os pesos já de pé. É a primeira tecla do campo
+/// que chama, e ela não toca na placa quando há turno em curso — gerar é o trabalho da
+/// vez. O serviço é o de sempre, por `carregado()`, então um pedido que chega no meio
+/// do aquecimento espera o mesmo carregamento em vez de abrir um segundo.
+#[tauri::command]
+pub fn memoria_aquecer(state: State<'_, AppState>) {
+    if state.ai.active_turn().is_some() || state.memoria.ajustes().trechos == 0 {
+        return;
+    }
+    if !state.memoria.tomar_aquecimento() {
+        return;
+    }
+    let memoria = Arc::clone(&state.memoria);
+    tauri::async_runtime::spawn_blocking(move || {
+        // O erro morre aqui de propósito: aquecer é adiantar um trabalho que o turno
+        // faria igual. Uma casa sem codificador instalado continua dizendo isso pela
+        // tela de memória e pelo turno, não estourando na tecla de quem digita.
+        let _ = memoria.aquecer();
+        memoria.devolver_aquecimento();
+    });
 }
 
 /// Busca direta do usuário para a memória, sem passar pelo modelo: o mesmo `k`,
@@ -5224,4 +5268,43 @@ mod tests {
             outra => panic!("turno parado não tem parecer: {outra:?}"),
         }
     }
+    /// O turno que morre numa conversa nova não pode deixar a linha de sistema
+    /// sozinha no arquivo: foi este turno que a semeou, e um registro sem pedido
+    /// nenhum é o que a conversa era antes dele.
+    #[test]
+    fn o_turno_falido_na_conversa_nova_devolve_a_linha_de_sistema() {
+        let mut historico: Vec<ChatMessage> = Vec::new();
+        let antes = historico.len();
+        historico.push(ChatMessage::new("system", "prompt de casa"));
+        historico.push(ChatMessage::new("user", "o pedido da pessoa"));
+        assert!(desfazer_pedido(&mut historico, antes), "desfez o pedido");
+        assert!(
+            historico.is_empty(),
+            "sobrou {} linha(s) de um turno que não aconteceu: {:?}",
+            historico.len(),
+            historico.iter().map(|m| m.role.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    /// O que o modelo já disse fica, mesmo com o pedido seguinte cortado: desfazer
+    /// até o tamanho anterior não alcança uma conversa que já falou.
+    #[test]
+    fn o_turno_falido_depois_de_a_casa_falar_nao_apaga_o_que_ja_foi() {
+        let mut historico: Vec<ChatMessage> = vec![
+            ChatMessage::new("system", "prompt de casa"),
+            ChatMessage::new("user", "pergunta"),
+            ChatMessage::new("assistant", "resposta que aconteceu"),
+        ];
+        let antes = historico.len();
+        historico.push(ChatMessage::new("user", "pedido parado"));
+        assert!(desfazer_pedido(&mut historico, antes), "corta o pedido");
+        historico.push(ChatMessage::new("user", "pedido parado"));
+        historico.push(ChatMessage::new("assistant", "o modelo respondeu"));
+        assert!(
+            !desfazer_pedido(&mut historico, antes),
+            "com o modelo tendo falado, nada é desfeito"
+        );
+        assert_eq!(historico.len(), 5);
+    }
+
 }
