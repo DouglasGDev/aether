@@ -5167,7 +5167,7 @@ cada número, não.
   guarda não vê o comando; **J3** `acquire(` trocada por `aquire(` → o mesmo piso segura sozinho. A primeira
   corrida (`scratch/_28_bateriaJ2.log`) proviu os três vermelhos mas não deixou ler as contagens: o piso de
   `citando` tinha número fixo na mensagem («mediu 6 blocos»), que é texto meu, não leitura da varredura. A
-  assersão passou a imprimir `esperando_dentro` e `inicio.len()` e a bateria foi re-corrida inteira
+  asserção passou a imprimir `esperando_dentro` e `inicio.len()` e a bateria foi re-corrida inteira
   (`scratch/_28_bateriaJ3.log`): **J1** `panicked at contrato.rs:… 1 comando(s) síncrono(s) …
   commands.rs:3505 → pub fn motor_aquecer(…`; **J2** «a varredura achou **4** blocos que citam o motor em
   **179** comandos lidos» com `sincronos=[]`; **J3** «**3** blocos em 179». Os três com `restaurado=True`, e os
