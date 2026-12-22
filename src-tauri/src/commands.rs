@@ -3309,7 +3309,9 @@ pub fn voz_parar(state: State<'_, AppState>) {
     state.voz.parar_fala();
 }
 
-/// Liga o microfone. Fica ligado até `voz_transcrever` ou `voz_cancelar_escuta`.
+/// Liga o microfone. Fica ligado até `voz_transcrever`, até `voz_cancelar_escuta` ou
+/// até a escuta acabar sozinha — o teto de 60 s ou um microfone que não abriu — e o
+/// botão apaga junto nesses três caminhos.
 #[tauri::command]
 pub fn voz_ouvir(state: State<'_, AppState>) -> Result<(), String> {
     state.voz.ouvir()

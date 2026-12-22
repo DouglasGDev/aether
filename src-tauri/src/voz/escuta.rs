@@ -55,8 +55,24 @@ const FUNDO_DO_MEDIDOR: f32 = -50.0;
 
 struct Captura {
     parar: Arc<AtomicBool>,
+    /// A thread disse a última palavra. É o último ato dela, depois do
+    /// [`Estado::fechar`], e é o que separa uma escuta em curso de uma que acabou
+    /// sozinha: o teto de [`LIMITE_DE_SEGUNDOS`] ou um microfone que não abriu
+    /// terminam a captura sem que ninguém tenha pedido o texto.
+    terminou: Arc<AtomicBool>,
     /// O áudio mono e a taxa com que foi gravado.
     handle: JoinHandle<(Vec<f32>, u32)>,
+}
+
+/// A escuta em curso ainda é uma escuta? Dado puro, sem thread e sem microfone, pela
+/// mesma razão de [`super::hora_de_descansar`]: a decisão separada da execução é a
+/// que se pode provar. Um slot ocupado por uma thread que já acabou não segura o
+/// botão — quem chega depois tem de poder abrir a escuta de novo em vez de ler uma
+/// recusa para sempre.
+fn segura_o_botao(captura: &Option<Captura>) -> bool {
+    captura
+        .as_ref()
+        .is_some_and(|c| !c.terminou.load(Ordering::Relaxed))
 }
 
 #[derive(Default)]
@@ -75,6 +91,22 @@ impl Estado {
     /// onde `expect` fecharia a aplicação em vez de mostrar o motivo.
     fn avisar(&self, texto: Option<String>) {
         *trava_estado(&self.aviso) = texto;
+    }
+
+    /// Fecha o ouvido: o botão apaga e o medidor volta ao chão, juntos.
+    ///
+    /// Os dois caem juntos porque a tela lê os dois — um «gravando» com a barra em
+    /// 0% é a mesma mentira que uma barra parada sem «gravando», e o próprio fim da
+    /// captura já dizia isto do medidor. O `ouvindo` não é enfeite: é o que o veto
+    /// de [`super::MotorVoz::descansar_se_ocioso`] lê, então um `true` que ninguém
+    /// desliga veta a folga da voz para a vida do processo.
+    ///
+    /// É a última palavra da thread da captura e também a do `transcrever` e do
+    /// `descartar`. A boca já faz o mesmo por conta própria, em `fala.rs`: `falando`
+    /// e `gerando` caem como último ato da thread que sintetizou.
+    fn fechar(&self) {
+        self.ouvindo.store(false, Ordering::Relaxed);
+        self.nivel.store(0, Ordering::Relaxed);
     }
 }
 
@@ -127,21 +159,47 @@ impl Escuta {
     /// Liga o microfone. Devolve na hora: o que se ouve fica na thread até
     /// `transcrever` pedir. `entrada` é o nome escolhido na tela; vazio é o
     /// microfone padrão do sistema.
+    ///
+    /// A escuta também acaba sozinha — no teto de [`LIMITE_DE_SEGUNDOS`] ou quando o
+    /// microfone não abre — e o botão apaga junto, por [`Estado::fechar`].
     pub fn ouvir(&self, entrada: String) -> Result<(), String> {
         let mut em_curso = trava_estado(&self.captura);
-        if em_curso.is_some() {
+        if segura_o_botao(&*em_curso) {
             return Err(tr("erros.vozEscutaEmCurso", &[]));
         }
-        let estado = Arc::clone(&self.estado);
+        // Uma captura que acabou sozinha fica no lugar dela até alguém pedir o texto.
+        // Sem esta aposentadoria o conserto do botão trocaria a tela presa por uma
+        // recusa presa: `erros.vozEscutaEmCurso` para sempre, e sem caminho para o
+        // áudio abandonado. O join não espera nada — a thread já disse a última
+        // palavra — e o áudio vai fora, como no `descartar`.
+        if let Some(velha) = em_curso.take() {
+            let _ = velha.handle.join();
+            // Custa nada quando a captura acabou sozinha — a thread já fez o
+            // `fechar` — e é o que apaga o botão quando o join devolveu um panic.
+            self.estado.fechar();
+        }
+        self.estado.avisar(None);
+        // Acende ANTES de nascer a thread. Um microfone que não abre devolve na hora,
+        // e um `true` escrito depois do spawn podia chegar depois do `fechar` da
+        // thread — a mesma tela presa, por outra porta.
+        self.estado.ouvindo.store(true, Ordering::Relaxed);
+        let estado_thread = Arc::clone(&self.estado);
         let parar = Arc::new(AtomicBool::new(false));
+        let terminou = Arc::new(AtomicBool::new(false));
         let do_thread = Arc::clone(&parar);
+        let do_fim = Arc::clone(&terminou);
         let handle = std::thread::Builder::new()
             .name("aether-escuta".to_string())
-            .spawn(move || capturar(do_thread, estado, entrada))
-            .map_err(|e| tr("erros.vozSemThread", &[("detalhe", &e.to_string())]))?;
-        *em_curso = Some(Captura { parar, handle });
-        self.estado.avisar(None);
-        self.estado.ouvindo.store(true, Ordering::Relaxed);
+            .spawn(move || capturar(do_thread, do_fim, estado_thread, entrada))
+            .map_err(|e| {
+                self.estado.fechar();
+                tr("erros.vozSemThread", &[("detalhe", &e.to_string())])
+            })?;
+        *em_curso = Some(Captura {
+            parar,
+            terminou,
+            handle,
+        });
         // O dedo que aperta o botão já é uso da voz: a folga conta daqui, não só
         // do texto que sair depois.
         self.relogio.tocar();
@@ -156,12 +214,12 @@ impl Escuta {
             .take()
             .ok_or_else(|| tr("erros.vozNaoOuvindo", &[]))?;
         captura.parar.store(true, Ordering::Relaxed);
-        let (amostras, taxa) = captura
-            .handle
-            .join()
-            .map_err(|_| tr("erros.vozCapturaNaoTerminou", &[]))?;
-        self.estado.ouvindo.store(false, Ordering::Relaxed);
-        self.estado.nivel.store(0, Ordering::Relaxed);
+        let saida = captura.handle.join();
+        // O ouvido fecha antes do `?`: uma thread que morreu no meio também parou de
+        // gravar, e um `ouvindo` verdadeiro sem ninguém atrás dele é a tela presa e a
+        // folga vetada — os dois defeitos que este arquivo conserta.
+        self.estado.fechar();
+        let (amostras, taxa) = saida.map_err(|_| tr("erros.vozCapturaNaoTerminou", &[]))?;
 
         if amostras.len() < (taxa as f32 * MENOS_QUE_UM_SILABO) as usize {
             // O motivo de haver pouco áudio é outro quando o microfone nem
@@ -251,8 +309,7 @@ impl Escuta {
         };
         captura.parar.store(true, Ordering::Relaxed);
         let _ = captura.handle.join();
-        self.estado.ouvindo.store(false, Ordering::Relaxed);
-        self.estado.nivel.store(0, Ordering::Relaxed);
+        self.estado.fechar();
     }
 
     /// Pega o reconhecedor da pasta, abrindo-o na primeira vez ou quando o
@@ -292,10 +349,30 @@ impl Escuta {
     }
 }
 
+/// A thread da escuta inteira: grava, fecha o ouvido e diz que acabou.
+///
+/// A envoltória existe porque o corpo tem quatro saídas de falha do dispositivo e o
+/// teto de [`LIMITE_DE_SEGUNDOS`], e todas terminavam sem escrever nada em `ouvindo`:
+/// a tela continuava dizendo «gravando» para sempre e o veto da folga ficava preso.
+/// Um caminho que alguém escrever depois desta função fecha o ouvido junto, sem
+/// precisar saber disto.
+fn capturar(
+    parar: Arc<AtomicBool>,
+    terminou: Arc<AtomicBool>,
+    estado: Arc<Estado>,
+    entrada: String,
+) -> (Vec<f32>, u32) {
+    let saida = gravar(parar, Arc::clone(&estado), entrada);
+    // O `fechar` antes do `terminou`: quem lê a última palavra lê o estado já fechado.
+    estado.fechar();
+    terminou.store(true, Ordering::Relaxed);
+    saida
+}
+
 /// Drena o microfone até o botão soltar ou o teto de tempo chegar, e devolve o
 /// que ouviu junto com a taxa em que ouviu. Roda na thread do botão: nada aqui
 /// toca o callback de áudio.
-fn capturar(parar: Arc<AtomicBool>, estado: Arc<Estado>, entrada: String) -> (Vec<f32>, u32) {
+fn gravar(parar: Arc<AtomicBool>, estado: Arc<Estado>, entrada: String) -> (Vec<f32>, u32) {
     let host = cpal::default_host();
     let device = match escolher_entrada(&host, &entrada) {
         Ok(device) => device,
@@ -393,11 +470,6 @@ fn capturar(parar: Arc<AtomicBool>, estado: Arc<Estado>, entrada: String) -> (Ve
     }
     coletado.truncate(teto);
     drop(stream);
-    // O microfone fechou aqui, seja pelo *Parar* seja pelo teto de 60 s: o que
-    // o medidor mostrou no último bloco não é o nível de agora, é o último que
-    // ele viu. Deixar esse valor na tela é o app continuar "gravando" com a
-    // barra congelada no meio de uma sílaba.
-    estado.nivel.store(0, Ordering::Relaxed);
     (coletado, taxa)
 }
 
@@ -493,7 +565,9 @@ fn montar_asr(sherpa: &Sherpa, dir: &Path, espec: &EspecVoz) -> Result<Opaco, St
 
 #[cfg(test)]
 mod testes {
-    use super::{nivel_de, pico, SEM_SINAL};
+    use super::{nivel_de, pico, Captura, Estado, segura_o_botao, SEM_SINAL};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     #[test]
     fn o_medidor_mostra_a_fala_na_meia_altura() {
@@ -515,5 +589,60 @@ mod testes {
         // O fundo de um microfone aberto também não é sinal; uma fala baixa é.
         assert!(pico(&vec![0.0005f32; 1_000]) < SEM_SINAL);
         assert!(pico(&vec![0.02f32; 1_000]) > SEM_SINAL);
+    }
+
+    /// Os dois campos caem juntos porque a tela lê os dois. Um «gravando» com a barra
+    /// em 0% é a mesma mentira que uma barra parada sem «gravando», e o `ouvindo` não
+    /// é enfeite: é o que o veto da folga lê, então deixá-lo aceso veta a folga da voz
+    /// para a vida do processo.
+    #[test]
+    fn fechar_apaga_o_botao_e_o_medidor_juntos() {
+        let estado = Estado::default();
+        estado.ouvindo.store(true, Ordering::Relaxed);
+        estado.nivel.store(nivel_de(0.5).to_bits(), Ordering::Relaxed);
+        assert!(estado.ouvindo.load(Ordering::Relaxed));
+        estado.fechar();
+        assert!(!estado.ouvindo.load(Ordering::Relaxed));
+        assert_eq!(estado.nivel.load(Ordering::Relaxed), 0);
+        // Fechar duas vezes não é erro: a thread fecha e o `transcrever` fecha depois.
+        estado.fechar();
+        assert!(!estado.ouvindo.load(Ordering::Relaxed));
+    }
+
+    /// O slot ocupado por uma thread que já acabou não segura o botão. Sem isto o
+    /// conserto do `ouvindo` trocaria a tela presa por uma recusa presa: o próximo
+    /// clique leria `erros.vozEscutaEmCurso` para sempre, e o áudio abandonado — até o
+    /// teto de um minuto — ficaria sem caminho para sair.
+    #[test]
+    fn uma_captura_que_acabou_nao_segura_o_botao() {
+        // Sem escuta nenhuma o botão está livre.
+        assert!(!segura_o_botao(&None));
+
+        let captura = |fim: Arc<AtomicBool>, handle| Captura {
+            parar: Arc::new(AtomicBool::new(false)),
+            terminou: fim,
+            handle,
+        };
+        // A thread viva segura o botão: é a recusa de sempre.
+        let viva = std::thread::spawn(|| (Vec::new(), 16_000));
+        assert!(segura_o_botao(&Some(captura(
+            Arc::new(AtomicBool::new(false)),
+            viva
+        ))));
+
+        // A thread que acabou não segura. O `terminou` é a última palavra dela,
+        // escrita antes de ela devolver — a mesma ordem da captura. O `join` não serve
+        // aqui porque ele consome o `JoinHandle`, e é o `JoinHandle` que o `Captura`
+        // guarda; o que se espera é a palavra da thread pelo canal.
+        let fim = Arc::new(AtomicBool::new(false));
+        let (avisei, escutei) = std::sync::mpsc::channel();
+        let dono = Arc::clone(&fim);
+        let acabou = std::thread::spawn(move || {
+            dono.store(true, Ordering::Relaxed);
+            let _ = avisei.send(());
+            (Vec::new(), 16_000)
+        });
+        escutei.recv().expect("a thread disse a última palavra");
+        assert!(!segura_o_botao(&Some(captura(fim, acabou))));
     }
 }

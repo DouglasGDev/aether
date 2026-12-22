@@ -599,6 +599,37 @@ fn ler_dispositivos(escolhida: &str) -> Dispositivos {
 mod testes {
     use super::*;
 
+    /// O corpo de `fn nome`, do `{` da assinatura até o `}` que fecha no mesmo nível.
+    ///
+    /// Vive no módulo e não dentro de um teste porque duas varreduras leem daqui — a
+    /// do descanso e a do ouvido — e duas cópias de uma agulha são duas agulhas que
+    /// podem divergir sem que nada perceba.
+    fn corpo(fonte: &str, assinatura: &str) -> String {
+        let inicio = fonte
+            .find(assinatura)
+            .unwrap_or_else(|| panic!("assinatura ausente: {assinatura}"));
+        let abre = fonte[inicio..]
+            .find('{')
+            .expect("o corpo de uma função abre com chave");
+        let mut nivel = 0usize;
+        let mut saida = String::new();
+        for ch in fonte[inicio + abre..].chars() {
+            match ch {
+                '{' => nivel += 1,
+                '}' => {
+                    nivel -= 1;
+                    if nivel == 0 {
+                        saida.push('}');
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            saida.push(ch);
+        }
+        saida
+    }
+
     /// Um motor aberto sem DLL nenhuma: a voz está desligada, mas nada disto
     /// quebra, e toda recusa chega com motivo.
     fn sem_dll() -> MotorVoz {
@@ -802,33 +833,6 @@ mod testes {
     /// `parar` e passaria numa asserção solta.
     #[test]
     fn o_descanso_da_voz_nao_corta_nenhum_som() {
-        /// O corpo de `fn nome`, do `{` da assinatura até o `}` que fecha no mesmo nível.
-        fn corpo(fonte: &str, assinatura: &str) -> String {
-            let inicio = fonte
-                .find(assinatura)
-                .unwrap_or_else(|| panic!("assinatura ausente: {assinatura}"));
-            let abre = fonte[inicio..]
-                .find('{')
-                .expect("o corpo de uma função abre com chave");
-            let mut nivel = 0usize;
-            let mut saida = String::new();
-            for ch in fonte[inicio + abre..].chars() {
-                match ch {
-                    '{' => nivel += 1,
-                    '}' => {
-                        nivel -= 1;
-                        if nivel == 0 {
-                            saida.push('}');
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                saida.push(ch);
-            }
-            saida
-        }
-
         let fala = include_str!("fala.rs");
         let escuta = include_str!("escuta.rs");
         let descanso_fala = corpo(fala, "pub fn descansar(&self) -> bool");
@@ -869,6 +873,70 @@ mod testes {
         assert!(
             descanso_fala.contains("acuse(dir, false)"),
             "o descanso da fala pediu o acuse com corte"
+        );
+    }
+
+    /// O ouvido fecha sozinho. A thread da captura acaba por conta própria — o teto de
+    /// 60 s de `LIMITE_DE_SEGUNDOS`, ou qualquer um dos quatro caminhos em que o
+    /// microfone não abre — e só `transcrever` e `descartar` escrevem `false` em
+    /// `ouvindo`. Os dois pedem um SEGUNDO toque, e a pessoa pode nunca dar: a tela
+    /// fica dizendo «gravando» para sempre com a barra em 0% e sem cartão de falha, e
+    /// o veto `self.falando() || self.ouvindo()` de `descansar_se_ocioso` fica
+    /// verdadeiro para a vida do processo — o que mata a folga da voz medida na parte
+    /// 30. É a boca que já faz isto certo: `fala.rs` fecha `falando` e `gerando` como
+    /// último ato da própria thread.
+    ///
+    /// Varredura, pelo motivo do descanso acima: sem DLL não há thread de captura nem
+    /// microfone, e o que se prova aqui é que os caminhos de saída fecham o estado —
+    /// inclusive o que ninguém chama.
+    #[test]
+    fn o_ouvido_se_fecha_sozinho() {
+        let escuta = include_str!("escuta.rs");
+        let capturar = corpo(escuta, "fn capturar(");
+        let ouvir = corpo(escuta, "pub fn ouvir(&self, entrada: String)");
+        println!(
+            "PROBE ouvido capturar={} chars ouvir={} chars",
+            capturar.len(),
+            ouvir.len()
+        );
+        // O piso da varredura: um recorte vazio passaria em qualquer `!contem` e
+        // também deixaria os índices abaixo apontarem para lugar nenhum.
+        assert!(
+            capturar.len() > 40 && ouvir.len() > 40,
+            "a varredura leu um corpo vazio"
+        );
+
+        // A thread fecha o ouvido ANTES de dizer que acabou: quem lê `terminou`
+        // também lê `ouvindo` já falso. Na ordem contrária, uma escuta aposentada pelo
+        // próximo clique herda um botão que ainda está aceso.
+        let fecha = capturar
+            .find("estado.fechar()")
+            .expect("a thread da captura não fecha o estado");
+        let terminou = capturar
+            .find("terminou.store(true")
+            .expect("a thread da captura não marca que acabou");
+        assert!(
+            fecha < terminou,
+            "o `terminou` foi acendido antes de o estado fechar"
+        );
+
+        // Quem chega depois não encontra uma escuta morta segurando o botão: sem isto
+        // o conserto troca a tela presa por uma recusa presa (`erros.vozEscutaEmCurso`).
+        assert!(
+            ouvir.contains("segura_o_botao("),
+            "ouvir recusa uma escuta que já acabou sozinha"
+        );
+
+        // O botão acende ANTES de nascer a thread. Um microfone que não abre devolve na
+        // hora, e um `true` escrito depois do spawn pode chegar depois do `fechar` da
+        // thread — a mesma tela presa, por outra porta.
+        let acende = ouvir
+            .find(".store(true")
+            .expect("ouvir não acende o botão");
+        let nasce = ouvir.find("spawn(").expect("ouvir não nasce thread");
+        assert!(
+            acende < nasce,
+            "o botão acende depois de a thread nascer, e a thread pode fechar antes"
         );
     }
 
