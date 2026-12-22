@@ -3469,6 +3469,70 @@ pub fn memoria_aquecer(state: State<'_, AppState>) {
     });
 }
 
+/// Adianta a carga dos pesos do modelo de conversa para o tempo que a pessoa leva
+/// digitando o pedido. É o acordo que `memoria_aquecer` já tem com o codificador, aplicado
+/// ao motor: a folga da casa devolve a placa quando ninguém procura os pesos, e o preço de
+/// tê-la devolvido aparece no primeiro envio — medido nesta máquina, 15 483 ms para
+/// levantar um 9B e 18 239 ms para responder uma palavra depois do descanso. Digitar é o
+/// intervalo que existe de sobra entre a intenção e o clique, e escondê-lo atrás dele é o
+/// que faz a folga sair de graça.
+///
+/// As recusas têm motivo cada. Um serviço cadastrado responde pela rede e um plugin de
+/// agente responde pelo próprio binário: nenhum peso entra na placa, e adiantar uma carga de
+/// gigabytes para um turno que não a usa é pagar pelo desperdício. É a mesma conta que
+/// `run_chat_turn` faz no seu `na_placa` — se a rota de lá mudar, esta muda junto. O modelo é
+/// o que a ponte serviria, `ponte::modelo_da`: o fixado do dono resolvido em ficha, não uma
+/// segunda opinião sobre a rota: sem modelo fixado e sem nada na placa a ponte não escolhe (quem escolhe é o
+/// roteador, dentro do turno), e um codificador, um id fora do catálogo ou uns pesos pela
+/// metade não têm o que adiantar — é o turno que diz isso à pessoa. E turno em curso é a
+/// placa trabalhando: a pessoa digita a resposta seguinte enquanto o modelo ainda escreve a
+/// anterior, e o direito volta quando o turno acaba.
+///
+/// Um Enviar que chegue no meio da carga espera o motor terminar, e é o turno quem espera,
+/// na thread de bloqueio — pela mesma carga que ele mesmo faria: os dois partem do modelo
+/// fixado em `geracao.json` e da mesma conferência de pesos inteiros, a tecla por
+/// `ponte::modelo_da` e o turno pelo seu próprio ramo (`commands.rs`, no `fixo` não vazio),
+/// então os pesos que ela levanta são os que ele usaria. Mudou o fixado entre a
+/// tecla e o clique, o turno troca os pesos depois, que é o que ele faria de qualquer jeito.
+///
+/// Assíncrono, e por contrato: a carga de gigabytes não pode correr na thread que desenha
+/// — `contrato.rs::nenhum_comando_sincrono_espera_o_motor` nomeia este comando se a palavra
+/// `async` sair daqui. O erro morre dentro da carga de propósito, como em `memoria_aquecer`:
+/// aquecer é adiantar um trabalho que o turno faria igual, e uma casa sem os pesos inteiros
+/// diz isso pela tela de modelos e pelo turno, não estourando na tecla de quem digita. Por
+/// isso a resposta é sempre `Ok`: recusa não é falha, e a tecla não tem o que reportar.
+#[tauri::command]
+pub async fn motor_aquecer(state: State<'_, AppState>) -> Result<(), String> {
+    let cadastro = crate::ai::provedores::arquivo()
+        .map(|c| crate::ai::provedores::carregar(&c).0)
+        .unwrap_or_default();
+    let na_placa = match cadastro.escolha() {
+        // O cliente abre e a resposta vem de fora: nenhum peso entra na placa.
+        Fonte::Remoto(_) => false,
+        // O plugin de agente recebe o prompt renderizado e devolve pelo stdout. A varredura
+        // do diretório de plugins só acontece aqui, no braço que ela decide.
+        Fonte::Local => crate::plugins::buscar(&cadastro.ativo).is_none(),
+        // A rota do `opencode` carrega o motor antes de o filho falar, mesmo no braço grátis:
+        // é dele que vêm o template, a janela e o tokenizer do turno.
+        Fonte::Opencode => true,
+    };
+    if !na_placa {
+        return Ok(());
+    }
+    let ai = Arc::clone(&state.ai);
+    let Some(spec) = ponte::modelo_da(&ai) else {
+        return Ok(());
+    };
+    if !ai.tomar_aquecimento(spec.id) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = ai.preload(spec);
+        ai.devolver_aquecimento();
+    });
+    Ok(())
+}
+
 /// Busca direta do usuário para a memória, sem passar pelo modelo: o mesmo `k`,
 /// o mesmo piso e a mesma política de pastas da ferramenta. A primeira busca
 /// carrega o codificador, por isso não roda na thread do comando.

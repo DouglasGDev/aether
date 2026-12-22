@@ -346,6 +346,9 @@ export const api = {
   memoriaBuscar: (consulta: string, trechos: number) =>
     invoke<RespostaMemoria>("memoria_buscar", { consulta, trechos }),
   memoriaAquecer: () => invoke<void>("memoria_aquecer"),
+  /// A primeira tecla adianta também os pesos do conversa, não só os do codificador:
+  /// o `void` não espera a carga, e o núcleo recusa quando não há o que adiantar.
+  motorAquecer: () => invoke<void>("motor_aquecer"),
   /// A base de conhecimento: o censo da pasta `base/`, o que o índice lembra dela
   /// e as três mãos que mexem nela. Cada número dos retornos foi lido no disco ou
   /// no índice durante a própria chamada, então a tela não soma nada por conta.

@@ -294,7 +294,11 @@ fn id_servido(ai: &AiRuntime) -> Option<String> {
 /// diferentes de recusar e a recusa nomeada é o que o dono lê na tela: um id fora do
 /// catálogo, um codificador (que nunca foi treinado para responder nada) e um
 /// modelo com os pesos pela metade são três faltas diferentes.
-fn modelo_da(ai: &AiRuntime) -> Option<&'static catalog::ModelSpec> {
+///
+/// `pub(crate)` porque a tecla que adianta a carga pergunta a mesma coisa que o turno
+/// pergunta. Duas contas do «qual modelo a placa vai servir» são duas respostas quando
+/// elas divergem — e divergir é o que acontece num `geracao.json` editado à mão.
+pub(crate) fn modelo_da(ai: &AiRuntime) -> Option<&'static catalog::ModelSpec> {
     let spec = catalog::find_conversa(&id_servido(ai)?);
     spec.filter(|spec| catalog::status(&ai.models_root, spec).complete)
 }

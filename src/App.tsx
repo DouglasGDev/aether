@@ -202,16 +202,19 @@ export default function App() {
   const [query, setQuery] = useState("");
   /// Sobe a cada Ctrl+Alt+I do editor: a barra de pedido pega o foco.
   const [focoPedido, setFocoPedido] = useState(0);
-  /// Os pesos do codificador da memória levam ~3 s para levantar, e o primeiro
-  /// pedido da sessão pagava isso antes da primeira peça da tela. A primeira tecla
-  /// adianta a carga para o tempo de digitar; apagar o campo rearma, e o núcleo
-  /// recusa um segundo aquecimento enquanto há um em curso ou um turno na placa.
+  /// Os pesos do codificador da memória levam ~3 s para levantar, e os do modelo de
+  /// conversa levam muito mais: 15 483 ms para um 9B na placa desta máquina, e o primeiro
+  /// turno depois de a folga devolvê-la respondeu uma palavra em 18 239 ms. A primeira
+  /// tecla adianta as duas cargas para o tempo de digitar; apagar o campo rearma, e o
+  /// núcleo recusa o que não é trabalho adiantável — aquecimento em curso, turno na
+  /// placa, ou uma fonte que responde de fora.
   const aquecido = useRef(false);
   const digitarPedido = useCallback((texto: string) => {
     setQuery(texto);
     if (texto.trim() !== "" && !aquecido.current) {
       aquecido.current = true;
       void api.memoriaAquecer();
+      void api.motorAquecer();
     }
   }, []);
   // Campo vazio por qualquer caminho — envio, atalho, apagar na mão — devolve a

@@ -473,6 +473,7 @@ pub fn run() {
             commands::rag_apagar,
             commands::memoria_buscar,
             commands::memoria_aquecer,
+            commands::motor_aquecer,
             commands::base_estado,
             commands::base_listar,
             commands::base_escrever,

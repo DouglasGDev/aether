@@ -266,6 +266,10 @@ pub struct AiRuntime {
     /// com o motor segura exatamente esta trava, e o carimbo é o último instante de uso
     /// que a casa conhece. Zero é «esta execução nunca carregou um modelo».
     usado_em: AtomicU64,
+    /// Um direito de aquecer tomado por [`Self::tomar_aquecimento`]. Separado do
+    /// carimbo de propósito: `usado_em` diz quando os pesos foram tocados pela última
+    /// vez, isto diz se alguém já está levantando-os agora.
+    aquecendo: AtomicBool,
     /// Separado do motor: o turno segura `loaded` durante a geração inteira, e a
     /// UI precisa ler o nome do modelo nesse meio tempo para mostrar o card.
     loaded_id: Mutex<Option<String>>,
@@ -489,6 +493,7 @@ impl AiRuntime {
             janela: Mutex::new(None),
             loaded: Mutex::new(None),
             usado_em: AtomicU64::new(0),
+            aquecendo: AtomicBool::new(false),
             loaded_id: Mutex::new(None),
             history: Mutex::new(Vec::new()),
             resumo: Mutex::new(None),
@@ -1253,6 +1258,34 @@ impl AiRuntime {
         // mentira que `solta_motor` já recusa para o «descarregar» da tela.
         *trava_estado(&self.aplicados) = Vec::new();
         true
+    }
+
+    /// Toma o direito de adiantar a carga dos pesos para o tempo de digitar. A folga da
+    /// casa devolve a placa; isto é o que faz a pessoa não pagar por tê-la devolvido:
+    /// medido nesta máquina, 15 483 ms para levantar um 9B e 18 239 ms no primeiro turno
+    /// depois do descanso — tempo que existe de sobra entre a primeira tecla e o Enviar.
+    ///
+    /// Devolve `false` e não toca em nada quando não há o que adiantar: turno em curso
+    /// (gerar é o trabalho da vez, e uma tecla não empresta a placa que está gerando), os
+    /// pesos daquele modelo já de pé, ou alguém aquecendo agora. É o carimbo, não o
+    /// trabalho: quem leva o `true` devolve com [`Self::devolver_aquecimento`] no fim da
+    /// carga, senão a casa nunca mais tenta.
+    ///
+    /// A olhada é por id, não «há algum motor»: fixar outro modelo em `geracao.json` troca
+    /// os pesos no turno seguinte de qualquer jeito, e adiantar essa troca é trabalho
+    /// adiantável. Toda recusa acontece antes da tomada do direito — uma tecla que não tem
+    /// o que fazer não pode fechar a porta para as seguintes.
+    pub fn tomar_aquecimento(&self, id: &str) -> bool {
+        !self.is_busy()
+            && self.loaded_id().as_deref() != Some(id)
+            && !self.aquecendo.swap(true, Ordering::AcqRel)
+    }
+
+    /// Devolve o direito tomado por [`Self::tomar_aquecimento`]. Sem isto, uma carga que
+    /// falhou — arquivo pela metade, placa que recusou — deixaria a casa sem nunca mais
+    /// tentar adiantar nada.
+    pub fn devolver_aquecimento(&self) {
+        self.aquecendo.store(false, Ordering::Release);
     }
 }
 
@@ -2227,6 +2260,83 @@ mod tests {
             !ai.descansar_se_ocioso(FOLGA_MOTOR),
             "sem motor na mão a folga recém-empurrada ainda é cedo"
         );
+    }
+
+    /// A tecla não adianta trabalho que a placa já fez. É o que permite chamar
+    /// `motor_aquecer` na primeira tecla de todo rascunho sem transformar digitar em fila
+    /// de carga: com os pesos do modelo pedido de pé, a resposta é «não», e o direito tem
+    /// de voltar intacto para a tecla que um dia tiver.
+    #[test]
+    fn os_pesos_vivos_nao_tem_o_que_adiantar() {
+        let ai = runtime_de_teste("aquecer-vivo");
+        assert!(
+            ai.tomar_aquecimento("ornith-9b"),
+            "casa sem pesos tem o que adiantar"
+        );
+        ai.devolver_aquecimento();
+
+        *trava_estado(&ai.loaded_id) = Some("ornith-9b".to_string());
+        assert!(
+            !ai.tomar_aquecimento("ornith-9b"),
+            "os pesos pedidos já estão de pé: a tecla tomou uma segunda carga por cima"
+        );
+        assert!(
+            ai.tomar_aquecimento("ornith-35b"),
+            "modelo diferente na placa é troca que o turno vai pagar igual, e adiantá-la é o trabalho da tecla"
+        );
+        assert!(
+            !ai.tomar_aquecimento("outro-7b"),
+            "quem aquece agora não é interrompido por outra tecla"
+        );
+        ai.devolver_aquecimento();
+        assert!(
+            ai.tomar_aquecimento("ornith-35b"),
+            "a recusa de cima deixou o direito tomado na mão de ninguém"
+        );
+        ai.devolver_aquecimento();
+    }
+
+    /// Um adiantamento por vez, e por modelo: a placa é uma, e duas cargas em fila não
+    /// são duas respostas mais rápidas — a segunda troca os pesos que a primeira acabou
+    /// de pôr. O direito devolvido autoriza nova tentativa, porque uma carga que falhou
+    /// não pode fechar a porta para sempre.
+    #[test]
+    fn um_adiantamento_por_vez() {
+        let ai = runtime_de_teste("aquecer-fila");
+        assert!(ai.tomar_aquecimento("ornith-9b"), "a primeira tecla leva o direito");
+        assert!(
+            !ai.tomar_aquecimento("ornith-9b"),
+            "dois direitos tomados são duas cargas pelo mesmo modelo"
+        );
+        assert!(
+            !ai.tomar_aquecimento("outro-9b"),
+            "o direito é da placa, não do id: noutro modelo também não há segunda carga"
+        );
+        ai.devolver_aquecimento();
+        assert!(
+            ai.tomar_aquecimento("ornith-9b"),
+            "findo o trabalho, a próxima tecla pode tentar de novo"
+        );
+        ai.devolver_aquecimento();
+    }
+
+    /// Turno em curso é a placa trabalhando. A tecla passa a vez em vez de pôr uma carga
+    /// atrás da geração — que é exatamente o prejuízo que ela veio evitar, porque a
+    /// pessoa digita a resposta seguinte enquanto o modelo ainda escreve a anterior.
+    #[test]
+    fn o_turno_em_curso_nao_empresta_a_placa_para_adiantar() {
+        let ai = runtime_de_teste("aquecer-turno");
+        let reserva = ai.reservar().expect("a casa livre aceita a reserva");
+        assert!(
+            !ai.tomar_aquecimento("ornith-9b"),
+            "com turno em curso a tecla tomou o direito de carregar por cima da geração"
+        );
+        drop(reserva);
+        assert!(
+            ai.tomar_aquecimento("ornith-9b"),
+            "findo o turno, a tecla seguinte vale de novo"
+        );
+        ai.devolver_aquecimento();
     }
 
 

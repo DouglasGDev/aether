@@ -5039,3 +5039,240 @@ vista só por construção; recusa por placa, por modelo ausente e por prazo est
 o Parar no braço do serviço cadastrado; a decisão de produto sobre perder o pedido parado quando a caixa já
 tem texto; e `%APPDATA%/ai.aether.core/ide.json` apontando para um projeto temporário de teste com um
 `ide.json.sondbak` ao lado.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 28: a tecla adianta a carga dos pesos para o tempo de digitar (medido 2026-12-21)
+
+O item (2) do alegado da parte 27 é o preço que esta fatia paga: «**Colar e enviar** depois do descanso paga a
+recarga inteira: foi exatamente o braço [C], 18 239 ms para uma palavra; a folga do codificador tinha a
+digitação para se esconder, esta não tem». A folga de dez minutos sai de graça quando há um intervalo entre a
+intenção e o clique; quando o clique vem no mesmo tique da tecla, o intervalo não existe e a pessoa paga a
+carga acordada. Esta fatia não encurta nada: levantar um 9B continua custando 15 483 ms. Ela muda **em que
+janela** os 15 483 ms acontecem — atrás do tempo de escrever uma frase, onde a casa já tem o acordo do
+codificador (`memoria_aquecer`, parte 25) e onde ninguém está esperando.
+
+### A régua
+
+Duas réguas, nenhuma linha de sonda dentro do código, e as mesmas três falas do produto da parte 27:
+`.model-acelerador` (`ModelManager.tsx:274`), `.model-alojamento` (`:288`) e `div.model-variant.loaded`
+(`:518`) são os espelhos que `descansar_se_ocioso` derruba, e `ai.loaded_id()` (`commands.rs:1198`) é o que
+alimenta a fileira `Em uso`.
+
+- `scratch/amo_vram.ps1`, agora com intervalo de **6 s** e não 12: a pergunta é se a placa sobe *antes* do
+  clique, e a janela entre a tecla e o Enviar é de segundos.
+- `scratch/_llm_adiantar.mjs`, três braços pela janela real: `tecla` (tecla, espera a fileira, envia,
+  descansa, repete), `paste` (valor e clique no mesmo tique) e `sozinho` (tecla e nada mais).
+
+A primeira subida perdeu o turno no meio, e os três defeitos eram da régua — registrados porque cada um deles
+produziria um número falso, não um número ausente. (a) A casca julgava a janela pronta pelo alvo CDP, que
+existe com a página ainda em `about:blank`; entrou `escolha()`, que rejeita título `about:blank`, e
+`montar()`, que espera os três controles que a régua vai tocar (`.app-menu button`, `input.intent-input`,
+`button.chats-nova`). (b) `cmd` sem prazo: socket morto fazia o node sair com *unsettled top-level await* sem
+dizer nada; entrou prazo de 12 s por comando, contador de quedas e reabertura na leitura seguinte. (c) A retry
+relia sem reabrir a engrenagem, e uma engrenagem que fechou entre duas leituras produz `aberto: falso` para
+sempre — foi assim que o baseline se perdeu, não porque a placa estivesse vazia; `ler(n)` reabre a cada
+tentativa. `scratch/_olha_menu.mjs` não mede nada: despeja o DOM da janela antes e depois do toque na
+engrenagem e foi o que provou que os seletores estavam certos.
+
+Estado da máquina: `visao.json` com `ativo: "opencode"` e `geracao.json` com
+`modelo: ornith-1.5-9b-Q4_K_M`, `contexto: 65536`, `maxTokens: 900`, `pensamento: false` — a placa é uma RX
+9060 XT. Dizer isto importa para a comparação: os 18 239 ms da parte 27 foram lidos com `ativo: "local"`,
+então o braço frio desta passagem é re-medido aqui, no mesmo cadastro, e não subtraído do de lá.
+
+### A mudança
+
+`motor_aquecer` (`commands.rs:3505`, nesta revisão), chamado pela primeira tecla de um rascunho (`App.tsx:212`, ao lado do
+`memoriaAquecer()` que já existia, sob o mesmo `ref` de rearme), com `motorAquecer()` na ponte (`api.ts:351`)
+e o comando registrado (`lib.rs:476`). As três decisões de projeto:
+
+- **uma conta de rota só**. O comando pergunta as mesmas coisas que o turno pergunta: `na_placa` espelha o
+  predicado de `run_chat_turn` (`commands.rs:2418` — remoto não tem peso na placa, local com plugin ativo
+  também não, a rota `opencode` tem *inclusive* no braço grátis, porque é do motor local que vêm o template,
+  a janela e o tokenizer), e o modelo é `ponte::modelo_da` (`ponte.rs:301`, promovido de privado a
+  `pub(crate)`). Dizer «a mesma conta» com precisão: o turno resolve o fixado no seu próprio ramo
+  (`commands.rs:2601`, `catalog::find` + `status(...).complete`), e a tecla resolve por `modelo_da`, que parte
+  do MESMO `geracao.json.modelo` (`id_servido`, `ponte.rs:288`) com a MESMA conferência de completude. Promover
+  a função em vez de copiar a regra é o que impede as duas de divergirem num cadastro editado à mão. Quando
+  nada está fixado a ponte não opina — o roteador escolhe dentro do turno — e a tecla se abstém.
+- **o direito é do núcleo, não da tecla**: `tomar_aquecimento(id)` (`state.rs:1278`) é uma conjunção de três
+  guardas — turno em curso não empresta a placa, os pesos daquele id já de pé não têm o que adiantar, um
+  aquecimento por vez (`aquecendo: AtomicBool`, `state.rs:272`) — e `devolver_aquecimento` (`:1287`) é chamado
+  no fim da carga, porque uma carga que falhou não pode fechar a porta para as seguintes. Toda recusa acontece
+  antes da tomada do direito.
+- **recusa não é falha**: a resposta é sempre `Ok`. O erro morre dentro da carga, como em `memoria_aquecer`;
+  uma casa sem os pesos inteiros diz isso pela tela de modelos e pelo turno, não estourando na tecla de quem
+  digita.
+
+### Medido ao vivo
+
+**Braço `tecla`** (`scratch/_llm28_tecla.log` com `scratch/_vram28_tecla.log`, janela nova, placa no chão):
+baseline 21:59:21 com `emUso: []`, `acelerador: null` e `aether=0 MiB` na placa às 21:59:25 · primeira tecla
+21:59:24 (36 caracteres no campo) · **21:59:38 a fileira `Em uso` está de pé sem nenhum clique**, 14 110 ms
+depois da tecla, com «GPU Vulkan0» e «5,4 GiB de pesos, 2 GiB de cache e 52,3 MiB de estado recorrente
+inteiros na placa» · a placa saiu de 0 para **8 224 MiB** entre 21:59:25 e 21:59:33, antes do Enviar · enviado
+21:59:43, 19 s depois da tecla · **resposta «certo» em 8 056 ms** com `ocupado: falso` e `agentes: 1`. O braço
+`sozinho` reproduziu o aquecimento 22 min depois: tecla 22:21:35, fileira vista 22:21:49. Os dois números são
+**tetos, não cronometragem fina**: cada leitura da régua abre a engrenagem, espera o painel, lê e fecha (~4 s),
+e o turno é lido em sondas de 2 s — o que a régua garante é que a fileira estava de pé *antes* do clique e que
+o turno respondeu depois, com a resolução de um respiro.
+
+Os dois braços seguintes da régua naquela MESMA janela — a folga derrubando o que a tecla levantou, e a tecla
+de pé na casa que acabou de soltar a placa — não foram lidos: a janela saiu do ar ~60 s depois de o turno
+responder, causa desconhecida e escrita no alegado. Foi preciso subir outra instância e dividi-los em dois
+braços próprios, `sozinho` e `paste`, corridos às 22:21 e às 22:34 e lidos abaixo. O que a régua perdeu foi o
+par na mesma sessão, não a metade: cada uma delas está medida, só não encadeada.
+
+**Braço `sozinho`** — tecla e nada mais (`scratch/_llm28_sozinho.log` com `scratch/_vram28_sozinho.log`). É a
+metade que a tecla tem de pagar, porque adiantar não pode virar prender: baseline 22:21:32 sem chip e sem
+fileira · tecla 22:21:35 · fileira `Em uso` vista 22:21:49 (14 107 ms) com «GPU Vulkan0» e os mesmos
+«5,4 GiB de pesos, 2 GiB de cache e 52,3 MiB de estado recorrente inteiros na placa» · **nenhum Enviar
+aconteceu**, e o campo ainda tinha os mesmos 36 caracteres no fim da régua. A placa ficou em 7 546,5 MiB de pé
+e **cai a 39,8 MiB entre 22:31:49 e 22:31:57 — 7 506,7 MiB devolvidos**, o mesmo assoalho das partes 26 e 27,
+no instante que o carimbo do `acquire` do aquecimento (~22:21:5x) mais `FOLGA_MOTOR` de 600 s com o tick de
+30 s prediz. Gerenciador reaberto duas vezes depois (22:33:53 e 22:33:57): `acelerador: null`,
+`alojamento: null`, `emUso: []`. A placa que a tecla levantou volta para a casa sozinha.
+
+**Braço `paste`** — valor e clique no mesmo tique, na MESMA janela do braço `sozinho`, já com a placa no chão
+(`scratch/_llm28_paste2.log`): baseline 22:34:46 sem fileira · 22:34:49 os 36 caracteres entram e o Enviar é
+clicado no mesmo ciclo · **«certo» em 18 075 ms**, e o chip só aparece na leitura de 22:35:10, depois do turno.
+Contra os **8 056 ms** do braço `tecla` — mesma árvore, mesmo `ativo: "opencode"`, mesmo modelo, mesma
+resposta: **10,0 s de diferença, que é exatamente a carga**. O número frio confere com a parte 27 (18 239 ms
+com `ativo: "local"`), o que quer dizer que a comparação entre as duas passagens não foi quebrada pela config.
+A curva de VRAM deste braço não foi lida — o amostrador não subiu nesta corrida e não refiz a medida só por
+isto; o que sustenta a frase é o DOM: `emUso: []` antes do clique, o chip depois do turno.
+
+Duas contas que a régua NÃO cronometra fino e que precisam ficar escritas como são: cada leitura do painel
+abre a engrenagem, espera o card, lê e fecha (~4 s), e o turno é lido em sondas de 2 s. Os 8 056 ms e os
+18 075 ms têm, cada um, uns 2 s de folga — a diferença entre eles (10 s) sobrevive a esse ruído, a precisão de
+cada número, não.
+
+### Gates
+
+- `cargo test --lib`: **1586 passed, 0 failed, 35 ignored** — três testes novos em `state.rs`
+  (`os_pesos_vivos_nao_tem_o_que_adiantar` `:2270`, `um_adiantamento_por_vez` `:2304`,
+  `o_turno_em_curso_nao_empresta_a_placa_para_adiantar` `:2327`) sobre os 1583 da parte 27. A corrida de
+  confirmação, depois de todas as mutações restauradas, está em `scratch/_28_gates_final.log`: os mesmos
+  1586 em 10,98 s e o `cargo check --all-targets` logo abaixo com zero linha de `warning`.
+- `cargo check --all-targets`: **0 warnings**. `tsc --noEmit`: limpo. `npm run build`: chunk de entrada
+  **121 214 B** dos 160 000 do teto — a frente mudou nesta fatia (`App.tsx` e `api.ts`), e os 53 B sobre os
+  121 161 B da parte 27 são a chamada e o comentário. Reconfirmado no fim da passagem, com a árvore já
+  restaurada das baterias.
+- O vermelho não foi procurado depois de verde: ele veio primeiro e veio do contrato.
+  `scratch/_28_vermelho.log` tem `motor_aquecer` escrito síncrono — como `memoria_aquecer` é — e o guarda
+  nomeando `commands.rs:3492 → pub fn motor_aquecer(state: State<'_, AppState>) {` com
+  `PROBE blocos=179 citando=6`, antes de qualquer teste de unidade correr. Assíncrono foi consequência, não
+  escolha de estilo.
+- Bateria J (`scratch/_mut28.py`) — os dois sentidos da agulha nova, na mesma árvore: **J1** síncrono com a
+  agulha no lugar → vermelho nomeando o comando na lista de síncronos; **J2** o MESMO síncrono com `preload(`
+  trocada por `proload(` → vermelho no piso de blocos que citam o motor e não na lista, porque sem a agulha o
+  guarda não vê o comando; **J3** `acquire(` trocada por `aquire(` → o mesmo piso segura sozinho. A primeira
+  corrida (`scratch/_28_bateriaJ2.log`) proviu os três vermelhos mas não deixou ler as contagens: o piso de
+  `citando` tinha número fixo na mensagem («mediu 6 blocos»), que é texto meu, não leitura da varredura. A
+  assersão passou a imprimir `esperando_dentro` e `inicio.len()` e a bateria foi re-corrida inteira
+  (`scratch/_28_bateriaJ3.log`): **J1** `panicked at contrato.rs:… 1 comando(s) síncrono(s) …
+  commands.rs:3505 → pub fn motor_aquecer(…`; **J2** «a varredura achou **4** blocos que citam o motor em
+  **179** comandos lidos» com `sincronos=[]`; **J3** «**3** blocos em 179». Os três com `restaurado=True`, e os
+  números batem com as corridas de sonda da mesma árvore (`scratch/_28_i7.log`: `citando=4 sincronos=[]`;
+  `scratch/_28_i8.log`: `citando=6 sincronos=[]`).
+- Uma lição de custo, escrita porque ela se pagou duas vezes nesta fatia: **linha de função não cabe em prosa**.
+  `motor_aquecer` estava em `commands.rs:3503` quando a folha foi escrita e caiu em `:3505` depois de eu
+  consertar duas frases do próprio comentário — a régua de mutação continuou nomeando a função certa, porque é
+  o nome que o guarda garante, e só a frase do documento ficou falsa. `contrato.rs` hoje descreve o comando por
+  nome, sem número.
+- Bateria K (`scratch/_mut28k.py`, `scratch/_28_bateriaK2.log`) — desarma UMA das três guardas de
+  `tomar_aquecimento` por vez, e espera que caia exatamente o teste daquela guarda: `!self.is_busy()` → `true`
+  mata `o_turno_em_curso_nao_empresta_a_placa_para_adiantar` (assert em `state.rs:2330`);
+  `self.loaded_id().as_deref() != Some(id)` → `true` mata `os_pesos_vivos_nao_tem_o_que_adiantar` (`:2279`);
+  `!self.aquecendo.swap(true, AcqRel)` → `true` mata `um_adiantamento_por_vez` (`:2307`). Três casos, três
+  vermelhos, cada um no seu teste e em nenhum outro, `saida=101` e `restaurado=True` byte por byte nos três.
+  A primeira tentativa (`scratch/_28_bateriaK.log`) não correu: a agulha de K1, `!self.is_busy()`, aparece duas
+  vezes no arquivo e o runner recusou o caso em vez de trocar a linha errada — a conjunção nova teve de ser
+  agulhada junto com a assinatura da função para ficar única. Uma mutação que passa despercebida é pior que
+  nenhuma, e é isto que a contagem de ocorrências antes de escrever guarda. A bateria rodou com a árvore de
+  depuração derrubada, porque `tauri dev` vigia `src-tauri/` e reiniciaria o aplicativo no meio da medida.
+
+- **As duas conversas-sonda saíram pelo caminho do produto**: `scratch/_varre_conversas.mjs responda`
+  (`scratch/_28_limpa.log`) acha a fileira pelo título, arma o lixo e confirma o visto, e é `conversa_apagar`
+  quem tira o arquivo e a entrada do índice juntos — raspar o JSON deixaria fileira órfã e trecho morto no
+  índice de memória. Antes: duas fileiras «responda apenas com a palavra: certo / 3 mensagens» (21:59 e 22:35).
+  Depois: `[]` na barra lateral, e no disco só `indice.json` com 38 B e `{"ativa": null, "conversas": []}`.
+- **Isto deixa a máquina sem conversa nenhuma**, e não foi a limpeza que esvaziou: a conversa da pessoa já não
+  estava aqui quando a régua começou — está escrito no alegado, com o que foi conferido. Antes de qualquer
+  toque, a pasta `%APPDATA%\ai.aether.core\conversas` inteira foi copiada para
+  `scratch/_conversas_antes_da_limpesa/`, então as duas sondas ainda podem ser relidas ou repostas.
+- `visao.json` lido no fim do lote: `ativo=opencode` — a config com que a parte 27 fechou não foi mexida, e o
+  `geracao.json` tem o mesmo carimbo de 21:05:01 que o «Usar» da parte 27 deixou: o `ornith-1.5-9b-Q4_K_M` de
+  sempre, `contexto: 65536`, `maxTokens: 900`, `pensamento: false`.
+- **Corte por PID, não por `kill` do wrapper**: `taskkill /PID <npm> /T /F` na raiz da árvore de depuração
+  derrubou os 16 processos da cadeia (npm → `tauri.js` → `npm run dev` → vite → cargo → aether → webview), e
+  `scratch/_confere_portas.ps1` prova o chão: **`aether=0 webview=0 devnode=0 p5173=0 p9333=0`** no instante do
+  corte. A janela da pessoa voltou depois, desanexada e SEM a variável de depuração, e a mesma sonda lê
+  `aether=1 webview=6 devnode=3 cargo_lote=2 p5173=1 p9333=0` — a porta 9333 continua fechada, que é o que
+  importa; o `devnode`/`p5173` vivos são o aplicativo do jeito que ele roda nesta máquina.
+- **O que NÃO é meu e ficou em paz**: a primeira versão da sonda contava `Get-Process cargo` pelo nome e dava
+  «cargo=4» depois de um corte limpo — os quatro eram `cargo run/test --locked -p aether-ide`, de OUTRA árvore
+  nesta máquina que este lote nunca toca (e o número deles muda sozinho entre duas leituras: quatro, depois
+  dois, depois quatro). A sonda agora separa os dois lados (`cargo_aether_ide=… (nao tocado)`) justamente para
+  que um «cargo=4» solto não vire caça a processo alheio. As janelas `powershell.exe` vivas são
+  `C:\projeto-ambicioso\terminal-aurora.ps1`, projeto de fora. Nenhum `amo_vram.ps1` sobreviveu às corridas.
+- Nenhuma linha de `locales/` foi tocada nesta fatia e nenhum texto novo de interface: o que mudou na frente é
+  uma chamada, dois comentários e três palavras no comentário da tecla.
+
+### ALEGADO, não medido
+
+**(1) O Enviar no meio da carga.** Que o turno espere a carga terminar é lido do código — `acquire`
+(`state.rs:1089`) toma o mutex do motor e o `run_chat_turn` corre na thread de bloqueio —, e a régua sempre
+esperou a fileira aparecer antes de clicar. Nenhum clique foi dado durante os ~14 s desta máquina. **(2) Mudar
+o modelo fixado entre a tecla e o clique**: os dois relêem o `geracao.json` no seu momento — a tecla por
+`ponte::modelo_da`, o turno pelo próprio ramo do `fixo` (`commands.rs:2601`) — e o turno troca os pesos
+depois; construção, não corrida. **(3) As recusas uma por uma na janela** — resposta por rede, plugin
+de agente ativo por baixo da fonte local, `geracao.json` sem modelo fixado, placa nas mãos de um turno em
+curso: só a última tem teste de unidade, e nenhuma foi vista ao vivo; o que a régua exerceu foi o caminho que
+aceita. **(4) A tecla que adianta uma carga que nunca vira turno** ficou dez minutos com 7 546,5 MiB de pé e o
+braço `sozinho` mediu que ela VOLTA; o que acontece se outra coisa pedir a placa nesse intervalo (um agente, o
+codificador, um modelo diferente) não foi corrido. **(5) Duas janelas sobre um `AiRuntime`**, carreado da
+parte 27: o que a segunda vê enquanto a primeira aquece continua por conferir. **(6) Os 10 min de folga são
+julgamento**, herdados: nenhuma volta de placa do mundo real ditou o número.
+
+Duas coisas desta noite ficam escritas sem explicação, e é melhor ficarem aqui do que desaparecerem:
+
+- **A janela do braço `tecla` saiu do ar ~60 s depois de o turno responder** (última amostra com a placa às
+  22:00:45, nenhuma às 22:01:01; turno respondido às 21:59:51). Sem evento de falha no Registro de Aplicação,
+  o log do `tauri dev` para numa linha do Kokoro (`offline-tts-kokoro-impl.h:Generate:276`) e o código não tem
+  plug-in de instância única nem caminho de `exit()`. As outras duas mortes da noite têm causa conhecida: uma
+  foi o meu próprio `kill`, e a outra caiu quando a instância seguinte subiu — os dois aplicativos compartilham
+  o mesmo `EBWebView` (`--user-data-dir=…\ai.aether.core\EBWebView`, lido na linha de comando do
+  `msedgewebview2.exe`), que é como uma janela mata a outra. Esta terceira não. Custou os braços
+  `[folga]`/`[pos-folga]` daquela corrida, re-medidos depois no braço `sozinho`.
+- **O depósito de conversas desta máquina não tem mais a conversa da pessoa.** Às 22:35 havia dois arquivos,
+  os dois das sondas desta passagem (3 mensagens cada, o pedido «responda apenas com a palavra: certo»), e as
+  passagens 26 e 27 registraram a lista de volta «à única conversa da pessoa» às 20:28 e às 21:18. O que sei
+  por leitura, e não por suposição: **rasparam o arquivo e o índice juntos**. `conversas.rs` tem exatamente dois
+  pontos que apagam conversa em produção — `podar_casca` (`:424` → `remove_file` `:448`), que recusa arquivo com
+  linha (`ficha_vazia_com_arquivo_cheio_nao_e_colhida`), e `apagar` (`:548`), que tira o arquivo e o
+  `retain`-a do índice na mesma chamada (`:562-565`) — e o `indice.json` de agora (463 B) tem as duas sondas e
+  nenhuma outra fileira, que é a assinatura do `apagar`, não a de um arquivo sumido no Explorador (esse deixaria
+  fileira órfã). A casca que a pessoa tinha tinha título e mensagens, então a poda não a comeu. As duas réguas
+  que apagam por nome (`scratch/_limpa_conversas.mjs`, título igual; `scratch/_varre_conversas.mjs`, prefixo da
+  lista que eu passo na linha de comando) não correram nesta janela, e nenhum log meu chama `conversa_apagar`.
+  Não há log de auditoria do aplicativo (`%APPDATA%\ai.aether.core` só tem arquivos de configuração), então não
+  sei quem deu o toque nem quando — pode ter sido a própria pessoa numa janela. Registado em vez de calado, e a
+  pasta `%APPDATA%\ai.aether.core\conversas` foi copiada inteira para `scratch/_conversas_antes_da_limpesa/`
+  antes de qualquer limpeza desta passagem.
+
+Endereço da próxima fatia. Fui escrever que «a casa anuncia a carga do codificador e não anuncia a do motor» e
+a frase estava errada antes de sair: `run_chat_turn` emite `Loading` para o motor também (`commands.rs:2609`),
+logo antes do `acquire`, e o retira no `Choice` que vem com a placa de pé (`:2636`) — só o do codificador tem
+selo de frio (`:2469`, `!memoria.codificador_vivo()`) e sinal vazio de fim (`:2516`). O que sobra dali é uma
+pergunta medida, não uma afirmação lida: o rótulo do motor é emitido **quente ou frio**, e num turno com os
+pesos já de pé ele pode piscar por milissegundos — o ruído que a regra do codificador proíbe por escrito. Um
+`if` de diferença entre os dois braços, e a régua da parte 26 já sabe contar o rótulo.
+
+A placa presa seguinte continua a voz: `%LOCALAPPDATA%\ai.aether.core\models\voz` tem **433,1 MB em 383
+arquivos**, e `Escuta::largar()` (`voz/escuta.rs:197`) só é chamado por `voz/mod.rs:360` quando a pessoa troca o
+modelo, nunca por folga. Diga-se o que este número É e o que não é: são **bytes em disco**, medidos como soma
+de arquivos. O «434 MB» da parte 27 confere com a mesma soma, mas nenhuma régua mediu até hoje quantos MiB o
+reconhecedor segura na placa, nem por quanto tempo depois de uma fala — e é isto que decide se a fatia vale os
+meses de folga do motor. A régua tem de ler o processo na placa (`scratch/amo_vram.ps1`) durante e depois de
+uma fala, não a pasta.
+
+

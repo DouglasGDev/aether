@@ -369,35 +369,53 @@ mod testes {
     /// motor espera **fora** da thread da janela (`spawn_blocking`), e comando
     /// síncrono da UI nunca espera o motor — ou lê cache, ou tenta a trava e recusa
     /// com `erros.motorOcupado`. A folha `CONC.md` deixou isso como follow-up sem
-    /// instrumento. Medido hoje, a regra vale: os cinco sítios de `commands.rs` que
-    /// alcançam o motor — quatro `acquire(` e um `crate::bancada::rodar(` — estão
-    /// dentro de `spawn_blocking` de comandos `async` (`acoes_painel`, `ide_editar`,
-    /// `chat_compactar`, `bancada_rodar`), e o que um clique síncrono alcança usa
-    /// `trava_motor_sem_esperar` (`state.rs:930`). O que não havia era o que impede a
-    /// volta: um comando síncrono novo que chame `ai.acquire(…)` congela a janela pelo
-    /// tempo de uma carga de pesos — foi assim que `ai_status` travou a interface uma
+    /// instrumento. Medido hoje, a regra vale: os sete sítios de `commands.rs` que
+    /// alcançam o motor — quatro `acquire(`, um `crate::bancada::rodar(` e dois
+    /// `preload(`, em seis blocos de comando — estão dentro de `spawn_blocking` de
+    /// comandos `async` (`acoes_painel`, `ide_editar`, `chat_compactar`,
+    /// `bancada_rodar`, `model_load`, `motor_aquecer`), e o que um clique síncrono
+    /// alcança usa `trava_motor_sem_esperar` (`state.rs:930`). O que não havia era o que
+    /// impede a volta: um comando síncrono novo que chame `ai.acquire(…)` congela a janela
+    /// pelo tempo de uma carga de pesos — foi assim que `ai_status` travou a interface uma
     /// vez, e é a classe que a própria regra nomeia.
     ///
-    /// A agulha inclui `bancada::rodar(` porque é o único caminho da superfície de IPC
-    /// que chega ao motor por função de outro módulo: um wrapper esconde a aquisição de
-    /// quem só lê `acquire(`.
+    /// A agulha inclui `bancada::rodar(` e `preload(` porque são os caminhos da superfície
+    /// de IPC que chegam ao motor por função de outro módulo: um wrapper esconde a
+    /// aquisição de quem só lê `acquire(`. Não é ornamento — `motor_aquecer` foi escrito
+    /// síncrono, como `memoria_aquecer` é, e de `preload(` é a única agulha que ele toca.
+    /// Medido com a mesma árvore nos dois sentidos (bateria J): com a agulha, o guarda nomeia
+    /// `pub fn motor_aquecer` com a linha em que ele está — o que o guarda garante é o nome, não o
+    /// número, que a linha deste comando já andou duas vezes com o comentário de cima; com a agulha
+    /// trocada por uma que não casa, o MESMO comando síncrono sai `sincronos=[]` e a varredura acha
+    /// quatro blocos que citam o motor, contra os seis da árvore inteira — o guarda olhou e não viu
+    /// nada, e o vermelho que sobra é o piso de varredura: sintoma, não acusação.
     ///
     /// A varredura é do arquivo da superfície de IPC, bloco a bloco de
-    /// `#[tauri::command]`. Exige quatro coisas: que o leitor veja os 176 comandos
-    /// (sem isso, ausência não prova nada), que ao menos três citem o motor (senão o
+    /// `#[tauri::command]`. Exige quatro coisas: que o leitor veja os 179 comandos
+    /// (sem isso, ausência não prova nada), que ao menos cinco citem o motor (senão o
     /// contrato virou nome morto), que nenhum bloco síncrono cite uma das agulhas, e
     /// que todo bloco assíncrono que cite tenha `spawn_blocking` antes da primeira
     /// citação.
     ///
-    /// Mutação provada (bateria I, casos I1–I6, corrida de `src-tauri/` com
-    /// `python -u ../scratch/mut-motor.py`, painel = o que o `cargo test` cuspiu):
+    /// Mutação provada (bateria I, casos I1–I6, e bateria J da parte 28, casos J1–J3,
+    /// corridas de `src-tauri/` com `python -u ../scratch/mut-motor.py` e
+    /// `python -u ../scratch/_mut28.py`; os pisos imprimem a própria contagem, porque
+    /// «vermelho» sem número é opinião, e os números abaixo são lidos de
+    /// `scratch/_28_bateriaJ3.log` — a varredura da árvore inteira, em `scratch/_28_i8.log`):
     /// I1 comando síncrono chamando `state.ai.aplicar_adaptadores()` → vermelho na
     /// lista de síncronos; I2 comando síncrono chamando `crate::bancada::rodar(…)` →
     /// vermelho na mesma lista, e é este caso que paga a agulha extra; I3 a busca por
     /// `spawn_blocking` trocada por `spawn_blocking_ok` → vermelho na lista de async,
     /// onde o painel nomeia `acoes_painel`; I4 o marcador por `#[tauri::commando]` →
     /// vermelho no piso de 170; I5 o caminho lido por `src/comandos.rs` → vermelho em
-    /// «não li»; I6 a agulha `acquire(` por `aquire(` → vermelho no piso de 3. O caso
+    /// «não li»; I6 a agulha `acquire(` por `aquire(` → vermelho no piso de citando, com a
+    /// varredura caindo de 6 blocos para 3 e `sincronos=[]` (o 3 é lido em J3, abaixo) — é o
+    /// piso que acusa, e ele subiu de três para cinco quando a folha ganhou `model_load` e
+    /// `motor_aquecer`; J1 o `async` de `motor_aquecer` saindo → vermelho nomeando o
+    /// comando na lista de síncronos, com a árvore inteira citando 6 blocos
+    /// (`scratch/_28_i8.log`); J2 o mesmo J1 com a agulha `preload(` cega → «achou 4 blocos
+    /// que citam o motor em 179 comandos lidos» e `sincronos=[]`, nenhuma acusação; J3 a
+    /// agulha `acquire(` cega → «3 blocos em 179», o mesmo piso segurando sozinho. O caso
     /// I3 foi refeito: a primeira versão trocava `spawn_blocking` por `spawn_blockin`,
     /// que é prefixo do original e continua casando — o painel saiu verde, e verde aqui
     /// não era o guarda aprovando, era a mutação que não existia. Agulha que casa por
@@ -417,8 +435,9 @@ mod testes {
             .collect();
         assert!(
             inicio.len() >= 170,
-            "o leitor achou só {} blocos de comando em commands.rs, e a varredura de 2026-12-18 \
-             mediu 176: sem blocos vistos, «nenhum comando espera o motor» não prova nada",
+            "o leitor achou só {} blocos de comando em commands.rs, e a varredura desta \
+             árvore mediu 179: sem blocos vistos, «nenhum comando espera o motor» não prova \
+             nada",
             inicio.len()
         );
 
@@ -437,6 +456,7 @@ mod testes {
                 l.contains("acquire(")
                     || l.contains("aplicar_adaptadores(")
                     || l.contains("bancada::rodar(")
+                    || l.contains("preload(")
             }) else {
                 continue;
             };
@@ -457,9 +477,12 @@ mod testes {
             }
         }
         assert!(
-            esperando_dentro >= 3,
+            esperando_dentro >= 5,
             "nenhum bloco de comando alcança o motor: ou ele saiu da superfície de IPC, \
-             ou o leitor parou de ver o arquivo — os quatro blocos medidos eram esperados"
+             ou o leitor parou de ver o arquivo — a varredura achou {} blocos que citam o \
+             motor em {} comandos lidos, e o contrato espera ao menos cinco",
+            esperando_dentro,
+            inicio.len()
         );
         assert!(
             sincronos.is_empty(),
