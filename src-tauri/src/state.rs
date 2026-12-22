@@ -270,6 +270,13 @@ pub struct AiRuntime {
     /// carimbo de propósito: `usado_em` diz quando os pesos foram tocados pela última
     /// vez, isto diz se alguém já está levantando-os agora.
     aquecendo: AtomicBool,
+    /// O KV da placa pode ser de outra conversa. Marcado por
+    /// [`Self::assumir_conversa`] quando a troca de conversa encontrou a trava do
+    /// motor ocupada com uma carga — limpar ali seria esperar a carga na thread que
+    /// recebeu o clique — e consumido pelo `acquire`, que limpa com os pesos na mão,
+    /// antes do primeiro token. É o único instante em que o prefixo importa, então é o
+    /// único lugar que precisa esperar por ele.
+    kv_alheio: AtomicBool,
     /// Separado do motor: o turno segura `loaded` durante a geração inteira, e a
     /// UI precisa ler o nome do modelo nesse meio tempo para mostrar o card.
     loaded_id: Mutex<Option<String>>,
@@ -494,6 +501,7 @@ impl AiRuntime {
             loaded: Mutex::new(None),
             usado_em: AtomicU64::new(0),
             aquecendo: AtomicBool::new(false),
+            kv_alheio: AtomicBool::new(false),
             loaded_id: Mutex::new(None),
             history: Mutex::new(Vec::new()),
             resumo: Mutex::new(None),
@@ -869,9 +877,11 @@ impl AiRuntime {
     /// buffer, não faz nada — e é aí que o turno seguinte do mesmo agente
     /// aproveita o KV prefixo que a placa já tem, em vez de pré-prefilar de novo.
     ///
-    /// Chamar de posse da reserva do turno: entre o `reservar_dono` e o corpo, o
-    /// motor está livre e ninguém lê o histórico — a mesma janela segura em que
-    /// `conversa_abrir` troca o buffer pelo `troca_exclusiva`.
+    /// Chamar de posse da reserva do turno: entre o `reservar_dono` e o corpo,
+    /// ninguém lê o histórico além deste turno. A placa pode estar ocupada com uma
+    /// carga — a tecla que adianta os pesos segura a trava — e isto não troca de
+    /// conversa na thread da janela, então a carga em curso nunca é motivo para
+    /// recusar: o que ela atrasa é a limpeza do KV, não o turno.
     pub fn assumir_conversa(
         &self,
         conversas: &crate::conversas::Conversas,
@@ -881,10 +891,19 @@ impl AiRuntime {
             return Ok(());
         }
         let aberta = conversas.ler(id)?;
-        self.esquecer()?;
+        // A placa ocupada não é motivo para recusar o clique da pessoa — era. Lido na
+        // janela real com a carga da tecla (parte 28) em voo: barra 405 ms depois do toque
+        // em «Nova conversa», com a folha do processo subindo de 40,5 para 718 MiB
+        // (`scratch/_29_irmas_nova_fria.log:5`, `scratch/_29_vram_nova.log`), e 407 ms
+        // depois do toque numa conversa da lista, com a placa em 2 574,9 MiB
+        // (`scratch/_29_irmas_abrir_fria.log:5`). No primeiro caso a fileira nova nem
+        // nasceu; no segundo, o gesto tinha de ser repetido. Há ainda uma corrida
+        // (`scratch/_29_antes_frio2.log:1382`) em que o turno publicado saiu «Falhou» com
+        // o pedido de volta na caixa e nenhum primeiro token — esta é lida do DOM, a causa
+        // não foi atribuída a linha nenhuma.
+        self.esquecer_ou_adia(Some(id));
         *crate::ai::session::trava_historico(&self.history) = aberta.mensagens;
         *crate::ai::session::trava_resumo(&self.resumo) = aberta.resumo.clone();
-        *trava_estado(&self.deslocado) = Some(id.to_string());
         Ok(())
     }
 
@@ -971,6 +990,12 @@ impl AiRuntime {
     /// ocupado devolve o motivo real em vez de congelar a UI. Chamado dentro de
     /// `troca_exclusiva`, o único ocupante possível é uma carga/aplicação, não um
     /// turno: o turno já teria derrotado a reserva.
+    ///
+    /// Quem troca de conversa e encontra a placa ocupada não perde a troca:
+    /// [`Self::esquecer_ou_adia`] marca `kv_alheio` e o `acquire` limpa com os pesos na
+    /// mão. Este método continua recusando para o caminho em que a recusa é a resposta
+    /// honesta: soltar o motor. Ali o pedido da pessoa é a própria descarga, e adiar uma
+    /// descarga é devolver `Ok` prometendo uma placa que continua ocupada.
     pub fn esquecer(&self) -> anyhow::Result<()> {
         let mut guard = self.trava_motor_sem_esperar()?;
         if let Some(carregado) = guard.as_mut() {
@@ -981,6 +1006,30 @@ impl AiRuntime {
         // cache que acabou de ser apagado.
         *trava_estado(&self.deslocado) = None;
         Ok(())
+    }
+
+    /// Esquece o KV agora se a placa respondeu; se ela estava em carga, marca a dívida e
+    /// segue. [`Self::esquecer`] recusa com `erros.motorOcupado`, e a recusa engolia o clique:
+    /// lido na janela real às 01:22:56, com a folha do processo subindo de 40,5 para 718 MiB,
+    /// e às 01:27:10, com a placa em 2 574,9 MiB — a barra voltou 405 ms e 407 ms depois de
+    /// cada toque, e no de «Nova conversa» a fileira nova nem nasceu
+    /// (`scratch/_29_irmas_nova_fria.log:5`, `scratch/_29_irmas_abrir_fria.log:5`). A pessoa
+    /// tinha de repetir o gesto. Trocar de conversa não é trabalho para o
+    /// motor: o que uma carga atrasa é a limpeza do cache, não a posse da conversa, e a
+    /// limpeza acontece no próximo `acquire` (`reconciliar_kv`), com os pesos na mão e antes
+    /// do primeiro token — o único instante em que um prefixo errado faria o modelo continuar
+    /// a conversa errada.
+    ///
+    /// `para` é a conversa que passa a morar no buffer vivo (`None` para conversa nova,
+    /// limpar e apagar): é escrito em ambos os caminhos, porque a folha do buffer é conta da
+    /// casa, não do motor. Devolve `true` quando a limpeza foi feita na hora.
+    pub fn esquecer_ou_adia(&self, para: Option<&str>) -> bool {
+        let limpo = self.esquecer().is_ok();
+        if !limpo {
+            self.kv_alheio.store(true, Ordering::SeqCst);
+        }
+        *trava_estado(&self.deslocado) = para.map(|id| id.to_string());
+        limpo
     }
 
     /// Os candidatos do roteador, cada um com o cabeçalho do próprio arquivo
@@ -1067,6 +1116,24 @@ impl AiRuntime {
         guard.as_ref().map(|m| m.engine.count_tokens(texto))
     }
 
+    /// Paga a dívida que [`Self::assumir_conversa`] deixou quando encontrou a placa
+    /// ocupada: se o KV pode ser de outra conversa, ele cai aqui. Chamado no fim do
+    /// `acquire`, que é o único instante em que um prefixo errado faz o modelo
+    /// continuar a conversa errada — com os pesos na mão, antes do primeiro token.
+    /// Devolve `true` quando havia dívida. A marca vai numa `swap` só: duas cargas não
+    /// pagam a mesma troca duas vezes, e uma troca nova não é apagada por um `acquire`
+    /// que entrou antes dela. Carga nova já vem com o cache vazio, então o `reset` ali
+    /// não custa nada; reutilizar é o caso que precisa dele.
+    fn reconciliar_kv(&self, carregado: Option<&mut LoadedModel>) -> bool {
+        if !self.kv_alheio.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        if let Some(modelo) = carregado {
+            modelo.engine.reset();
+        }
+        true
+    }
+
     /// Carrega o modelo pedido se ainda não é ele, e devolve o guard do turno.
     ///
     /// **O guard é segurado durante a geração inteira, e é assim por design**
@@ -1135,6 +1202,10 @@ impl AiRuntime {
             *guard = Some(LoadedModel { engine, template, spec });
         }
         *trava_estado(&self.loaded_id) = Some(spec.id.to_string());
+        // A conta do KV é a conversa que o buffer carrega. Quem trocou de conversa com
+        // a placa ocupada não esperou a placa — esperou isto, que roda com os pesos na
+        // mão e antes do primeiro token.
+        self.reconciliar_kv(guard.as_mut());
         // Todo caminho que fica com os pesos carimba o instante, carga nova ou
         // reutilizada. É este carimbo — e não o que a tela mostra — que autoriza o
         // descanso a devolvê-los à placa.
@@ -1447,6 +1518,180 @@ mod tests {
             "com o motor ocupado o esquecer devia recusar com o motivo real, não bloquear"
         );
         drop(guard);
+    }
+
+    /// Vermelho-primeiro, e o vermelho foi visto na tela antes de escrito: com a trava
+    /// do motor segurada pela tecla que adianta a carga (parte 28), `assumir_conversa`
+    /// chamava `esquecer`, o `try_lock` devolvia `WouldBlock`, e o clique da pessoa virava a
+    /// barra «o motor está ocupado carregando ou trocando o modelo» — lida 405 ms depois do
+    /// toque em «Nova conversa» com a placa subindo de 40,5 para 718 MiB
+    /// (`scratch/_29_irmas_nova_fria.log:5`) e 407 ms depois do toque numa conversa da lista
+    /// com a placa em 2 574,9 MiB (`scratch/_29_irmas_abrir_fria.log:5`). Trocar de conversa
+    /// não é trabalho para o motor: o que uma carga em curso atrasa é a limpeza do KV, e a
+    /// limpeza foi para o `acquire`.
+    #[test]
+    fn a_troca_de_conversa_nao_recusa_enquanto_a_placa_esta_carregando() {
+        let ai = runtime_de_teste("troca-quente");
+        let raiz = std::env::temp_dir().join(format!(
+            "aether-conversas-troca-quente-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let conversas = crate::conversas::Conversas::novo(raiz);
+        let uma = conversas.garantir().expect("a casa tem uma conversa");
+        let outra = conversas.criar_sem_ativar().expect("a casa aceita outra");
+        let frases = vec![ChatMessage::new("user", "a frase da pessoa")];
+        conversas
+            .gravar(&outra.id, &frases, None)
+            .expect("gravou a segunda conversa");
+
+        // Placa livre: a limpeza acontece na hora e nada fica devendo.
+        ai.assumir_conversa(&conversas, &uma).expect("troca com a placa livre");
+        assert!(
+            !ai.kv_alheio.load(Ordering::SeqCst),
+            "com o motor livre a conversa troca sem deixar dívida"
+        );
+        // A mesma conversa de novo: nem buffer nem KV se mexem — é aqui que o prefixo
+        // que a tecla adiantou sobrevive ao turno seguinte.
+        ai.assumir_conversa(&conversas, &uma).expect("reassumir a mesma conversa");
+        assert_eq!(ai.conversa_no_buffer().as_deref(), Some(uma.as_str()));
+        assert!(
+            !ai.kv_alheio.load(Ordering::SeqCst),
+            "reassumir a conversa do buffer não pode mandar o prefixo embora"
+        );
+
+        // A carga em curso segura a trava: o clique tem de passar, e a conta fica para
+        // o `acquire`.
+        let carga = ai.loaded.lock().expect("motor envenenado");
+        ai.assumir_conversa(&conversas, &outra.id)
+            .expect("uma carga em curso não é motivo para recusar o clique da pessoa");
+        drop(carga);
+        assert_eq!(
+            ai.conversa_no_buffer().as_deref(),
+            Some(outra.id.as_str()),
+            "a troca aconteceu apesar da carga"
+        );
+        assert_eq!(
+            crate::ai::session::trava_historico(&ai.history).len(),
+            1,
+            "o buffer é o histórico da conversa nova, não o da anterior"
+        );
+        assert!(
+            ai.kv_alheio.load(Ordering::SeqCst),
+            "limpeza adiada tem de ficar marcada para o próximo acquire"
+        );
+    }
+
+    /// A conta que as quatro portas de troca passaram a fazer pela mesma agulha. Vermelho por
+    /// mutação, porque o método tem de existir para o teste compilar: tirar a marca deixa o KV
+    /// velho servindo a conversa nova (`o_turno_seguinte` continua a conversa anterior), tirar
+    /// a folha deixa o buffer jurando pertencer a uma conversa que não é a do histórico carregado.
+    #[test]
+    fn o_adia_do_kv_marca_a_divida_e_troca_a_folha() {
+        let ai = runtime_de_teste("adia-kv");
+        assert!(
+            ai.esquecer_ou_adia(Some("conversa-livre")),
+            "com a placa livre a limpeza é agora e o método diz que foi"
+        );
+        assert_eq!(ai.conversa_no_buffer().as_deref(), Some("conversa-livre"));
+        assert!(
+            !ai.kv_alheio.load(Ordering::SeqCst),
+            "limpeza feita na hora não deixa dívida"
+        );
+
+        let carga = ai.loaded.lock().expect("motor envenenado");
+        assert!(
+            !ai.esquecer_ou_adia(None),
+            "com a placa em carga o método devolve falso — e não devolve erro"
+        );
+        drop(carga);
+        assert_eq!(
+            ai.conversa_no_buffer().as_deref(),
+            None,
+            "a folha do buffer troca mesmo com a carga em curso; o que atrasa é o cache"
+        );
+        assert!(
+            ai.kv_alheio.load(Ordering::SeqCst),
+            "adiar a limpeza sem marcar a dívida é deixar o prefixo errado na boca do modelo"
+        );
+        assert!(
+            ai.reconciliar_kv(None),
+            "a dívida marcada é paga pelo próximo acquire"
+        );
+    }
+
+    /// A dívida é de uma carga só. Se a marca sobrevivesse ao pagamento, todo turno da
+    /// mesma conversa derrubaria o KV e o cache de prefixo — o preço que a tecla de
+    /// parte 28 pagou por adiantar a carga — e se ela não fosse consumida, a conversa
+    /// errada ficaria na boca do modelo.
+    #[test]
+    fn a_marca_de_kv_alheio_e_paga_uma_vez_só() {
+        let ai = runtime_de_teste("kv-alheio");
+        assert!(
+            !ai.reconciliar_kv(None),
+            "sem troca pendente não há o que reconciliar"
+        );
+        ai.kv_alheio.store(true, Ordering::SeqCst);
+        assert!(
+            ai.reconciliar_kv(None),
+            "a dívida marcada tem de ser paga por este acquire"
+        );
+        assert!(
+            !ai.kv_alheio.load(Ordering::SeqCst),
+            "pagar a dívida tem de apagá-la"
+        );
+        assert!(
+            !ai.reconciliar_kv(None),
+            "a mesma troca não é paga duas vezes"
+        );
+    }
+
+    /// A fivela está no `acquire`, não só na marca: sem a chamada, o KV da conversa
+    /// antiga continuaria servindo o turno — que é exatamente o que `esquecer` existe
+    /// para impedir. Varredura porque carregar pesos de verdade não cabe num teste de
+    /// unidade, e um contrato que só vive na cabeça de quem escreveu é contrato nenhum.
+    #[test]
+    fn a_carga_do_motor_reconcilia_o_kv() {
+        let fonte = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state.rs"),
+        )
+        .expect("li src/state.rs");
+        let linhas: Vec<&str> = fonte.lines().collect();
+        let começa = linhas
+            .iter()
+            .position(|l| l.contains("pub fn acquire("))
+            .expect("o acquire existe em state.rs");
+        let termina = linhas[começa + 1..]
+            .iter()
+            .position(|l| l.trim_end() == "    }")
+            .map(|p| começa + 1 + p)
+            .expect("o corpo do acquire fecha");
+        let corpo = &linhas[começa..=termina];
+        let trava = corpo
+            .iter()
+            .position(|l| l.contains("self.trava_motor()?"))
+            .expect("o acquire toma a trava do motor");
+        let chamadas: Vec<usize> = corpo
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains("self.reconciliar_kv("))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            chamadas.len(),
+            1,
+            "PROBE corpo=linha{}..{} reconcilia={:?} — a carga do motor tem de reconciliar o KV \
+             exatamente uma vez",
+            começa + 1,
+            termina + 1,
+            chamadas,
+        );
+        assert!(
+            chamadas[0] > trava,
+            "PROBE trava={} reconcilia={} — a reconciliação tem de correr com a placa já na mão",
+            começa + 1 + trava,
+            começa + 1 + chamadas[0],
+        );
     }
 
     /// Vermelho-primeiro (CONC2, opção 2): `ai_ajustar` é comando síncrono, e

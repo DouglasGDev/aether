@@ -5259,6 +5259,16 @@ Duas coisas desta noite ficam escritas sem explicação, e é melhor ficarem aqu
   pasta `%APPDATA%\ai.aether.core\conversas` foi copiada inteira para `scratch/_conversas_antes_da_limpesa/`
   antes de qualquer limpeza desta passagem.
 
+**Correção de registro (2026-12-22), sem reescrever o item (1) acima.** Ele escreveu «Que o turno espere a
+carga terminar é lido do código», e isso era pouco: a carga não esperou, ela recusou. Lido na janela real da
+parte 29, com a tecla desta fatia segurando a trava durante a recarga, o `erros.motorOcupado` saiu na tela
+**405 ms** depois do toque em «Nova conversa» (01:22:56, `scratch/_29_irmas_nova_fria.log:5`) e **407 ms**
+depois do toque numa conversa da lista (01:27:10, `scratch/_29_irmas_abrir_fria.log:5`), e no primeiro caso a
+fileira nova não nasceu. Há ainda uma corrida (`scratch/_29_antes_frio2.log:1382`) em que a linha publicada
+saiu «Falhou», 0 mensagens, com o pedido de volta na caixa e nenhum primeiro token — essa é lida do DOM e a
+causa não foi atribuída a linha nenhuma. A conta vale para o `assumir_conversa` do Enviar tanto quanto para as
+portas irmãs, e é a parte 29 quem a muda.
+
 Endereço da próxima fatia. Fui escrever que «a casa anuncia a carga do codificador e não anuncia a do motor» e
 a frase estava errada antes de sair: `run_chat_turn` emite `Loading` para o motor também (`commands.rs:2609`),
 logo antes do `acquire`, e o retira no `Choice` que vem com a placa de pé (`:2636`) — só o do codificador tem
@@ -5274,5 +5284,198 @@ de arquivos. O «434 MB» da parte 27 confere com a mesma soma, mas nenhuma rég
 reconhecedor segura na placa, nem por quanto tempo depois de uma fala — e é isto que decide se a fatia vale os
 meses de folga do motor. A régua tem de ler o processo na placa (`scratch/amo_vram.ps1`) durante e depois de
 uma fala, não a pasta.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 29: o rótulo do motor pergunta à placa antes de acender, e trocar de conversa para de recusar (medido 2026-12-22)
+
+Dois defeitos, uma fatia, e eles se encontraram no mesmo clique. O primeiro é o anúncio: `run_chat_turn`
+emitia `Loading{spec.display}` **sempre**, logo antes do `acquire`, sem perguntar se os pesos daquele modelo
+já estavam de pé — ao contrário do rótulo do codificador, que tem o selo de frio desde a parte 26. Com a placa
+quente isso é um «carregando Ornith 1.5 9B» sobre uma carga que não acontece: lido pela testemunha de dentro
+da página, o elemento passou **34 ms** com o nome do motor (`t=4101` a `t=4135`,
+`scratch/_29_antes_quente.log:133-134`). E no ramo do roteador não havia quem o apagasse depois da carga: o
+`Choice` que a frente usa para isso passa *antes* do `Loading` do motor naquele ramo, e o único `Choice`
+seguinte mora dentro de `if escolha.is_none()`. Ficava aceso **2 981 ms** (`entrou=3342 saiu=6323`,
+`scratch/_29_antes_roteiro.log:53`) e, na leitura de fora, ainda aceso **355 ms depois de o primeiro token ter
+saído** (`fora=4855ms` contra `primeiro_token=4500ms`, `:51`). Quem o apagava era o `done`.
+
+O segundo é a porta. A parte 28 pôs a primeira tecla a segurar a trava do motor durante a recarga, e
+`assumir_conversa` — o caminho de abrir uma conversa — chamava `esquecer()`, que é `try_lock` e recusa com
+`erros.motorOcupado`. Medido na janela real, às 01:22:56: toque em «Nova conversa» com a folha do processo
+subindo de 40,5 para 718 MiB, barra de recusa lida **405 ms** depois e nenhuma fileira criada
+(`scratch/_29_irmas_nova_fria.log:5`, `scratch/_29_vram_nova.log`); às 01:27:10: toque numa conversa da lista
+com a placa em 2 574,9 MiB, a mesma barra **407 ms** depois (`scratch/_29_irmas_abrir_fria.log:5`). Ou seja, a
+tecla que adianta a carga passou a engolir o clique de quem troca de conversa — e havia as outras três portas
+irmãs (`chat_reset`, `conversa_apagar`) pelo mesmo motivo.
+
+### A régua
+
+`scratch/_rotulo2.mjs`, segunda versão. A primeira media só de dentro (`MutationObserver` +
+`requestAnimationFrame`) e o resultado foi «nenhum rótulo, nenhum estado» durante vinte segundos
+(`scratch/_29_antes_frio.log:23`, `rotulo=NAO ... saiu=NUNCA-ATE-O-FIM`): o `hasFocus()` lido por
+`scratch/_olha_pagina29.mjs` é `false` numa janela sem foco, e renderer coagido não escreve observador nenhum.
+A v2 lê de fora por CDP a cada 100 ms e **mantém** o observador de dentro como testemunha independente — as
+duas fontes têm de concordar para a frase valer — e olha o que a v1 não olhava: `.fault-bar`, o botão de parar,
+o campo, a visibilidade, porque «o rótulo não apareceu» só significa alguma coisa quando se sabe que a tela
+estava viva. As duas escalas não partilham o mesmo instante zero, então entre elas se leem durações e ordem,
+nunca a mesma fração de segundo.
+
+`scratch/_setup29.mjs` é a mão da régua: `estado`, `placa`, `fixo <id>`, `usar <palavra>`, `solta` — mexe só no
+que a pessoa mexe, pela tela (o `select` de Geração, o «Usar» da família, o botão `model-roteador`), e nenhum
+arquivo de configuração é escrito por fora. `scratch/_irmas29.mjs` arma a carga teclando (a tecla da parte 28)
+e bate na porta durante a subida, três vezes espaçadas ~2,4 s, lendo `.chats-item`, `.chats-nome`,
+`.intent-input`, `button.intent-send` e a barra. `scratch/amo_vram.ps1` (`\GPU Process Memory(*)\Dedicated
+Usage`, ~4 s) é a testemunha de que a carga estava em voo no instante do toque.
+
+Quatro defeitos próprios a régua teve de pagar antes de servir:
+
+- **`solta` não esfria a casa.** O botão `model-roteador` é `api.modelSolto()`, que devolve o `modelo` para
+  `""` no `geracao.json` — e nada mais: clicado, o gerenciador seguia com a fileira Ornith em `loaded` trinta
+  segundos depois. Esfriar foi preciso reiniciar o aplicativo, não apertar botão.
+- **`usar smol` não existe.** `scratch/_29_usar_smol.log:6`: `em_ms=nunca`, `sem-familia` — SmolVLM2 mora na
+  família «Visão local», que não tem fileira «Usar»; os dois carregáveis por ali são Ornith 9B Q4_K_M e Gemma
+  12B Q6_K. A troca de modelo por gerenciador ficou fora de alcance.
+- **A segunda corrida das irmãs não mediu nada.** A placa parada em **7 547,7 MiB** durante os três toques,
+  sem um degrau (`scratch/_29_vram_irma.log:1-3`), denunciou a premissa falsa: **`esquecer()` nunca derruba
+  pesos** — ele chama `engine.reset()` e limpa `deslocado`; só `solta_motor` e a folga da parte 27 devolvem a
+  placa. As corridas armadas sobre essa premissa (`scratch/_29_irmas_nova.log`, `scratch/_29_irmas_abrir.log`,
+  `scratch/_29_depois_carga.log`) foram anuladas, não citadas, e re-feitas com a casa fria de verdade.
+- **Um piscar de 34 ms é invisível para quem pergunta a cada 100 ms.** O flash do nome só existe na testemunha
+  de dentro; a de fora viu o episódio, não a troca de texto. É o único número desta fatia com uma fonte só.
+
+Aprendizado de carona, caro uma vez cada: tarefa em segundo plano neste ambiente é cortada aos 600 s, e o
+corte derrubava o vite e o `aether.exe` no meio da medição; `cargo test --lib -- <nome>` não precisa de
+`--exact`, porque o nome truncado casa zero testes e **vazio lido como verde é o pior resultado possível** — a
+bateria julga pelos contadores da linha `test result:` e recusa o caso se `passed + failed == 0`; e não se lê a
+árvore enquanto a bateria é a única escritora dela (a primeira «corrida parada» era só um caso em curso, com o
+`python` vivo).
+
+### A mudança
+
+O rótulo passou a ter o selo de frio que o codificador já tinha: `let frio = ai.loaded_id().as_deref() !=
+Some(spec.id);` segura o `Loading{spec.display}`, e um `Loading{model: String::new()}` logo depois do
+`acquire` — **antes** de `if escolha.is_none()`, para que o ramo do roteador também o leia — apaga o anúncio no
+fim da carga, não no fim do turno. O `model` vazio é a convenção que a frente já entende como «a carga acabou»;
+nenhum texto novo, nenhuma linha de `locales/`.
+
+A recusa saiu das portas de troca por um ajudante só: `esquecer_ou_adia(para)` (`state.rs`) tenta o
+`esquecer()`, e se a placa estava ocupada **marca `kv_alheio` em vez de devolver erro**; escreve a folha
+`deslocado` nos dois caminhos, porque «qual conversa mora no buffer» é conta da casa, não do motor, e devolve
+`true` quando a limpeza foi feita na hora. As quatro portas — `chat_reset`, `conversa_nova`, `conversa_abrir`,
+`conversa_apagar` — passaram a chamá-lo, cada uma reordenada para que o passo que pode falhar (o disco) venha
+primeiro e o que não falha mais (o KV) venha depois. `solta_motor` é a única recusa que sobrou de propósito:
+ali é a pessoa pedindo a placa de volta. A dívida é paga uma vez dentro do `acquire`, por
+`reconciliar_kv(guard.as_mut())` com `swap(false)`, com os pesos na mão e antes do primeiro token — o único
+instante em que um prefixo errado faria o modelo continuar a conversa errada.
+
+Seis testes novos, dois de varredura de fonte e quatro de comportamento:
+`o_rotulo_do_motor_nasce_frio_e_apaga_com_a_carga` e
+`as_portas_de_troca_nao_recusam_o_clique_durante_a_carga` (varrem `commands.rs`, nomeiam a porta e a linha onde
+a decisão mora, exigem zero `.esquecer()?` e exatamente um `.esquecer_ou_adia(` por porta); não existe motor de
+mentira em teste de unidade, `run_chat_turn` só corre no aplicativo), `a_carga_do_motor_reconcilia_o_kv`,
+`a_marca_de_kv_alheio_e_paga_uma_vez_só`, `a_troca_de_conversa_nao_recusa_enquanto_a_placa_esta_carregando` e
+`o_adia_do_kv_marca_a_divida_e_troca_a_folha` (placa livre → `true` e folha `Some(id)`; trava segurada por uma
+carga → `false`, folha trocada na mesma, dívida marcada, e `reconciliar_kv(None)` a paga uma vez).
+
+### Medido ao vivo
+
+Tudo na janela nativa real (`src-tauri/target/debug/aether.exe`, vite 5173, CDP 9333 aberto por
+`scratch/_sobe_dev.ps1 -Depurar`), lendo os espelhos que o produto já mostra.
+
+**Antes do conserto.**
+- [quente] placa de pé, 26 s de tecla, Enviar: `rotulo=SIM dentro=139ms fora=2645ms dur=2506`, e o texto visto
+  foi o do **codificador** (`rotulo_visto="Qwen3 Embedding 0.6B Q8_0"`, `scratch/_29_antes_quente.log:127-128`);
+  o nome do motor apareceu por 34 ms no fim do episódio (`:133-134`), primeiro token em 12 545 ms.
+- [roteiro] rota `opencode`, placa de pé: `rotulo=SIM dentro=1885ms fora=4855ms dur=2970 stop=40ms
+  chip=1885ms primeiro_token=4500ms` (`scratch/_29_antes_roteiro.log:51`) — o rótulo sobrevive ao primeiro
+  token; pela testemunha de dentro, 2 981 ms aceso (`:53`).
+- [portas] 01:22:56 «Nova conversa» com a folha em 718 MiB → barra `o motor está ocupado carregando ou
+  trocando o modelo` em +405 ms e lista inalterada (`_29_irmas_nova_fria.log:1-5`); o segundo toque, 3 s
+  depois, criou a fileira das 01:22. 01:27:10 conversa da lista com a placa em 2 574,9 MiB → mesma barra em
+  +407 ms (`_29_irmas_abrir_fria.log:5`).
+- [frio inválido] `scratch/_29_antes_frio2.log:1382`: `armo=frio ... erro=Sem títuloFalhou22 de dez., 00:060
+  mensagens` com `primeiro_token=-ms` — corrida lida do DOM, causa não atribuída.
+
+**Depois do conserto**, no binário reconstruído (`target/debug/aether.exe` de 01:44).
+- [quente] `_29_depois_quente.log:87`: `rotulo=NAO ... stop=22ms chip=148ms primeiro_token=8317ms erro=nao`, e
+  re-corrido em `_29_pos_quente.log:75`: `rotulo=NAO ... stop=30ms chip=142ms primeiro_token=7014ms erro=nao`.
+  Placa de pé = anúncio nenhum, o que é exatamente a regra do codificador.
+- [carga em curso] `_29_depois_carga2.log:135-137`: `rotulo=SIM dentro=142ms ... primeiro_token=19809ms`, e as
+  transições de dentro mostram `on` em 4606 com o nome do codificador, o nome do motor em 4815 e o rótulo
+  **fora em 16669** — onze segundos e meio de «carregando Ornith 1.5 9B Q4_K_M» legítimos, encerrados no fim da
+  carga e não no fim do turno (o token veio depois, 19 809/24 344 ms). O conserto não engoliu o anúncio
+  verdadeiro.
+- [nova] 01:44:59, toque único com a folha subindo: `aether=698,2 MiB` em 01:44:58 → `5 539,4` em 01:45:04 →
+  `8 224` em 01:45:08 (`scratch/_29_vram_posnova.log`), e `r1 +6316ms` já mostra a fileira «22 de dez., 01:44»
+  criada com **`barras:[]`** em todas as amostras (`_29_pos_nova.log:1-11`). O clique que antes era recusado
+  agora acontece no meio da subida.
+- [abrir] 01:46:14, com a folha em 0 MiB às 01:46:12 e 5 539,4 MiB às 01:46:16
+  (`scratch/_29_vram_posabrir.log`): `ativa_depois=1a29c27cd4b-0`, `barras:[]` do começo ao fim
+  (`_29_pos_abrir.log:5`).
+- [preço] o que a fatia não paga: uma placa no chão continua custando o que custava — 15 483 ms para levantar
+  um 9B (parte 27). O que mudou é o anúncio e a janela, não a física.
+
+### Gates
+
+| gate | lido |
+| --- | --- |
+| `cargo test --lib` | **1592 passed; 0 failed; 35 ignored** em 10,84 s (`scratch/_29_gates_final.log`), 1586 → 1592 com os seis testes novos; re-corrido às 01:5x depois de consertadas três frases de comentário, 1592 em 10,81 s |
+| `cargo check --all-targets` | `0` linhas `warning:`, `Finished dev profile` (`scratch/_29_gates_final.log`) |
+| `cargo build` | 1m43s sem aviso; é o binário das corridas «depois» |
+| git status | dois arquivos: `src-tauri/src/commands.rs`, `src-tauri/src/state.rs`. Nenhuma linha da frente tocada, então o chunk de entrada segue os 121 214 B da parte 28 — herdado, não re-medido, porque nada que o alimenta mudou |
+| `locales/` | intocado; nenhum texto novo de interface |
+| vermelho primeiro | `scratch/_29_vermelho.log`: `PROBE rotulo=linha2609 selo_de_frio=linha0 if_por_cima=false`; `scratch/_29_vermelho_irmas.log`: `PROBE recusam=[("pub fn conversa_nova(", [1527]), ("pub fn conversa_abrir(", [1562]), ("pub async fn chat_reset(", [1483]), ("pub async fn conversa_apagar(", [1611])]` — as quatro portas nomeadas antes de qualquer troca |
+| bateria (6 casos) | `scratch/_29_bat_a.log` + `scratch/_29_bat_b.log`: R0, M1 (carga não reconcilia), M2 (marca consumida com `load` em vez de `swap`), M3 (recusa não vira dívida), M4/M5/M6 dos três sentidos do rótulo. Seis vermelhos, cada um no teste nomeado, `extra=[]` nos seis, `restaurado=True {'state': '935979fbd20c', 'com': '4c6705f1b6c9'}` nos dois arquivos |
+| bateria (9 casos, árvore final) | `scratch/_29_bat_irmas.log`: R0 (porta volta a recusar → `as_portas_de_troca_nao_recusam`), M1 (`a_carga_do_motor_reconcilia`), M2 (`a_marca_de_kv_alheio`), M3 e M4 (`o_adia_do_kv_marca_a_divida`, uma queda por assersão diferente — a de linha 1603 e a de 1585), M5 (`a_troca_de_conversa_nao_recusa`), M6/M7/M8 (`o_rotulo_do_motor`, linhas 5500/5511/5528). Nove casos, nove vermelhos nomeados, `extra=[]` em todos, `restaurado=True {'state': 'aa852ff3f063', 'com': '5cda4f3653d1'}` — sha256 de bytes, não de texto, para provar que os fins de linha voltaram como estavam (`state.rs` é LF, `commands.rs` é CRLF) |
+
+### Limpeza
+
+- **As onze conversas-sonda saíram pelo caminho do produto.** `scratch/_limpa_todas29.mjs` repete os dois
+  toques da fileira (o lixo arma, o visto confirma) sobre a primeira linha até a lista esvaziar: onze
+  iterações, `armado → confirmado` em todas, `PROBE limpeza lista: []` às 01:50:06. Antes de qualquer toque, a
+  pasta `%APPDATA%\ai.aether.core\conversas` inteira foi copiada para
+  `scratch/_conversas_antes_da_limpesa29/` (11 arquivos + `indice.json`), então tudo ainda é reconstituível.
+- **O que o núcleo diz depois:** `indice.json` = `{"ativa": null, "conversas": []}`, zero arquivos `.json` de
+  conversa no diretório, e o índice de memória `%LOCALAPPDATA%\ai.aether.core\models\memoria\indice.aether`
+  regravado às 01:50:04 com **5 595 B** e **zero** carimbos de conversa no corpo. É a assinatura de
+  `conversa_apagar` fazendo o trabalho completo — raspar o JSON na mão deixaria fileira órfã e trecho
+  vectorizado respondendo por conversa que não existe mais.
+- `visao.json` lido no fim: `ativo="opencode"`. `geracao.json`: `modelo="ornith-1.5-9b-Q4_K_M"`, `contexto
+  65536`, `maxTokens 900`, `pensamento false` — o fixo de sempre, repostado pelo diálogo de Geração, não por
+  edição de arquivo. `voz.json` intocado.
+- **Corte pela raiz e prova de chão**: `scratch/_mata_dev.ps1` derrubou cmd → node → `aether.exe` (pid 24460) →
+  webviews → `opencode` filho, e leu **`aether vivos: 0 | 5173: 0 | 9333: 0`**. A janela voltou em seguida por
+  `scratch/_sobe_dev.ps1` **sem** `-Depurar`, e o `_dev.log` mostra `Finished dev profile ... in 2.04s` →
+  `Running target\debug\aether.exe`. `scratch/_confere_portas.ps1` antes do corte lia
+  `aether=1 webview=6 devnode=1 cargo_lote=0 p5173=1 p9333=1`, com `cargo_aether_ide=2 (nao tocado)` — os dois
+  `cargo` de `C:\develop-rust\aether-ide` seguem vivos e intocados, como sempre. Nenhum `amo_vram.ps1`
+  sobreviveu.
+
+### ALEGADO, não medido
+
+**(1) A contaminação de um KV adiado nunca foi vista na tela.** O que a régua provou é que a dívida é marcada
+e paga exatamente uma vez (`o_adia_do_kv_marca_a_divida_e_troca_a_folha`,
+`a_marca_de_kv_alheio_e_paga_uma_vez_só`), não que um turno real saiu com prefixo de outra conversa se o
+pagamento falhasse — isso exigiria duas conversas com histórico e uma carga interrompida na janela, e nenhuma
+corrida desta fatia fez esse gesto. **(2) `chat_reset` e `conversa_apagar` recusando ao vivo**: as duas portas
+medidas na tela foram «Nova conversa» e abrir da lista; o limpar-campo e o apagar-fileira durante uma carga
+foram consertados por código e segurados pelo teste de varredura, sem clique. **(3) A causa do «Falhou» das
+00:06** (`scratch/_29_antes_frio2.log:1382`) não foi atribuída: o aplicativo não loga erro de comando, o
+`grep ocupado` em `scratch/_29_dev.log`, `_29_dev2.log` e `_29_exe_err.log` devolve zero linhas, e a régua leu
+DOM. **(4) O flash de 34 ms tem uma fonte só** — o `MutationObserver` de dentro; um poller de 100 ms não pode
+vê-lo, e o número oposto (o mesmo episódio lido de fora como `dur=2506`) não é a mesma grandeza. **(5) Os 355
+ms depois do primeiro token também**: `primeiro_token=0` na testemunha de dentro daquela corrida, então a
+duração de 2 981 ms é de uma fonte e o intervalo contra o token é da outra. **(6) Duas janelas sobre um
+`AiRuntime`**, placa no limite com outro processo gráfico, e o `solta_motor` como recusa única em uso real —
+construção, não corrida. **(7) Os 15 483 ms de recarga** são herdados da parte 27; nada nesta fatia re-mediu
+o frio.
+
+Endereço da próxima fatia, já nominado desde a parte 28: a placa presa da voz.
+`%LOCALAPPDATA%\ai.aether.core\models\voz` tem 433,1 MB em 383 arquivos **em disco**, `Escuta::largar()`
+(`voz/escuta.rs:197`) só é chamado por `voz/mod.rs:360` quando a pessoa troca o modelo, nunca por folga, e
+nenhuma régua mediu até hoje quantos MiB o reconhecedor segura na placa nem por quanto tempo depois de uma
+fala. A régua é a que já existe — `scratch/amo_vram.ps1` durante e depois de uma fala, com o
+`scratch/_setup29.mjs` das mãos na tela e `voz.json` lido antes (`autoFalar=true`, `modeloEscuta=whisper-tiny`,
+`entrada=""`, e `entrada` vazio é a primeira coisa a conferir: sem dispositivo escolhido, não há fala a
+medir). O preço da folga é conhecido: 10 min para o motor, 5 min para o codificador, e a voz não tem nenhum.
 
 

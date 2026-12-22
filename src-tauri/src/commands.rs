@@ -1480,9 +1480,12 @@ pub async fn chat_reset(state: State<'_, AppState>) -> Result<(), String> {
     state
         .ai
         .troca_exclusiva(|| {
-            state.ai.esquecer()?;
             session::trava_historico(&state.ai.history).clear();
             *session::trava_resumo(&state.ai.resumo) = None;
+            // Limpa o buffer antes de tocar o motor: `esquecer_ou_adia` nunca recusa, e a
+            // conversa na tela tem de dizer o mesmo que o arquivo no instante em que a
+            // pessoa vê a lista vazia. O KV vazio é o que o próximo `acquire` paga.
+            state.ai.esquecer_ou_adia(None);
             // O arquivo tem de dizer o mesmo que o buffer vivo: uma conversa limpa na
             // tela e cheia no disco voltaria cheia no próximo arranque.
             if let Some(id) = state.conversas.estado().ativa {
@@ -1522,9 +1525,6 @@ pub fn conversa_nova(state: State<'_, AppState>) -> Result<conversas::Estado, St
     state
         .ai
         .troca_exclusiva(|| {
-            // O KV é esquecido primeiro: se o motor estiver ocupado, a recusa
-            // sai sem ter criado conversa nem tocado no buffer vivo.
-            state.ai.esquecer()?;
             let estado = state.conversas.estado();
             let vazia = estado
                 .ativa
@@ -1535,6 +1535,11 @@ pub fn conversa_nova(state: State<'_, AppState>) -> Result<conversas::Estado, St
             if !vazia {
                 state.conversas.criar()?;
             }
+            // O disco primeiro porque é o passo que pode falhar; o KV depois porque não
+            // falha mais. A placa em carga recusava este clique — medido às
+            // 01:22:56 com a folha subindo de 40,5 para 718 MiB: barra de 405 ms e nenhuma
+            // conversa nova. A dívida vai para o `acquire`.
+            state.ai.esquecer_ou_adia(None);
             session::trava_historico(&state.ai.history).clear();
             *session::trava_resumo(&state.ai.resumo) = None;
             Ok(state.conversas.estado())
@@ -1559,8 +1564,13 @@ pub fn conversa_abrir(state: State<'_, AppState>, id: String) -> Result<Vec<Chat
     state
         .ai
         .troca_exclusiva(|| {
-            state.ai.esquecer()?;
+            // Abre primeiro, desloca depois: `abrir` é o passo que pode falhar (conversa que
+            // não está no índice), a carga em curso não é — a limpeza do KV fica marcada e o
+            // `acquire` a paga. Medido às 01:27:10, com a placa em 2 574,9 MiB: o clique numa
+            // conversa da lista devolvia a barra de recusa 407 ms depois
+            // (`scratch/_29_irmas_abrir_fria.log:5`), e o gesto tinha de ser repetido.
             let aberta = state.conversas.abrir(&id)?;
+            state.ai.esquecer_ou_adia(Some(&id));
             *session::trava_historico(&state.ai.history) = aberta.mensagens.clone();
             *session::trava_resumo(&state.ai.resumo) = aberta.resumo.clone();
             Ok(aberta.mensagens)
@@ -1605,13 +1615,12 @@ pub async fn conversa_apagar(
         .ai
         .troca_exclusiva(|| {
             let era_ativa = state.conversas.estado().ativa.as_deref() == Some(id.as_str());
-            if era_ativa {
-                // Esquece antes de apagar: se o motor estiver ocupado, a recusa
-                // sai limpa — nada foi apagado nem o buffer vivo tocado.
-                state.ai.esquecer()?;
-            }
             state.conversas.apagar(&id)?;
             if era_ativa {
+                // O arquivo sai primeiro: apagar é a promessa que tem de valer mesmo com a
+                // placa em carga, e o cache que apontava para ele fica devendo ao `acquire`.
+                // Recusar aqui perdia o toque duplo da pessoa inteiro.
+                state.ai.esquecer_ou_adia(None);
                 session::trava_historico(&state.ai.history).clear();
                 *session::trava_resumo(&state.ai.resumo) = None;
             }
@@ -1668,6 +1677,9 @@ pub async fn chat_send(
     // agente ou de tarefa trocou o histórico para a conversa dele no meio-tempo,
     // e escrever o pedido da pessoa ali dentro gravaria a frase dela no arquivo
     // errado. Sendo a mesma conversa, não custa nada: o prefixo fica na placa.
+    // E a placa ocupada não devolve mais recusa aqui — media-se `erros.motorOcupado`
+    // no clique quando a tecla ainda estava carregando os pesos; a limpeza do KV
+    // é que espera, dentro do `acquire` do turno.
     ai.assumir_conversa(&state.conversas, &id).map_err(report)?;
     let voz = Arc::clone(&state.voz);
     let app_fala = app.clone();
@@ -2606,7 +2618,15 @@ fn run_chat_turn(
         (spec, None)
     };
 
-    emit(SessionEventKind::Loading { model: spec.display.to_string() });
+    // Só há o que anunciar se os pesos daquele modelo ainda não estão de pé — a
+    // mesma regra que o rótulo do codificador segue. Medido ao vivo com a placa
+    // quente, o rótulo passou 34 ms com o nome do motor (`t=4101` a `t=4135`,
+    // scratch/_29_antes_quente.log:133-134) sobre uma carga que não aconteceu: um
+    // aviso falso na cara de quem espera, e apagado antes de qualquer leitura.
+    let frio = ai.loaded_id().as_deref() != Some(spec.id);
+    if frio {
+        emit(SessionEventKind::Loading { model: spec.display.to_string() });
+    }
     // O guard abaixo é segurado até o fim desta função — geração, rodadas de
     // ferramenta e a espera do gate incluídas — e é ele que serializa um turno por
     // vez sobre o KV cache do modelo em memória. Não é descuido: dois turnos no
@@ -2618,6 +2638,17 @@ fn run_chat_turn(
     // `begin` antes de chegar aqui. Ver `CONTRIBUTING.md` e `docs/melhorias/CONC2.md`.
     let mut guard = ai.acquire(spec).map_err(report)?;
     let loaded = guard.as_mut().expect("acquire acabou de carregar");
+    // A carga acabou, o rótulo sai aqui — e não fica esperando um `Choice` que neste
+    // ramo já passou. Medido ao vivo no braço do roteador: aceso 2 981 ms pela
+    // testemunha de dentro (`scratch/_29_antes_roteiro.log:53`) e, lido de fora, ainda
+    // aceso 355 ms depois de o primeiro token ter saído (fora=4 855 ms contra
+    // primeiro_token=4 500 ms, `:51`), porque o único
+    // `Choice` depois desta carga mora dentro de `if escolha.is_none()`. O `model`
+    // vazio é a convenção que a frente já lê como «a carga acabou», a mesma do
+    // rótulo do codificador.
+    if frio {
+        emit(SessionEventKind::Loading { model: String::new() });
+    }
 
     // Com o modelo fixado a contagem de tokens sai do tokenizer dele, que é o
     // mesmo que vai ler o prompt: o sinal citado no motivo é medido, nunca
@@ -5391,6 +5422,198 @@ mod tests {
             "com o modelo tendo falado, nada é desfeito"
         );
         assert_eq!(historico.len(), 5);
+    }
+
+    /// O rótulo de carga do motor nasce frio e morre com a carga — a mesma regra que
+    /// o rótulo do codificador já tem (`trechos > 0 && !codificador_vivo()`), e que é
+    /// o motivo pelo qual o da parte 26 não piscava.
+    ///
+    /// Medido ao vivo na janela real por CDP 9333 com `scratch/_rotulo2.mjs`, lendo o
+    /// `.talk-loading` por duas testemunhas independentes (sonda externa a cada 100 ms
+    /// e `MutationObserver` + `requestAnimationFrame` dentro da página, os dois de
+    /// acordo): com a placa já de pé, o elemento passou **34 ms** com o nome do motor —
+    /// de «carregando Ornith 1.5 9B» a nada, entre as amostras de dentro `t=4101` e
+    /// `t=4135` (`scratch/_29_antes_quente.log:133-134`) — sobre uma carga que não
+    /// aconteceu; e no ramo do roteador ele ficava aceso **2 981 ms**
+    /// (`entrou=3342 saiu=6323`, `scratch/_29_antes_roteiro.log:53`), ainda aceso 355 ms
+    /// depois de o primeiro token ter saído na leitura de fora (`fora=4855` contra
+    /// `primeiro_token=4500`, `:51`), porque o `Choice` que a frente usa para
+    /// apagá-lo passa *antes* do `Loading` do motor neste ramo e o único `Choice`
+    /// seguinte mora dentro de `if escolha.is_none()`. Quem o apagava era o `done`.
+    ///
+    /// A régua é varredura de fonte porque não existe motor de mentira: `run_chat_turn`
+    /// não roda em teste de unidade, e um teste que fingisse um motor mediria o fingido.
+    /// O que se pinça é a forma, e a forma é o que os dois números acusaram.
+    ///
+    /// Vermelho hoje pelo motivo certo: o `Loading` do motor é emitido sem perguntar
+    /// nada à placa, e nada o apaga depois da carga.
+    #[test]
+    fn o_rotulo_do_motor_nasce_frio_e_apaga_com_a_carga() {
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fonte = std::fs::read_to_string(raiz.join("src/commands.rs")).expect("li src/commands.rs");
+        let linhas: Vec<&str> = fonte.lines().collect();
+        assert!(
+            linhas.len() > 4000,
+            "a varredura leu {} linhas de commands.rs: o leitor quebrou",
+            linhas.len()
+        );
+
+        // Varre só o corpo do módulo: os literais desta folha são a própria agulha e
+        // uma varredura que lê os próprios testes acha o que não existe.
+        let ate_testes = linhas
+            .iter()
+            .position(|l| l.trim_start().starts_with("mod tests"))
+            .expect("o módulo de testes existe em commands.rs");
+        let acha = |agulha: &str| -> Vec<usize> {
+            linhas[..ate_testes]
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.contains(agulha))
+                .map(|(i, _)| i + 1)
+                .collect()
+        };
+        let aquisicoes = acha("ai.acquire(spec)");
+        let acendes = acha("Loading { model: spec.display");
+        let apagues = acha("Loading { model: String::new() }");
+        assert!(
+            !aquisicoes.is_empty() && !acendes.is_empty() && !apagues.is_empty(),
+            "a varredura não achou o turno: carga={aquisicoes:?} rótulo={acendes:?} apagamento={apagues:?}"
+        );
+        assert_eq!(
+            acendes.len(),
+            1,
+            "esperava um rótulo de motor no turno, achei nas linhas {acendes:?}"
+        );
+        let acende = acendes[0];
+        // A carga deste rótulo é a primeira que vem depois dele: `ai.acquire(spec)`
+        // também aparece no painel e na compactação, que têm rótulo e regra próprios.
+        let carrega = *aquisicoes
+            .iter()
+            .find(|n| **n > acende)
+            .expect("o rótulo do motor é seguido pela carga do motor");
+        let gera = acha("session::run_turn(")
+            .into_iter()
+            .find(|n| *n > carrega)
+            .expect("a geração do turno aparece depois da carga");
+
+        // (1) O rótulo só entra por um predicado de frio, e o predicado tem de estar
+        // no `if` que segura o emit — predicado declarado e ignora é decoração.
+        let janela = &linhas[acende.saturating_sub(13)..acende];
+        let selo = janela.iter().position(|l| l.contains("loaded_id") && l.contains("spec.id"));
+        let guarda = selo.is_some_and(|p| {
+            janela[p + 1..].iter().any(|l| {
+                let t = l.trim_start();
+                t.starts_with("if ") && !t.contains("loaded_id")
+            })
+        });
+        assert!(
+            selo.is_some() && guarda,
+            "PROBE rotulo=linha{acende} selo_de_frio=linha{} if_por_cima={} — o rótulo do motor \
+             acende sem perguntar se os pesos daquele modelo já estão de pé, e é isso que faz um \
+             «carregando» piscar sobre uma carga que não aconteceu",
+            selo.map(|p| p + acende.saturating_sub(13) + 1).unwrap_or(0),
+            guarda,
+        );
+
+        // (2) Quem acende apaga: um `Loading` vazio entre a carga e a primeira
+        // palavra, para o rótulo não sobreviver à resposta.
+        let apaga = apagues.iter().find(|n| **n > carrega && **n < gera);
+        assert!(
+            apaga.is_some(),
+            "PROBE carga=linha{carrega} geracao=linha{gera} apagamentos_depois_da_carga={:?} — \
+             não há o que desligue o rótulo depois da carga: no ramo do roteador ele só se apagava \
+             no `done`, 355 ms depois de o primeiro token ter saído (`fora=4855` contra \
+             `primeiro_token=4500`, scratch/_29_antes_roteiro.log:51) e 2 981 ms depois de acender",
+            apagues,
+        );
+
+        // (3) O apagamento não pode depender do segundo `Choice`: é justamente a
+        // condição que deixou o rótulo preso no ramo do roteador.
+        let escolha = acha("if escolha.is_none() {")
+            .into_iter()
+            .find(|n| *n > carrega);
+        if let (Some(apaga), Some(escolha)) = (apaga.copied(), escolha) {
+            assert!(
+                apaga < escolha,
+                "PROBE apaga=linha{apaga} escolha_so_no_ramo_fixo=linha{escolha} — o apagamento \
+                 está atrás do `if escolha.is_none()`, então no ramo do roteador ele nunca roda"
+            );
+        }
+    }
+
+    /// Vermelho-primeiro escrito antes da correção, e o vermelho tem número: às 01:22:56 a
+    /// placa subia de 40,5 para 718 MiB (`scratch/_29_vram_nova.log`) e o clique em "Nova
+    /// conversa" devolveu a barra «o motor está ocupado carregando ou trocando o modelo»
+    /// 405 ms depois (`scratch/_29_irmas_nova_fria.log:5`) sem criar conversa nenhuma; às
+    /// 01:27:10, com a placa em 2 574,9 MiB, a barra caiu no mesmo texto sobre o clique numa
+    /// conversa da lista (`scratch/_29_irmas_abrir_fria.log:5`). É o defeito do Enviar que a
+    /// fatia já consertou por `assumir_conversa`, vivo nas outras portas: `esquecer()` é
+    /// `try_lock` e recusa, e a recusa engole o gesto da pessoa. Trocar de conversa não é
+    /// trabalho para o motor — é a mesma conta: a limpeza vai para o `acquire`, a dívida fica
+    /// marcada. Varredura porque os comandos pedem `State<AppState>` e não se chamam de teste;
+    /// o que se exige aqui é a decisão, nomeada porta por porta com a linha onde ela mora.
+    #[test]
+    fn as_portas_de_troca_nao_recusam_o_clique_durante_a_carga() {
+        let fonte = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands.rs"),
+        )
+        .expect("li src/commands.rs");
+        let linhas: Vec<&str> = fonte.lines().collect();
+        let corpo_de = |assinatura: &str| -> Vec<(usize, String)> {
+            let começa = linhas
+                .iter()
+                .position(|l| l.contains(assinatura))
+                .unwrap_or_else(|| panic!("a porta {assinatura} existe em commands.rs"));
+            let termina = linhas[começa + 1..]
+                .iter()
+                .position(|l| l.starts_with("}"))
+                .map(|p| começa + 1 + p)
+                .expect("o corpo fecha");
+            linhas[começa..=termina]
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (começa + i + 1, (*l).to_string()))
+                .collect()
+        };
+        let portas = [
+            "pub fn conversa_nova(",
+            "pub fn conversa_abrir(",
+            "pub async fn chat_reset(",
+            "pub async fn conversa_apagar(",
+        ];
+        let recusadas: Vec<(&str, Vec<usize>)> = portas
+            .iter()
+            .map(|p| {
+                (
+                    *p,
+                    corpo_de(p)
+                        .iter()
+                        .filter(|(_, l)| l.contains(".esquecer()?"))
+                        .map(|(n, _)| *n)
+                        .collect::<Vec<usize>>(),
+                )
+            })
+            .filter(|(_, ns)| !ns.is_empty())
+            .collect();
+        assert!(
+            recusadas.is_empty(),
+            "PROBE recusam={:?} — estas portas ainda devolvem `esquecer()?` ao encontrar a \
+             placa em carga, e o clique da pessoa se perde na barra de falha; a troca tem de \
+             marcar a dívida do KV e continuar",
+            recusadas,
+        );
+        for porta in portas {
+            let adiadas = corpo_de(porta)
+                .iter()
+                .filter(|(_, l)| l.contains(".esquecer_ou_adia("))
+                .count();
+            assert_eq!(
+                adiadas,
+                1,
+                "PROBE porta={porta} chamadas_de_esquecer_ou_adia={adiadas} — a porta não passa \
+                 pelo caminho que adia a limpeza do KV em vez de recusar o clique"
+            );
+        }
     }
 
 }
