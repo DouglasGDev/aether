@@ -14,6 +14,7 @@
 
 use super::ffi::{ConfigReconhecimento, Opaco, Sherpa};
 use super::modelos::EspecVoz;
+use super::Relogio;
 use crate::idiomas::tr;
 use crate::state::trava_estado;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -87,11 +88,16 @@ pub(crate) fn nivel_de(pico: f32) -> f32 {
     }
 }
 
-/// O ouvido do Aether. O reconhecedor fica aberto entre as frases; a captura é
-/// de um botão só.
+/// O ouvido do Aether. O reconhecedor fica aberto entre as frases e só cai por
+/// folga ([`super::FOLGA_VOX`]) ou por troca de modelo; a captura é de um botão só.
 pub struct Escuta {
     sherpa: Arc<Sherpa>,
     estado: Arc<Estado>,
+    /// O carimbo compartilhado com a boca: os dois motores são moradores da mesma
+    /// folga, e um relógio por motor seriam duas noções de «a casa está ociosa».
+    /// É das threads que ele sabe quando o som realmente aconteceu, não das
+    /// escolhas guardadas no `voz.json`.
+    relogio: Arc<Relogio>,
     /// A escuta em curso, sempre escrita inteira: um `Captura` nasce do literal
     /// e sai por `take`. Sob um panic isto é `None` ou o par completo, e as duas
     /// leituras são verdadeiras — por isso a trava recupera com `into_inner`.
@@ -108,10 +114,11 @@ pub struct Escuta {
 }
 
 impl Escuta {
-    pub fn novo(sherpa: Arc<Sherpa>) -> Escuta {
+    pub(super) fn novo(sherpa: Arc<Sherpa>, relogio: Arc<Relogio>) -> Escuta {
         Escuta {
             sherpa,
             estado: Arc::new(Estado::default()),
+            relogio,
             captura: Mutex::new(None),
             recon: Mutex::new(None),
         }
@@ -135,6 +142,9 @@ impl Escuta {
         *em_curso = Some(Captura { parar, handle });
         self.estado.avisar(None);
         self.estado.ouvindo.store(true, Ordering::Relaxed);
+        // O dedo que aperta o botão já é uso da voz: a folga conta daqui, não só
+        // do texto que sair depois.
+        self.relogio.tocar();
         Ok(())
     }
 
@@ -187,6 +197,12 @@ impl Escuta {
             // decodificação com ponteiro solto.
             unsafe { self.sherpa.transcrever(opaco, taxa as i32, amostras) }
         };
+        // O carimbo é do fim do uso. `transcrever` desliga o medidor antes de
+        // chamar aqui, então este é o único registro de que a instância acabou de
+        // trabalhar: sem ele, uma decodificação mais longa que a folga cairia no
+        // tick seguinte a ela — e o `try_lock` de `descansar` só protege a que
+        // está em voo.
+        self.relogio.tocar();
         texto
             .map(|texto| texto.trim().to_string())
             .ok_or_else(|| tr("erros.vozNaoTranscreveu", &[]))
@@ -201,6 +217,28 @@ impl Escuta {
             if let Some((_, velho)) = cache.take() {
                 self.sherpa.destruir_reconhecedor(velho);
             }
+        }
+    }
+
+    /// Devolve o reconhecedor que estiver de pé porque a casa esvaziou. Não é o
+    /// `largar`: aquele corta a captura — quem apaga o modelo quer o arquivo
+    /// livre agora — e este espera só o que já estava esperando. Um `WouldBlock`
+    /// é uma decodificação em voo, e derrubar o ponteiro debaixo dela é o único
+    /// jeito de quebrar a frase de quem falou; a volta fica para o próximo tick.
+    /// O relógio é do `MotorVoz`: aqui não há conta de folga, só a execução.
+    pub(crate) fn descansar(&self) -> bool {
+        let mut cache = match self.recon.try_lock() {
+            Ok(cache) => cache,
+            // Dado puro: o `Option` inteiro entra ou sai, nunca partido.
+            Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        match cache.take() {
+            Some((_, velho)) => {
+                self.sherpa.destruir_reconhecedor(velho);
+                true
+            }
+            None => false,
         }
     }
 

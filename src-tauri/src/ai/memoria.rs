@@ -137,13 +137,16 @@ pub const TOKENS_POR_TURNO: usize = 8_192;
 pub const FOLGA_CODIFICADOR: Duration = Duration::from_secs(5 * 60);
 
 /// A conta nua do descanso: os pesos saem quando já passaram `folga_ms` desde o
-/// último toque. É uma só régua para a casa inteira — o codificador (`esfriar_se_ocioso`)
-/// e o modelo de conversa (`descansar_se_ocioso`) esfriam por esta conta — porque duas
-/// noções de «ocioso» seriam dois acordos sobre quando a placa volta. Carimbo zero é
-/// «esta execução nunca carregou estes pesos» e nunca autoriza soltar nada, por mais
-/// velha que a execução esteja; um relógio que voltou — ajuste do sistema, suspensão da
-/// máquina — também não, porque o último toque passa a ser futuro e a casa não manda
-/// embora o que acabou de ser usado.
+/// último toque. É uma só régua para a casa inteira — o codificador (`esfriar_se_ocioso`),
+/// o modelo de conversa (`descansar_se_ocioso`) e a voz (`voz::descansar_se_ocioso`) esfriam
+/// por esta conta — porque duas noções de «ocioso» seriam dois acordos sobre quando a placa
+/// volta. O que cada morador devolve é diferente: os dois primeiros derrubam VRAM, a voz
+/// derruba memória do processo, porque os dois motores dela pedem `provider = "cpu"`
+/// (`voz/escuta.rs`, `voz/fala.rs`) — medido, o pid subiu de 45,8 a 308,7 MiB com a placa em
+/// zero (`scratch/_30_ram_voz.log`). Carimbo zero é «esta execução nunca carregou estes pesos»
+/// e nunca autoriza soltar nada, por mais velha que a execução esteja; um relógio que voltou —
+/// ajuste do sistema, suspensão da máquina — também não, porque o último toque passa a ser
+/// futuro e a casa não manda embora o que acabou de ser usado.
 pub(crate) fn hora_de_esfriar(usado: u64, agora: u64, folga_ms: u64) -> bool {
     usado != 0 && agora >= usado && agora - usado >= folga_ms
 }

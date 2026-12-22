@@ -5478,4 +5478,203 @@ fala. A régua é a que já existe — `scratch/amo_vram.ps1` durante e depois d
 `entrada=""`, e `entrada` vazio é a primeira coisa a conferir: sem dispositivo escolhido, não há fala a
 medir). O preço da folga é conhecido: 10 min para o motor, 5 min para o codificador, e a voz não tem nenhum.
 
+## Passagem do maintainer sobre a vigésima quinta leva, parte 30: a voz descansa pela folga da casa, e o que ela devolve é memória do processo (medido 2026-12-22)
 
+A frase das partes 27, 28 e 29 — «a placa presa da voz» — estava errada no substantivo, e a régua é que
+descobriu: os dois motores pedem a CPU — `CString::new("cpu")` em `voz/escuta.rs:471` e `voz/fala.rs:416`, e
+as duas linhas passam o mesmo valor para `provider` do config (`:478`, `:422`) — e em nenhuma amostra da voz
+o processo teve um byte dedicado de GPU: `gpu=0 MiB []` com o contador ligado, do primeiro ao último
+segundo (`scratch/_30_ram_voz.log:1-148`). O que a voz segurava era memória do processo: 45,8 MiB de working
+set parado, 199,7 no instante da amostra, **308,7 MiB** três segundos depois, e **336 MiB** no fim dos cinco
+minutos e quarenta e cinco seguintes — sem devolver nada até eu cortar a árvore de depuração. Os
+`433,1 MB em 383 arquivos` das partes anteriores são bytes em disco,
+e a própria tela os diz fileira por fileira — Kokoro **126,2 MiB**, Whisper base **153,2 MiB**, Whisper tiny
+**98,8 MiB** (`scratch/_30_discos.log:4`). A mudança continua a mesma: `Escuta::largar()` só andava pela mão
+de quem apaga um modelo ou troca o escolhido, nunca por folga, e o processo carregado ficava de pé até
+fechar o aplicativo.
+
+### A régua
+
+`scratch/amo_ram30.ps1` — a folha dupla que a parte 29 não precisava. Uma linha por amostra com as duas
+contas do mesmo processo no mesmo instante: `working_set`/`commits` de `Get-Process` e a memória dedicada de
+GPU do mesmo pid por `\GPU Process Memory(*)\Dedicated Usage`, filtrada pelos pids vivos. Medir só a placa
+teria confirmado a frase errada; medir só a RAM não teria derrubado a hipótese herdada. O `Get-Counter` custa
+~1 s por amostra, e com `Intervalo 2` as linhas saíam a cada 3 s — para o processo de teste, que vive 6 s,
+isso não é régua: `-SemPlaca` desliga a contagem da placa e devolve o passo pedido, e a prova de que a placa
+está em zero continua vindo das corridas com o contador ligado. As duas folhas se lêem pelo mesmo relógio
+(HH:mm:ss) porque o salto tem de cair entre o toque e o fim do áudio.
+
+`scratch/_30_voz.mjs` — a mão na tela, sem `invoke` nenhum por fora: abrir a engrenagem, aba «Fala», tocar o
+botão de amostra de uma voz da lista, e ler só os espelhos que a folha já mostra (`.voz-pulso
+button.danger` é o `medidor.falando` que a própria frente relê a cada 250 ms durante a fala; `.model-fault`,
+os `select`, `.voz-voz`). A janela precisa estar visível — o medidor não roda escondida — então a régua faz o
+`Page.bringToFront` de quem vai usar a aba antes de tocar.
+
+### A mudança
+
+`FOLGA_VOX` de 10 min (`voz/mod.rs:199`) e `descansar_se_ocioso(folga)` (`:447`) entram no tick de 30 s que
+já expira aprovações, toca a agenda e devolve as duas placas (`lib.rs:307`, dentro do mesmo
+`spawn_blocking`). A conta é a régua única da casa: `hora_de_esfriar` sobe de função associada a `pub(crate)`
+do módulo `ai::memoria` na parte 27 exatamente para isto, e a voz só acrescenta o veto de quem está falando
+(`hora_de_descansar`, `voz/mod.rs:232`) porque o resto é a mesma pergunta — «passou a folga desde o último
+toque, e o carimbo é de um uso que existiu?».
+
+Um carimbo para os dois motores (`Relogio`, `:207`), não dois: boca e ouvido são moradores diferentes da mesma
+folga, e dois relógios seriam duas respostas para «a pessoa saiu?». Quem grava o carimbo são as threads —
+`fala.rs:233` no enfileirar (o vão entre o pedido e a primeira amostra é uso), `fala.rs:560` depois de cada
+fala, `escuta.rs:147` quando o dedo aperta a amostra e `escuta.rs:205` no fim da decodificação — e a olhada
+não escreve carimbo próprio. Zerar depois de cair (`:447`) é o que impede o tick seguinte de achar trabalho
+feito onde já caiu.
+
+Não é o `largar`. `Escuta::descansar` (`voz/escuta.rs:229`) é `try_lock` no cache do reconhecedor: um
+`WouldBlock` é uma decodificação em voo, e derrubar o ponteiro debaixo dela é o único jeito de quebrar a
+frase de quem falou — passa a vez e a volta fica para o próximo tick. `Parlante::descansar` (`voz/fala.rs:260`)
+enfileira o reconhecimento de fim **sem** `estado.parar()`, que é a diferença exata para `liberar`: uma fala
+na fila é falada antes, e o que sai é o que estava aberto (`Estado.aberta`, `fala.rs:129`), não o que o
+`voz.json` nomeia. O `acuse(dir, cortar)` (`:274`) é o `largar` e o descanso dividindo o mesmo encanamento de
+reconhecimento por um argumento, e a linha que decide é `acuse(dir, false)` — por isso a varredura de fonte
+(`o_descanso_da_voz_nao_corta_nenhum_som`, `voz/mod.rs`) não pergunta se o autor teve boas intenções: ela lê
+o corpo dos dois `descansar` e proíbe `parar(` e `descartar(` dentro deles, cobrando ao mesmo tempo que o
+`largar` continue cortando (senão o verde viria de ter apagado os dois caminhos).
+
+### Medido ao vivo
+
+Antes: cinco minutos e quarenta e cinco segundos é o que a voz segurou. O pid do `aether.exe` parado em
+45,8 MiB, o toque da amostra levando a 199,7 e três segundos depois a 308,7 MiB, e o platô subindo a 336 MiB
+sem devolver nada até o corte da árvore de depuração (`scratch/_30_ram_voz.log:1,30,32,143-146`, e `gpu=0 MiB []`
+nas 148 linhas, com o contador de placa ligado).
+
+Depois do conserto, a mesma régua, a mesma janela, o mesmo gesto: baseline **45,9 MiB** às 02:55:10
+(`scratch/_30_ram_pos.log:1`), a fala das 02:56:00 levando o pid a **311,4 MiB** (`:4`, pulso frio em
+**2 472 ms**, 7 760 ms de áudio, `scratch/_30_prever_pos.log:4-6`), o platô em 311,4-311,6 por dez minutos
+seguidos, 311,5 MiB ainda às 03:06:23 (`:33`) e **74,3 MiB com commits de 30,1 MiB** vinte e um segundos
+depois (`:34`). O carimbo do fim da fala é ~02:56:11; +600 s faz 03:06:11 e o tick seguinte cai às 03:06:29 —
+a conta prevê o instante, não só o degrau. Devolvidos: **237,2 MiB** de working set e **283,1 MiB** de bytes
+privados. A placa, como antes: `gpu=0 MiB []` em todas as linhas.
+
+O preço da devolução foi medido na fala seguinte, não herdado: tocar a amostra outra vez às 03:07:11 levou
+**1 630 ms** até o primeiro pulso contra **1 013 ms** com a instância quente (`scratch/_30_prever_quente.log:5`)
+e 2 038/2 472 ms na instância nascendo — ~0,6 s de diferença entre falar com o modelo de pé e falar depois de
+ele ter descansado. A RAM voltou a subir atrás (313,5 MiB às 03:07:30), o que prova que a instância foi aberta
+de novo e não apenas recontada.
+
+O ouvido: tocar o microfone às 03:08:02 abriu a captura em **320 ms** e a folha fechou **11 592 ms** depois
+sem texto nenhum, com o nível em **0 %** (`scratch/_30_escuta_pos.log:4-8`) — o microfone desta máquina está
+mudo no Windows, como já estava antes do conserto (`scratch/_30_escuta.log:3-8,18`). Daí duas coisas que é
+preciso dizer com o alcance certo. Uma é o alcance da folha: o platô foi de 313,5 a 313,9 MiB com o ouvido
+aberto e o reconhecedor nunca chegou a abrir — o segundo motor não somou peso próprio visível ao processo
+nesta janela de 20 s. A outra é o limite: com o microfone mudo o `transcrever` sai em
+`erros.vozSemSinal` (`escuta.rs:172-175`) antes de `decodificar`, então o reconhecedor nunca foi aberto ao
+vivo nesta fatia e o `descansar` do ouvido caiu no ramo «não havia o que devolver». O custo do ouvido em
+memória vem de outra folha: o binário de teste da volta-completa (fala → transcrição, com os dois motores de
+pé) subiu de 147,9 a **621,3 MiB** de working set e 747,3 MiB de commits em 9 s
+(`scratch/_30_ram_roda2.log:9-22`, `-Processo 'aether_lib-*' -Intervalo 0.4 -SemPlaca` — nesta corrida o
+contador da placa estava desligado, então ela não diz nada sobre a placa; quem diz são as corridas com ele
+ligado).
+
+O ciclo se repetiu, e é esta a folha que mostra o relógio compartilhado trabalhando. A reabertura das 03:07
+subiu a folha para 313,5 MiB, o toque do microfone das 03:08:02 a 313,9, e dali ela não saiu por dez minutos:
+313,8 MiB às 03:18:21 e **75,6 MiB com commits de 31,4 MiB** vinte e um segundos depois
+(`scratch/_30_ram_pos_ciclo2.log:32-33`) — 238,2 MiB de working set e 283,8 MiB de bytes privados devolvidos
+pela segunda vez, no tick de 03:18:29 que o carimbo de 03:08:02 + 600 s manda. Repare no que carimbou: não foi
+som nenhum, foi o **dedo no botão**. O microfone não entregou áudio, o reconhecedor não abriu, a boca já tinha
+terminado de falar às 03:07:20 — e mesmo assim a instância do Kokoro ficou de pé dez minutos porque alguém
+tocou na voz. Era exatamente a conta que a parte 27 fez para as outras placas, agora valendo para esta. Duas
+margens que a folha deixa dita: o piso depois do descanso não é o chão de um processo que nunca falou — 75,6
+MiB contra os 45,9 MiB do baseline, uns 30 MiB que ficam com o runtime e não voltaram; e a voz continua viva
+depois de cair duas vezes, porque a terceira amostra, às 03:20:59, respondeu em **1 649 ms** com 6 950 ms de
+áudio (`scratch/_30_terceira.log:5-6`), o mesmo preço da reabertura anterior.
+
+### Gates
+
+Vermelho primeiro, e por varredura: `scratch/_30_vermelho.log` imprime `PROBE tick-30s bytes=199 visitas=2
+folga_voz=false descansos=1` e o pânico «o passo de 30 s devolve o codificador e o motor, mas nunca a voz» —
+duas visitas no passo, a terceira era a que faltava.
+
+Bateria por mutação em dez casos (`scratch/_mut30.py`, folha `scratch/_30_bateria30.log` e o caso N10 em
+`scratch/_30_bateria30_n10.log`): desarma UMA guarda por vez, corre o `--lib` inteiro, restaura os bytes antes
+de comparar por sha256. N1 (o veto de quem está falando), N5 (a visita no tick), N6 (zerar o carimbo sem nada
+ter caído), N7 (o `descartar` dentro do descanso do ouvido), N8 (o `acuse(dir, true)` disfarçado de descanso),
+N9 (o carimbo posto na olhada) e N10 (o descanso que também limpa a escolha da pessoa) caem exatamente no
+teste nomeado, com `extra=0` e `restaurado=True`. N2/N3/N4 — as três guardas de `hora_de_esfriar` — derrubam
+além do teste da voz o `ai::memoria::testes::o_relogio_do_descanso` das partes 26 e 27: `caidos=2 extra=1`
+impresso, não escondido atrás de um filtro, porque é isto que significa dividir uma conta só. Os cinco testes
+novos têm testemunha um a um.
+
+**1597 passed, 0 failed, 35 ignored** em 10,76 s — cinco testes novos em `voz::testes` (o módulo tem 12): dois
+de varredura de fonte, três da conta nua. `cargo check --all-targets` com 0 warning; duas correções no caminho
+para chegar ali, os dois construtores que passaram a receber o relógio viraram `pub(super)` porque o `Relogio`
+é privado (`private_interfaces`). Chunk de entrada **121 214 B** dos 160 000 do teto — re-medido nesta fatia por
+`npm run build` (`scratch/_30_build.log`), o mesmo byte da parte 29 porque nada na frente mudou. Árvore com
+cinco arquivos Rust (`voz/mod.rs` +318, `voz/fala.rs` +55,
+`voz/escuta.rs` +44, `lib.rs` +12, `ai/memoria.rs` +10/−7 só comentário) e **nenhuma linha de `locales/`**
+tocada: a folha de voz não ganhou texto nenhum, e o que ela diria já estava dito.
+
+### Limpeza
+
+A régua não deixou casa bagunçada porque não pôs nada nela: os três toques de amostra e o de microfone não
+criam conversa nenhuma (a folha de voz fala, não escreve histórico), o campo de intenção voltou como estava
+(`campo:0 (devolvia 0 caracteres)`, `scratch/_30_escuta_pos.log:11`) e o cartão de recusa foi dispensado pelo
+botão do próprio cartão (`:10`). `%APPDATA%\ai.aether.core\voz.json` não foi escrito por esta fatia — o
+carimbo do arquivo é 12/12/2026 01:04:06, dez dias antes, e o que ele diz (`autoFalar=true`,
+`modeloFala=kokoro-ptbr`, `modeloEscuta=whisper-tiny`, `entrada=""`) é escolha antiga da pessoa, lida e
+respeitada. `visao.json` lido como `ativo=opencode`, como deve ficar. Os dez casos da mutação restauraram os
+bytes dos cinco arquivos antes de conferir por sha256, e a árvore no fim do lote tinha exatamente os cinco
+arquivos modificados — nenhum `&& true`, nenhum `if true {`, nenhum `descartar()` a mais dentro do descanso
+(conferido um por um antes de rodar o `cargo`). A árvore de depuração caiu pela raiz às 03:21:33
+(`aether vivos: 0 | 5173: 0 | 9333: 0`) e a janela foi relançada **sem** a variável de depuração: lida às
+03:24:56, `aether vivos: 1`, 5173 com uma escuta (o vite, como sempre), 9333 com **zero**. O caso N10 ainda
+pediu a árvore cortada outra vez — um `cargo test` concorrente trava na lock do diretório-alvo — e a janela
+voltou do mesmo jeito: lida às 03:34:54, `aether=1 | 5173=1 | 9333=0`, com os amostradores já mortos por conta
+própria. Nenhum `powershell` de régua sobrando: os dois que subiram terminaram sozinhos, com as 45 e 40 linhas
+nos respectivos logs.
+
+### Correção das folhas anteriores
+
+Quatro passagens mandaram a próxima fatia para «a placa presa da voz» — `:4867`, `:5034`, `:5280-5286` e
+`:5472-5479` — e nada nelas foi reescrito, que é regra da casa: os números que estão lá são os que foram
+lidos. O que muda é o substantivo do alvo. A placa nunca prendeu nada da voz: `gpu=0 MiB []` nas 148 linhas
+da corrida pré-conserto (`scratch/_30_ram_voz.log`) com o contador ligado, porque os dois motores pedem CPU
+(`escuta.rs:471`, `fala.rs:416`). O que ela prendia era memória do processo — 308,7 MiB subindo a 336 e
+segurados até fechar — e o «433,1 MB em 383 arquivos» continua verdadeiro e continua sendo disco, agora com a
+tela dizendo fileira por fileira (Kokoro 126,2, Whisper base 153,2, Whisper tiny 98,8 MiB,
+`scratch/_30_discos.log:4`). A régua que a própria folha pedia — `amo_vram.ps1` durante e depois de uma fala —
+foi escrita, e foi ela que desmentiu a frase: `scratch/amo_ram30.ps1` lê placa e processo na mesma linha
+exatamente para não repetir o engano.
+
+### ALEGADO, não medido
+
+**(1) O descanso do ouvido nunca derrubou um reconhecedor de verdade.** Com o microfone mudo o
+`transcrever` sai antes de `decodificar`, o cache fica vazio e o `descansar` do ouvido devolve `false` — que é
+o ramo certo, mas é o ramo vazio. O caminho cheio (`Some((_, velho))` → `destruir_reconhecedor`) tem como
+testemunha só o varredor de fonte e a bateria por mutação N7; vê-lo ao vivo exigiria dar áudio real ao
+aplicativo, e a rota que existe nesta máquina — trocar a entrada para `CABLE Output` e reproduzir um WAV
+dentro dele — mexeria no roteamento de áudio da pessoa para sair do teste. Não foi feito.
+**(2) O `WouldBlock` do ouvido não tem witnesses.** É um retorno que só acontece com uma decodificação em
+voo, e decodificação em voo pede o DLL e o áudio do item (1). O `try_lock` está lá porque um `lock()` no tick
+pararia a olhada inteira; medido, não foi.
+**(3) O preço de reabrir com o arquivo frio.** Os 1 630 ms são uma reabertura com o modelo recém-lido da
+página; ninguém mediu a reabertura depois de a cache sair para o disco, nem numa máquina com o cache de arquivo
+pressionado por outro processo.
+**(4) Os 10 minutos são julgamento herdado**, o mesmo número do modelo de conversa, e a régua mostrou o gancho
+(237,2 MiB devolvidos) e o preço (~0,6 s), não a curva de quanto tempo uma pessoa fica entre duas falas.
+**(5) O platô de 336 MiB da corrida pré-conserto** subiu 27,3 MiB em cinco minutos e quarenta e cinco sem que
+nada o carimbasse: as tentativas do ouvido, o tick, e o próprio Windows podem estar por trás, e nenhuma folha
+desta fatia separa as hipóteses.
+**(6) Fala na fila atravessando o descanso**: que o descanso enfileira sem `parar()` e por isso a fala pendente
+é dita antes — decisão de código e de teste de unidade (`a_folga_da_voz_só_cai_quem_já_estava_parada` veta o
+descanso enquanto alguém fala; a varredura prende o `acuse(dir, false)`), nunca exercida na janela com duas
+falas em voo no décimo minuto.
+**(7) Duas janelas sobre um `MotorVoz`**, e o `descansar_se_ocioso` com a voz desligada por falta de DLL: o
+`sem_dll()` cobre as recusas, não o descanso.
+
+Endereço da próxima fatia, do mesmo molde: o conector MCP não tem folga. `Publicador::fechar`
+(`src-tauri/src/mcp/servidor.rs`) é chamado por `McpManager::despublicar` — a desconexão que a tela manda — e
+por `McpManager::desligar`, que mora no `RunEvent::Exit` do `lib.rs`; o tick de 30 s que hoje expira aprovações
+(`McpManager::expire_approvals`), toca a agenda e devolve as duas placas e a voz nunca visita o processo filho de
+um servidor ligado. A régua já existe e é a desta fatia: `scratch/amo_ram30.ps1 -Processo '<nome do servidor>'`,
+porque aqui também não é placa que se prende, é processo — o transporte é o stdio do `instalador.rs`, um `node`
+filho. Antes de escrever qualquer número, duas contas a tirar da folha: quantos MiB o filho de um conector
+`stdio` segura parado (o census de pids do `_confere30.ps1` é o ponto de partida), e se ele responde ao
+`fechar` sem deixar órfão — que é o jeito de uma folga matar a ferramenta de quem trabalha com ela aberta. O
+preço de reabrir é conhecido de outra conta: a mão da pessoa ligando o conector na tela, medida em segundos.

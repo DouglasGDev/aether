@@ -23,8 +23,9 @@ use ffi::Sherpa;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub use baixar::VozEvento;
 pub use modelos::{CATALOGO_VOZ, EspecVoz, Servico, StatusVoz, VOZES_KOKORO, Voz};
@@ -188,6 +189,50 @@ pub struct EstadoVoz {
     pub baixando: Vec<String>,
 }
 
+/// Quanto tempo a voz fica de pé depois do último som. Dez minutos, o mesmo fôlego do
+/// modelo de conversa ([`crate::state::FOLGA_MOTOR`]): a pergunta que os dois respondem é a
+/// mesma — «a pessoa saiu?» — e dois números diferentes seriam dois acordos sobre quando a
+/// casa está vazia. O preço de devolver é conhecido e medido nesta máquina: reabrir o Kokoro
+/// custa ~1 s, lido como a diferença entre a primeira amostra da noite (pulso 2 038 ms depois
+/// do toque, com a instância nascendo) e uma amostra com a instância quente (1 013 ms) —
+/// `scratch/_30_prever.log:5`, `scratch/_30_prever_quente.log:5`.
+pub const FOLGA_VOX: Duration = Duration::from_secs(10 * 60);
+
+/// O carimbo do último som da voz, em milissegundos desde a era. Um relógio só para os dois
+/// motores porque a casa tem uma noção de ocioso só: quem fala e quem ouve são moradores
+/// diferentes da mesma folga, e dois carimbos seriam duas respostas para «a pessoa saiu?».
+/// Zero não é «há muito tempo» — é «esta execução nunca abriu peso nenhum», e a conta aceita
+/// os dois sentidos: carregado agora, ou já devolvido.
+#[derive(Default)]
+struct Relogio {
+    usado_em: AtomicU64,
+}
+
+impl Relogio {
+    /// O instante em que um dos motores tocou num som de verdade. Chamado pelas threads,
+    /// nunca pela olhada: quem sabe do áudio é quem o manuseia.
+    fn tocar(&self) {
+        self.usado_em.store(crate::agenda::agora_ms(), Ordering::Relaxed);
+    }
+
+    /// Depois de devolver a instância não há o que contar: o carimbo volta a zero para o
+    /// próximo toque do relógio não achar trabalho feito onde já caiu.
+    fn zerar(&self) {
+        self.usado_em.store(0, Ordering::Relaxed);
+    }
+}
+
+/// A conta nua do descanso da voz: um morador falando ou gravando veta a olhada — a folga
+/// conta do FIM do uso, e cortar no meio de uma frase jogaria fora o áudio de quem acabou de
+/// falar — e nos demais casos vale a régua única da casa
+/// ([`crate::ai::memoria::hora_de_esfriar`]): zero nunca derruba, e um relógio que voltou
+/// (ajuste do sistema, suspensão da máquina) também não. Separada do método para que a decisão
+/// seja testável sem DLL, sem microfone e sem alto-falante: o que existe atrás daqui é um
+/// ponteiro cru do sherpa-onnx.
+fn hora_de_descansar(usado: u64, agora: u64, folga_ms: u64, em_uso: bool) -> bool {
+    !em_uso && crate::ai::memoria::hora_de_esfriar(usado, agora, folga_ms)
+}
+
 /// A voz inteira do aplicativo: o runtime carregado, a boca, o ouvido e as
 /// escolhas guardadas.
 pub struct MotorVoz {
@@ -195,6 +240,9 @@ pub struct MotorVoz {
     motivo: Option<String>,
     parlante: Option<Parlante>,
     escuta: Option<Escuta>,
+    /// Compartilhado com as duas threads: elas é que sabem quando o som realmente
+    /// aconteceu, e é delas que o carimbo vem.
+    relogio: Arc<Relogio>,
     ajustes: Mutex<Ajustes>,
     /// Um `voz.json` ilegível: a voz segue com o padrão, mas a tela fica sabendo.
     aviso: Option<String>,
@@ -214,10 +262,11 @@ impl MotorVoz {
             Ok((sherpa, _caminho)) => (Some(Arc::new(sherpa)), None),
             Err(motivo) => (None, Some(motivo)),
         };
+        let relogio = Arc::new(Relogio::default());
         let (parlante, escuta) = match sherpa.as_ref() {
             Some(sherpa) => (
-                Parlante::novo(Arc::clone(sherpa)).ok(),
-                Some(Escuta::novo(Arc::clone(sherpa))),
+                Parlante::novo(Arc::clone(sherpa), Arc::clone(&relogio)).ok(),
+                Some(Escuta::novo(Arc::clone(sherpa), Arc::clone(&relogio))),
             ),
             None => (None, None),
         };
@@ -230,6 +279,7 @@ impl MotorVoz {
             motivo,
             parlante,
             escuta,
+            relogio,
             aviso,
             ajustes: Mutex::new(ajustes),
             raiz,
@@ -372,6 +422,48 @@ impl MotorVoz {
                 Ok(())
             }
         }
+    }
+
+    /// Devolve a memória que a voz prende quando ninguém fala nem ouve há `folga`. Não é o
+    /// [`Self::liberar`]: aquele solta um modelo escolhido pela pessoa para que o arquivo
+    /// possa sair do disco, e para isso corta o áudio em curso; este solta o que estiver de pé
+    /// porque a casa esvaziou, e por isso não corta nada — uma fala enfileirada um instante
+    /// antes do descanso é falada até o fim e a instância cai depois, porque o acuse entra na
+    /// mesma fila e sai atrás dele. As escolhas do `voz.json`, o índice e o histórico ficam
+    /// onde estão: devolver memória não é mudar de ideia.
+    ///
+    /// Cai o que a thread tem aberto, não o que o ajuste nomeia — trocar de modelo deixa a
+    /// instância velha de pé até a próxima fala, e um descanso que olhasse só para o escolhido
+    /// devolveria nada justamente nesse caso.
+    ///
+    /// Quem grava o carimbo são as threads, nos pontos em que o som realmente acontece: a fala
+    /// ao enfileirar e ao terminar cada frase, a escuta ao apertar o botão e ao devolver o
+    /// texto. A olhada não escreve um carimbo próprio — um segundo registro do «quando» seria
+    /// uma segunda conta, e a que ela leria seria a mais atrasada das duas.
+    ///
+    /// Passa a vez, nunca espera: é chamada do relógio de 30 s do aplicativo, e o reconhecedor
+    /// pode estar nas mãos de uma decodificação. Devolve `true` só quando havia instância e
+    /// ela caiu.
+    pub fn descansar_se_ocioso(&self, folga: Duration) -> bool {
+        if !hora_de_descansar(
+            self.relogio.usado_em.load(Ordering::Relaxed),
+            crate::agenda::agora_ms(),
+            folga.as_millis() as u64,
+            self.falando() || self.ouvindo(),
+        ) {
+            return false;
+        }
+        let mut caiu = false;
+        if let Some(parlante) = self.parlante.as_ref() {
+            caiu |= parlante.descansar();
+        }
+        if let Some(escuta) = self.escuta.as_ref() {
+            caiu |= escuta.descansar();
+        }
+        if caiu {
+            self.relogio.zerar();
+        }
+        caiu
     }
 
     pub fn ouvindo(&self) -> bool {
@@ -617,6 +709,220 @@ mod testes {
         assert!(motor.baixando().is_empty());
     }
 
+    /// A folga da voz mora no relógio que a casa já tem. O passo de 30 s do `lib.rs` é o único
+    /// lugar em que o aplicativo olha para si mesmo: ele expira aprovações, toca a agenda e
+    /// devolve a placa do codificador e a do modelo de conversa. A voz é a moradora que falta —
+    /// hoje os dois `largar` andam só pela mão de quem apaga um modelo ou troca o escolhido na
+    /// tela, e o Kokoro fica de pé até fechar o processo (medido nesta máquina: uma amostra de
+    /// voz levou a folha do `aether.exe` de 45,8 a 308,7 MiB e não devolveu nada em cinco
+    /// minutos, `scratch/_30_ram_voz.log:29,32-`). Vermelho antes de qualquer código novo, e por
+    /// varredura de fonte e não de comportamento porque o que este teste prende é a decisão: a
+    /// voz descansa *neste* relógio; um ticker próprio seria um segundo acordo sobre quando a
+    /// casa está ociosa.
+    #[test]
+    fn a_folga_da_voz_mora_no_relogio_de_trinta_segundos() {
+        let fonte = include_str!("../lib.rs");
+        let inicio = fonte
+            .find("Duration::from_secs(30)")
+            .expect("o aplicativo tem um relógio de 30 s");
+        let bruto = &fonte[inicio..];
+        let olhada = bruto
+            .find("spawn_blocking(move || {")
+            .expect("a olhada do tick vai para a thread de bloqueio");
+        let corpo = &bruto[olhada..];
+        // O `});` mais próximo fecha o `spawn_blocking`: é ali que mora a visita, e não depois.
+        let passo = match corpo.find("});") {
+            Some(fim) => &corpo[..fim + 3],
+            None => corpo,
+        };
+        println!(
+            "PROBE tick-30s bytes={} visitas={} folga_voz={} descansos={}",
+            passo.len(),
+            passo.matches("_ocioso(").count(),
+            passo.contains("FOLGA_VOX"),
+            passo.matches("descansar_se_ocioso(").count(),
+        );
+        assert!(
+            passo.contains("FOLGA_VOX") && passo.contains("descansar_se_ocioso("),
+            "o passo de 30 s devolve o codificador e o motor, mas nunca a voz"
+        );
+    }
+
+    /// A conta nua do descanso, separada do ponteiro cru que ela protege. Cada
+    /// caso é uma resposta que um erro daria cara: derrubar a instância de quem
+    /// está falando, derrubar na primeira olhada de um aplicativo que nunca abriu
+    /// peso, ou derrubar depois de o relógio do sistema ter voltado no tempo.
+    #[test]
+    fn a_folga_da_voz_só_cai_quem_já_estava_parada() {
+        let folga_ms = FOLGA_VOX.as_millis() as u64;
+        let agora = crate::agenda::agora_ms();
+        // Uso em voo empurra o relógio, mesmo com a folga vencida: o Kokoro de
+        // quem aperta a amostra não cai no meio da frase.
+        assert!(!hora_de_descansar(
+            agora - 2 * folga_ms,
+            agora,
+            folga_ms,
+            true
+        ));
+        // Zero não é «há muito tempo», é «esta execução nunca abriu peso». Um
+        // aplicativo recém-aberto não tem instância nenhuma para devolver.
+        assert!(!hora_de_descansar(0, agora, folga_ms, false));
+        // Relógio que voltou (ajuste do sistema, suspensão) também não derruba:
+        // `agora < usado` não é folga vencida, é máquina desarregulada.
+        assert!(!hora_de_descansar(
+            agora + folga_ms,
+            agora,
+            folga_ms,
+            false
+        ));
+        // A folga conta do FIM do uso, e um milissegundo antes dela não é depois.
+        assert!(!hora_de_descansar(
+            agora - (folga_ms - 1),
+            agora,
+            folga_ms,
+            false
+        ));
+        assert!(hora_de_descansar(
+            agora - folga_ms,
+            agora,
+            folga_ms,
+            false
+        ));
+        // A folga da voz é a dos outros moradores: dez minutos, a régua que a
+        // parte 27 já mediu para o modelo de conversa, não um número novo.
+        assert_eq!(folga_ms, 600_000);
+    }
+
+    /// O descanso não é a mão de quem apaga um modelo. `liberar` corta o áudio em curso
+    /// porque o arquivo precisa sair do disco agora; o descanso solta o que estiver de pé
+    /// porque a casa esvaziou, e uma frase pedida um instante antes tem de ser falada até o
+    /// fim. É a diferença que este contrato prende, e ela não tem como aparecer num teste de
+    /// comportamento sem DLL: o `parar` mora numa thread que só existe com o sherpa aberto.
+    /// Varredura, então — com a comparação escrita, porque um corpo vazio também não chama
+    /// `parar` e passaria numa asserção solta.
+    #[test]
+    fn o_descanso_da_voz_nao_corta_nenhum_som() {
+        /// O corpo de `fn nome`, do `{` da assinatura até o `}` que fecha no mesmo nível.
+        fn corpo(fonte: &str, assinatura: &str) -> String {
+            let inicio = fonte
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("assinatura ausente: {assinatura}"));
+            let abre = fonte[inicio..]
+                .find('{')
+                .expect("o corpo de uma função abre com chave");
+            let mut nivel = 0usize;
+            let mut saida = String::new();
+            for ch in fonte[inicio + abre..].chars() {
+                match ch {
+                    '{' => nivel += 1,
+                    '}' => {
+                        nivel -= 1;
+                        if nivel == 0 {
+                            saida.push('}');
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                saida.push(ch);
+            }
+            saida
+        }
+
+        let fala = include_str!("fala.rs");
+        let escuta = include_str!("escuta.rs");
+        let descanso_fala = corpo(fala, "pub fn descansar(&self) -> bool");
+        let descanso_escuta = corpo(escuta, "pub(crate) fn descansar(&self) -> bool");
+        println!(
+            "PROBE descanso fala={} chars escuta={} chars",
+            descanso_fala.len(),
+            descanso_escuta.len()
+        );
+        // O piso da varredura: os dois corpos existem e têm miúdo, senão um recorte vazio
+        // passaria em qualquer `!contem`.
+        assert!(
+            descanso_fala.len() > 40 && descanso_escuta.len() > 40,
+            "a varredura leu um corpo vazio"
+        );
+        for (quem, corpo) in [("fala", &descanso_fala), ("escuta", &descanso_escuta)] {
+            assert!(
+                !corpo.contains("parar(") && !corpo.contains("descartar("),
+                "o descanso de {quem} corta o áudio em curso: liberar, não folga"
+            );
+        }
+        // E o contrato contrário, para a varredura não ser só ausência: `largar` corta, e é
+        // por isso que ele existe.
+        let largar = corpo(escuta, "pub fn largar(&self, dir: &Path)");
+        assert!(
+            largar.contains("descartar("),
+            "quem apaga o modelo deixou de cortar a captura"
+        );
+        let larga_fala = corpo(fala, "pub fn largar(&self, dir: &Path) -> bool");
+        let acuse = corpo(fala, "fn acuse(&self, dir: PathBuf, cortar: bool)");
+        assert!(
+            larga_fala.contains("acuse(") && acuse.contains("parar()"),
+            "o largar da fala não corta mais antes de soltar o arquivo"
+        );
+        // O `false` é a decisão inteira do descanso na fala, e mora num argumento: sem esta
+        // linha, trocar `acuse(dir, false)` por `acuse(dir, true)` deixaria a folga jogando
+        // fora a frase que a pessoa acabou de pedir, e nada acima perceberia.
+        assert!(
+            descanso_fala.contains("acuse(dir, false)"),
+            "o descanso da fala pediu o acuse com corte"
+        );
+    }
+
+
+    /// devolveu algo: é a resposta que o tick lê para zerar ou não o carimbo. O
+    /// carimbo velho é posto à mão porque o que se testa é o ramo depois da
+    /// decisão — sem DLL não há `Parlante` nem `Escuta` atrás das travas.
+    #[test]
+    fn uma_casa_sem_voz_nao_tem_o_que_descansar() {
+        let motor = sem_dll();
+        assert!(!motor.disponivel());
+        let agora = crate::agenda::agora_ms();
+        motor
+            .relogio
+            .usado_em
+            .store(agora - 2 * FOLGA_VOX.as_millis() as u64, Ordering::Relaxed);
+        assert!(
+            !motor.descansar_se_ocioso(FOLGA_VOX),
+            "a voz sem DLL devolveu um descanso que não existe"
+        );
+        // O carimbo fica onde estava: nada caiu, então não há o que zerar — e a
+        // próxima olhada continua achando a mesma casa vazia.
+        assert_eq!(
+            motor.relogio.usado_em.load(Ordering::Relaxed),
+            agora - 2 * FOLGA_VOX.as_millis() as u64
+        );
+        assert!(!motor.descansar_se_ocioso(FOLGA_VOX));
+    }
+
+    /// O descanso não é uma escolha nova da pessoa. As instâncias caem e o
+    /// `voz.json` fica: modelo de fala, de escuta, sid, velocidade e o auto-falar
+    /// sobrevivem à olhada, porque devolver memória não é mudar de ideia — é a
+    /// mesma regra que o `esfriar_se_ocioso` do codificador e o
+    /// `descansar_se_ocioso` do motor seguram desde as partes 26 e 27.
+    #[test]
+    fn o_descanso_da_voz_nao_muda_o_que_a_pessoa_escolheu() {
+        let motor = sem_dll();
+        let antes = motor.ajustes();
+        let agora = crate::agenda::agora_ms();
+        motor
+            .relogio
+            .usado_em
+            .store(agora - 2 * FOLGA_VOX.as_millis() as u64, Ordering::Relaxed);
+        let _ = motor.descansar_se_ocioso(FOLGA_VOX);
+        let depois = motor.ajustes();
+        assert_eq!(depois.modelo_fala, antes.modelo_fala);
+        assert_eq!(depois.modelo_escuta, antes.modelo_escuta);
+        assert_eq!((depois.sid, depois.velocidade), (antes.sid, antes.velocidade));
+        assert_eq!(depois.auto_falar, antes.auto_falar);
+        // E o que a tela lê continua sendo a mesma verdade: sem DLL, sem voz.
+        assert!(!motor.falando());
+        assert!(!motor.ouvindo());
+    }
+
     /// As pastas onde o aplicativo procura a DLL. Num teste o executável está em
     /// `target/debug/deps`, um nível abaixo de onde o build a publica.
     fn pastas_da_dll() -> Vec<PathBuf> {
@@ -687,8 +993,10 @@ mod testes {
 
         let (sherpa, _) = ffi::Sherpa::abrir(&pastas).expect("a DLL abre");
         let sherpa = Arc::new(sherpa);
-        let parlante = fala::Parlante::novo(Arc::clone(&sherpa)).expect("o falante liga");
-        let escuta = escuta::Escuta::novo(Arc::clone(&sherpa));
+        let relogio = Arc::new(Relogio::default());
+        let parlante = fala::Parlante::novo(Arc::clone(&sherpa), Arc::clone(&relogio))
+            .expect("o falante liga");
+        let escuta = escuta::Escuta::novo(Arc::clone(&sherpa), relogio);
 
         let wav =
             std::env::temp_dir().join(format!("aether-voz-roda-{}.wav", std::process::id()));

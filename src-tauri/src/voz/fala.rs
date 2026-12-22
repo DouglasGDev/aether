@@ -12,6 +12,7 @@
 //! modelo, e o que atravessa para ela é só o pedido.
 
 use super::ffi::{ConfigGeracao, ConfigTts, Opaco, Sherpa};
+use super::Relogio;
 use crate::idiomas::tr;
 use crate::state::trava_estado;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -121,6 +122,11 @@ struct Estado {
     corte: AtomicI64,
     prox: AtomicI64,
     aviso: Mutex<Option<String>>,
+    /// A pasta do modelo que está aberto agora, escrita só pela thread do falante. É como o
+    /// descanso sabe que há instância para cair sem ter que adivinhar pelo ajuste: trocar de
+    /// modelo deixa a instância velha de pé até a próxima fala, e o carimbo do relógio não diz
+    /// qual pasta ela é.
+    aberta: Mutex<Option<PathBuf>>,
 }
 
 impl Estado {
@@ -163,23 +169,28 @@ pub struct Parlante {
     /// para descartar, e `send` ou põe o pedido na fila inteiro ou devolve erro.
     pedidos: Mutex<Sender<Pedido>>,
     estado: Arc<Estado>,
+    /// O mesmo relógio do `MotorVoz`: quem fala carimba, o descanso lê. Vive nas duas pontas
+    /// porque o pedido entra numa thread e o som sai na outra.
+    relogio: Arc<Relogio>,
     _thread: JoinHandle<()>,
 }
 
 impl Parlante {
-    pub fn novo(sherpa: Arc<Sherpa>) -> Result<Parlante, String> {
+    pub(super) fn novo(sherpa: Arc<Sherpa>, relogio: Arc<Relogio>) -> Result<Parlante, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Pedido>();
         let estado = Arc::new(Estado::novo());
         let thread = std::thread::Builder::new()
             .name("aether-fala".to_string())
             .spawn({
                 let estado = Arc::clone(&estado);
-                move || administrar(sherpa, rx, estado)
+                let relogio = Arc::clone(&relogio);
+                move || administrar(sherpa, rx, estado, relogio)
             })
             .map_err(|e| tr("erros.vozSemThread", &[("detalhe", &e.to_string())]))?;
         Ok(Parlante {
             pedidos: Mutex::new(tx),
             estado,
+            relogio,
             _thread: thread,
         })
     }
@@ -216,6 +227,10 @@ impl Parlante {
             return Err(tr("erros.vozSemTexto", &[]));
         }
         let serial = self.estado.prox.fetch_add(1, Ordering::Relaxed);
+        // Carimbar antes de enfileirar fecha o vão entre o pedido e a primeira amostra: sem
+        // isto, um descanso caindo nesse intervalo veria `falando` falso com a folga vencida e
+        // soltaria a instância de uma frase que acabou de ser pedida.
+        self.relogio.tocar();
         self.mandar(Pedido {
             serial,
             dir: dir.to_path_buf(),
@@ -234,12 +249,37 @@ impl Parlante {
     /// Devolve falso se a thread não respondeu: aí quem chama não apaga nada,
     /// em vez de trocar um arquivo que ainda está em uso.
     pub fn largar(&self, dir: &Path) -> bool {
-        self.estado.parar();
+        self.acuse(dir.to_path_buf(), true)
+    }
+
+    /// Solta o modelo que estiver aberto, sem cortar nada: é o descanso da casa, não a mão de
+    /// quem apaga um arquivo. O acuse entra na mesma fila das falas, então uma frase pedida
+    /// pouco antes é falada até o fim e a instância cai depois — o descanso espera a vez, nunca
+    /// interrompe. Devolve falso quando não havia instância nenhuma ou quando a thread não
+    /// respondeu; nos dois casos não há o que contar como devolvido.
+    pub fn descansar(&self) -> bool {
+        let aberto = {
+            let guard = trava_estado(&self.estado.aberta);
+            guard.clone()
+        };
+        match aberto {
+            Some(dir) => self.acuse(dir, false),
+            None => false,
+        }
+    }
+
+    /// O pedido de soltar, com ou sem corte na frente dele. `cortar` é o `parar` de quem vai
+    /// apagar o arquivo do disco: ali o áudio em curso já não serve a nada. No descanso não há
+    /// o que cortar, e um `parar` na fila jogaria fora a fala que a pessoa acabou de pedir.
+    fn acuse(&self, dir: PathBuf, cortar: bool) -> bool {
+        if cortar {
+            self.estado.parar();
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let serial = self.estado.prox.fetch_add(1, Ordering::Relaxed);
         let pedido = Pedido {
             serial,
-            dir: dir.to_path_buf(),
+            dir,
             texto: String::new(),
             sid: 0,
             velocidade: 1.0,
@@ -394,7 +434,7 @@ fn montar_tts(sherpa: &Sherpa, dir: &Path) -> Result<Opaco, String> {
         .ok_or_else(|| tr("erros.vozNaoCriou", &[("pasta", &dir.display().to_string())]))
 }
 
-fn administrar(sherpa: Arc<Sherpa>, rx: Receiver<Pedido>, estado: Arc<Estado>) {
+fn administrar(sherpa: Arc<Sherpa>, rx: Receiver<Pedido>, estado: Arc<Estado>, relogio: Arc<Relogio>) {
     let host = cpal::default_host();
     let mut contexto: Option<Contexto> = None;
     // A instância do modelo fica aberta entre as falas: abrí-la leva ~1 s e só
@@ -413,6 +453,7 @@ fn administrar(sherpa: Arc<Sherpa>, rx: Receiver<Pedido>, estado: Arc<Estado>) {
                 }
                 pasta_aberta = PathBuf::new();
                 taxa_aberta = 0;
+                *trava_estado(&estado.aberta) = None;
             }
             let _ = ack.send(());
             continue;
@@ -429,6 +470,7 @@ fn administrar(sherpa: Arc<Sherpa>, rx: Receiver<Pedido>, estado: Arc<Estado>) {
                 Ok(nova) => {
                     taxa_aberta = sherpa.taxa_de_amostragem(nova) as u32;
                     pasta_aberta = pedido.dir.clone();
+                    *trava_estado(&estado.aberta) = Some(pedido.dir.clone());
                     instancia = Some(nova);
                 }
                 Err(e) => {
@@ -513,6 +555,9 @@ fn administrar(sherpa: Arc<Sherpa>, rx: Receiver<Pedido>, estado: Arc<Estado>) {
                 )));
             }
         }
+        // Fim do uso, não fim da fila: a folga conta daqui, e uma fala em curso já foi barrada
+        // pelo `falando` que o descanso lê antes de decidir.
+        relogio.tocar();
     }
 
     if let Some(velho) = instancia.take() {
