@@ -29,9 +29,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokenizers::Tokenizer;
 
 /// O identificador do formato. Mudou a estrutura gravada, mudou esta palavra:
@@ -127,6 +127,14 @@ pub const CONVERSA_MAX_BYTES: usize = 32 * 1024;
 /// histórico inteiro. O resto entra nos turnos seguintes e no varrer, que já
 /// corre fora do turno com barra de progresso.
 pub const TOKENS_POR_TURNO: usize = 8_192;
+
+/// Quanto tempo os pesos do codificador ficam de pé depois do último toque. É a
+/// folga do descanso: uma conversa lida turno atrás de turno não paga recarga a
+/// cada resposta, e uma janela aberta sem pergunta não segura a placa até fechar o
+/// aplicativo. Cinco minutos é o fôlego de uma leitura — o intervalo em que a
+/// pessoa está relendo o que a casa disse, não o intervalo em que ela voltou para
+/// outra coisa.
+pub const FOLGA_CODIFICADOR: Duration = Duration::from_secs(5 * 60);
 
 /// A regra que decide se a verba do turno acabou. A primeira conversa entra
 /// sempre, maior que a verba ou não: sem essa exceção um histórico com uma
@@ -2625,7 +2633,8 @@ pub struct Custodio {
     carregado: Mutex<Option<Carregado>>,
     /// O espelho de `carregado` para leitura sem o lock do motor. `Some` é
     /// exatamente quando `carregado` tem um codificador; as duas pontas se movem
-    /// juntas em `carregado()` (carga) e nos dois `= None` (descarga).
+    /// juntas em `carregado()` (carga) e em cada descarga (`ajustar`, `soltar`,
+    /// `esfriar_se_ocioso`).
     info_motor: RwLock<Option<InfoMotor>>,
     /// O índice publicado é um snapshot imutável. Os leitores compartilham só o
     /// `Arc`; os escritores passam por `Arc::make_mut`, que copia o conteúdo se
@@ -2649,6 +2658,11 @@ pub struct Custodio {
     /// Um aquecimento já foi tomado e ainda não terminou. Sem este carimbo, cada
     /// tecla do pedido mandaria outra tarefa bloqueante abrir o mesmo codificador.
     aquescendo: AtomicBool,
+    /// O relógio do último toque nos pesos, em `agora_ms`. Zero é "esta execução
+    /// nunca carregou um codificador". É o carimbo que autoriza o descanso a soltá-
+    /// -los: a casa não manda embora os pesos de quem está sendo usado agora, e
+    /// "usado agora" é o que o `carregado()` carimba, não o que a tela mostra.
+    usado_em: AtomicU64,
     cancelado: AtomicBool,
     progresso: RwLock<Progresso>,
     erro: Mutex<Option<String>>,
@@ -2685,6 +2699,7 @@ impl Custodio {
             consultas: Mutex::new(CacheConsultas::default()),
             ocupado: AtomicBool::new(false),
             aquescendo: AtomicBool::new(false),
+            usado_em: AtomicU64::new(0),
             cancelado: AtomicBool::new(false),
             progresso: RwLock::new(Progresso::default()),
             erro: Mutex::new(None),
@@ -2814,6 +2829,57 @@ impl Custodio {
         Ok(era)
     }
 
+    /// A conta nua do descanso: os pesos saem quando já passaram `folga_ms` desde o
+    /// último toque. Carimbo zero é "esta execução nunca carregou um codificador" e
+    /// nunca autoriza soltar nada, por mais velha que a execução esteja; um relógio
+    /// que voltou — ajuste do sistema, suspensão da máquina — também não, porque o
+    /// último toque passa a ser futuro e a casa não manda embora o que acabou de ser
+    /// usado.
+    fn hora_de_esfriar(usado: u64, agora: u64, folga_ms: u64) -> bool {
+        usado != 0 && agora >= usado && agora - usado >= folga_ms
+    }
+
+    /// Solta os pesos do codificador depois de `folga` sem que ninguém os toque, sem
+    /// mexer no índice nem nos vetores das consultas: o descanso devolve a placa, não
+    /// muda de ideia — os trechos continuam valendo e a busca seguinte esconde a
+    /// recarga atrás do tempo de digitar. Devolve `true` só quando havia pesos e eles
+    /// saíram.
+    ///
+    /// Passa a vez, nunca espera: é chamada do relógio de 30 s do aplicativo, e um
+    /// ticker parado no lock de um turno atrasaria as aprovações e a agenda pela
+    /// mesma porta.
+    pub fn esfriar_se_ocioso(&self, folga: Duration) -> bool {
+        if self.esta_indexando() {
+            // A varredura tem o direito de acabar: ela segura os pesos por peça, e
+            // entre uma peça e outra o lock fica livre justamente quando ela está
+            // lendo disco. Solta-los no meio seria pagar duas cargas pelo mesmo varrer.
+            return false;
+        }
+        let folga_ms = folga.as_millis() as u64;
+        if !Self::hora_de_esfriar(self.usado_em.load(Ordering::Relaxed), agora_ms(), folga_ms) {
+            return false;
+        }
+        let mut guard = match self.carregado.try_lock() {
+            // Alguém usa os pesos agora, ou o mutex ficou envenado por um pânico de
+            // outro turno: nos dois casos a resposta é "não é agora", e o próximo
+            // toque do relógio decide de novo.
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        if guard.is_none() {
+            return false;
+        }
+        // Relido sob o lock: entre a olhada de cima e a tomada alguém pode ter pedido
+        // os pesos, e mandá-los embora nesse intervalo seria esfriar a casa no meio de
+        // um turno — o defeito que a folga existe para não cometer.
+        if !Self::hora_de_esfriar(self.usado_em.load(Ordering::Relaxed), agora_ms(), folga_ms) {
+            return false;
+        }
+        *guard = None;
+        *trava_escrita(&self.info_motor) = None;
+        true
+    }
+
     /// Carrega o codificador agora, para o "Usar" da tela de modelos não
     /// deixar a primeira busca esperar pelos pesos. O guard sai descartado: o
     /// que importava era o que ficou em `carregado`.
@@ -2877,6 +2943,12 @@ impl Custodio {
                 });
             }
         }
+        // Todo caminho que devolve os pesos carimba o instante, carga nova ou
+        // reutilizada: é este carimbo — e não o que a tela mostra — que autoriza o
+        // descanso a soltá-los. Quem fica com os pesos segura exatamente este lock,
+        // então o carimbo é o último instante de uso conhecido e o descanso nunca
+        // pega a metade de uma vetorização.
+        self.usado_em.store(agora_ms(), Ordering::Relaxed);
         Ok(guard)
     }
 
@@ -6360,6 +6432,110 @@ mod testes {
             "devolvido o carimbo, a casa tenta de novo"
         );
         assert!(custodio.aquecer().is_err(), "sem codificador instalado não há o que carregar");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A conta do descanso travada sem motor nenhum: é a metade da decisão que dá
+    /// para provar aqui. O que a casa faz com a decisão — soltar de fato os pesos e a
+    /// placa voltar — só um codificador de verdade responde, e isso é medido ao vivo.
+    #[test]
+    fn o_relogio_do_descanso() {
+        const FOLGA: u64 = 300_000;
+        const AGORA: u64 = 1_700_000_000_000;
+        assert!(!Custodio::hora_de_esfriar(0, AGORA, FOLGA), "carimbo zero nunca foi toque");
+        assert!(
+            !Custodio::hora_de_esfriar(0, AGORA + FOLGA * 10, FOLGA),
+            "mil folgas depois de nada continuam nada"
+        );
+        assert!(
+            !Custodio::hora_de_esfriar(AGORA - (FOLGA - 1), AGORA, FOLGA),
+            "vencendo daqui a um milissegundo ainda é cedo"
+        );
+        assert!(Custodio::hora_de_esfriar(AGORA - FOLGA, AGORA, FOLGA), "vencida a folga, os pesos saem");
+        assert!(Custodio::hora_de_esfriar(AGORA - FOLGA - 1, AGORA, FOLGA), "mais velho é mais descanso");
+        assert!(
+            !Custodio::hora_de_esfriar(AGORA + 10_000, AGORA, FOLGA),
+            "relógio que voltou não expulsa quem acabou de ser usado"
+        );
+    }
+
+    /// Numa casa que nunca carregou um codificador o descanso não tem o que soltar, e
+    /// não pode fingir que tem: nem acende `codificador_vivo()`, nem toma o carimbo de
+    /// aquecimento de quem digita. O carimbo velho no relógio é a ponta que importa —
+    /// sem a olhada em `carregado`, um carimbo de uma vida passada mandaria o ticker
+    /// trabalhar sobre nada.
+    #[test]
+    fn a_casa_fria_nao_tem_o_que_esfriar() {
+        let base = std::env::temp_dir().join(format!("aether-memoria-fria-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let custodio = Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        );
+        assert!(
+            !custodio.esfriar_se_ocioso(Duration::ZERO),
+            "nunca carregado é nada a soltar, mesmo com folga de um instante"
+        );
+        custodio.usado_em.store(agora_ms().saturating_sub(10 * 60 * 1000), Ordering::Relaxed);
+        assert!(
+            !custodio.esfriar_se_ocioso(FOLGA_CODIFICADOR),
+            "carimbo velho sem pesos atrás do lock continua sendo nada"
+        );
+        assert!(!custodio.codificador_vivo(), "o descanso não pode acender um motor");
+        assert!(custodio.tomar_aquecimento(), "o descanso não pode tomar o carimbo de quem digita");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// O descanso passa a vez, não espera. É a propriedade que permite chamá-la do
+    /// relógio de 30 s do aplicativo: um ticker parado no lock do motor atrasaria as
+    /// aprovações e a agenda pela mesma porta que um turno está usando. A casa é
+    /// travada com o carimbo já vencido e o `carregado` segurado por outro fio — o
+    /// retrato de um pedido vetorizando agora — e a resposta tem de chegar sem o fio
+    /// do motor se mexer.
+    #[test]
+    fn o_descanso_nao_espera_o_motor() {
+        let base =
+            std::env::temp_dir().join(format!("aether-memoria-descanso-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let custodio = Arc::new(Custodio::novo(
+            &[],
+            &base,
+            &base,
+            base.join("rag.json"),
+            &base.join(crate::ai::base::PASTA),
+            Arc::new(RwLock::new(Pastas::default())),
+        ));
+        custodio.usado_em.store(agora_ms().saturating_sub(10 * 60 * 1000), Ordering::Relaxed);
+        let (preso, esperar_preso) = std::sync::mpsc::channel::<()>();
+        let (libera, segurar) = std::sync::mpsc::channel::<()>();
+        let dono = Arc::clone(&custodio);
+        let fio_do_motor = std::thread::spawn(move || {
+            let guarda = dono.carregado.lock().unwrap();
+            let _ = preso.send(());
+            let _ = segurar.recv();
+            drop(guarda);
+        });
+        esperar_preso.recv().unwrap();
+        let (resposta, receber) = std::sync::mpsc::channel::<bool>();
+        let pedinte = {
+            let c = Arc::clone(&custodio);
+            std::thread::spawn(move || {
+                let _ = resposta.send(c.esfriar_se_ocioso(FOLGA_CODIFICADOR));
+            })
+        };
+        let saida = receber.recv_timeout(Duration::from_millis(800));
+        let _ = libera.send(());
+        let _ = fio_do_motor.join();
+        match saida {
+            Ok(false) => {}
+            Ok(true) => panic!("o descanso soltou pesos que alguém segurava"),
+            Err(_) => panic!("o descanso esperou o lock do motor em vez de passar a vez"),
+        }
+        let _ = pedinte.join();
         std::fs::remove_dir_all(&base).ok();
     }
 

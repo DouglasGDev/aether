@@ -271,6 +271,12 @@ pub fn run() {
             });
 
             let expiry = Arc::clone(&manager);
+            // O codificador descansa no mesmo relógio que expira aprovações e toca a
+            // agenda: um ticker próprio seria um segundo acordo sobre quando o
+            // aplicativo olha para si mesmo, e a folga de cinco minutos não pede um
+            // relógio mais miúdo que este. A chamada não espera o motor, então o
+            // passo de 30 s nunca é um turno parado na porta.
+            let codificador = Arc::clone(&app.state::<AppState>().memoria);
             tauri::async_runtime::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(30));
                 loop {
@@ -284,6 +290,13 @@ pub fn run() {
                     if !relatorio.mudo() {
                         let _ = relogio.emit("agenda-evento", &relatorio.evento());
                     }
+                    // A olhada é barata e não espera nada; o que cai — os pesos do
+                    // codificador saindo da placa — é trabalho de thread bloqueante,
+                    // então vai para o mesmo lugar para onde vai uma carga.
+                    let casa = Arc::clone(&codificador);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        casa.esfriar_se_ocioso(ai::memoria::FOLGA_CODIFICADOR);
+                    });
                 }
             });
 

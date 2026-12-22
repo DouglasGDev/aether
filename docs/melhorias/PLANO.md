@@ -4728,3 +4728,146 @@ partes 23 e 24: o pedido digitado e apagado sem envio deixa ~600 MB do codificad
 aplicativo; `rev_ms=2022 mudadas=Ok(0)`; a dobra (`/compactar`) com a caixa cheia vista só por construção;
 recusa por placa, por modelo ausente e por prazo estourado percorridas uma por uma; e o Parar no braço do
 serviço cadastrado.
+
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 26: os pesos do codificador vão dormir depois da folga (medido 2026-12-21)
+
+O item (6) que a parte 25 carregava das partes 23 e 24 era uma estimativa: «o pedido digitado e apagado
+sem envio deixa ~600 MB do codificador na placa até fechar o aplicativo». Medido nesta passagem, o peso
+residente é **719,8 MiB** e o que volta para a placa é **680,8 MiB**. A estimativa era baixa e o defeito
+era real: depois do primeiro turno que toca a memória, os pesos ficam de pé até fechar o aplicativo — uma
+janela aberta sem pergunta, um pedido apagado antes do envio, uma leitura de dez minutos, todos seguram a
+placa. Esta passagem manda os pesos embora quando a casa fica ociosa, sem tocar no que ela lembra.
+
+### A régua
+
+Duas réguas novas e **nenhuma linha de sonda dentro do código** — a medida toda sai de fora:
+
+- `scratch/amo_vram.ps1` lê os contadores do Windows `\GPU Process Memory(*)\Dedicated Usage` (por pid, na
+  instância `pid_<n>_luid_..._phys_0`) e `\GPU Adapter Memory(*)\Dedicated Usage` (o adaptador inteiro),
+  15 s de intervalo, 70 amostras de 20:09:11 a 20:28:47 com o pid 4964. A primeira tentativa —
+  `\GPU Process(*)\Dedicated GPU memory` — **não existe nesta máquina**; os dois acima foram conferidos
+  antes de escrever a rotina.
+- `scratch/_descanso.mjs` corre três braços pela janela real e cronometra no mesmo relógio o instante em
+  que o rótulo `.talk-loading` nasce, o instante em que ele sai, o da resposta, e o texto do cartão
+  `.card-memoria .card-facts`.
+
+O rótulo não é enfeite: ele só é emitido quando `memoria.ajustes().trechos > 0 &&
+!memoria.codificador_vivo()` (`commands.rs:2469`), então é a fala do próprio aplicativo dizendo «os pesos
+não estavam de pé» — e o cartão é a fala de que a lembrança continuou lá. Não havia nada a retirar no fim,
+porque nada foi acrescentado ao aplicativo para medir. Folga real da régua: 390 s (os 300 s da folga + o
+tick de 30 s), e nada entre um braço e outro toca o mouse.
+
+### A mudança
+
+`FOLGA_CODIFICADOR` = 5 min (`memoria.rs:137`) e `esfriar_se_ocioso(folga)` (`memoria.rs:2851`), chamada
+pelo relógio de 30 s que o aplicativo já tem (`lib.rs:274`, no mesmo `tick` que expira aprovações e toca a
+agenda). As cinco regras que a tornam descanso e não demolição:
+
+- **não é o `soltar`** (`memoria.rs:2806`) nem o `ajustar` (`:2717`), que descarregam porque mudaram a
+  ideia: o descanso derruba `carregado` e o espelho `info_motor` (`:2879`) e deixa o índice e os vetores
+  das consultas onde estão. Devolve a placa, não esquece nada — a busca seguinte tem de achar os mesmos
+  trechos, e achou.
+- **um relógio só**: `usado_em: AtomicU64` (`:2665`), carimbado em `agora_ms` no fim de todo caminho que
+  devolve os pesos — carga nova ou reutilizada (`:2951`). Quem fica com os pesos segura exatamente este
+  mutex, então o carimbo é o último instante de uso conhecido e o descanso nunca pega a metade de uma
+  vetorização. Carimbo zero é «esta execução nunca carregou um codificador» e nunca autoriza soltar nada,
+  por mais velha que a execução esteja; um relógio que voltou — ajuste do sistema, suspensão — também não,
+  porque o último toque passa a ser futuro (`hora_de_esfriar`, `:2838`).
+- **passa a vez, nunca espera**: `try_lock` no `carregado`. A chamada mora no ticker de 30 s, e um ticker
+  parado no lock de um turno atrasaria as aprovações e a agenda pela mesma porta. Mutex envenado por
+  pânico de outro turno responde `false`, igual.
+- **relê o carimbo sob o lock**: entre a olhada de cima e a tomada alguém pode ter pedido os pesos, e
+  mandá-los embora nesse intervalo seria esfriar a casa no meio de um turno — o defeito que a folga existe
+  para não cometer.
+- **a varredura tem o direito de acabar**: `esta_indexando()` (`:2734`) faz o descanso passar. Entre uma
+  peça e outra o lock fica livre justamente quando ela está lendo disco, e soltá-los no meio seria pagar
+  duas cargas pelo mesmo varrer.
+
+O `Drop` de `Carregado` cai `liberar_modelo` (`ggml/mod.rs:820`), por isso o `None` devolve VRAM de fato —
+e por isso a olhada vai para `spawn_blocking` (`lib.rs:297`) em vez de ficar no corpo do ticker: o `drop`
+na thread do relógio é a única parte cara da história.
+
+Três testes: `o_relogio_do_descanso` (`:6442`, seis asserções — carimbo zero nunca foi toque, mil folgas
+de nada continuam nada, vencendo daqui a um milissegundo ainda é cedo, vencida a folga os pesos saem, mais
+velho é mais descanso, relógio que voltou não expulsa quem acabou de ser usado); `a_casa_fria_nao_tem_o_que_esfriar`
+(`:6468`, folga de um instante numa casa que nunca carregou, e depois carimbo de 10 min sem pesos atrás do
+lock — nem acende `codificador_vivo()`, nem toma o carimbo de quem digita); `o_descanso_nao_espera_o_motor`
+(`:6500`, `carregado` segurado por outro fio com o carimbo vencido, resposta esperada em 800 ms, `Ok(true)`
+pendura «solto pesos que alguém segurava» e timeout pendura «esperou o lock em vez de passar a vez»).
+
+O vermelho foi por mutação, porque o método tem de existir para o teste compilar: trocado `try_lock` por
+`self.carregado.lock()` — o idioma do resto do arquivo, `:4247` — `o_descanso_nao_espera_o_motor` morreu em
+`memoria.rs:6527` com «o descanso esperou o lock do motor em vez de passar a vez» (84 passed; 2 failed).
+A volta a `try_lock` fechou verde. A outra falha daquela corrida não era defeito:
+`a_memoria_cobre_a_janela_e_nao_o_historico_inteiro` (`left: 213, right: 203`) é atropelada quando duas
+invocações de cargo correm sobrepostas, porque `conversas::testes::temporaria()` usa um diretório temporário
+fixo sem pid no nome. Na corrida isolada passa, e a suíte inteira fecha nos números abaixo.
+
+### Medido ao vivo
+
+Rota `eco` (o filho responde sozinho), conversa nova em cada braço, pid 4964:
+
+| instante | o que a janela mostrou | aether na placa |
+|---|---|---|
+| 20:09:30 | **[1] turno frio**: rótulo em **71 ms**, saiu em **1 940 ms**, resposta em **2 217 ms**, «3 trechos · Vetor e palavra» | 0 → **719,8 MiB** (20:09:45) |
+| 20:14:52 → 20:15:09 | primeira descarga pelo tick de 30 s: **680,8 MiB devolvidos** | 719,8 → **39 MiB**; adaptador 2 496 → 1 811 MiB |
+| 20:16:04 | **[2] turno depois do descanso, envio sem digitação**: rótulo em **74 ms**, fora em **1 849 ms**, resposta em **2 177 ms**, «4 trechos · Vetor e palavra» | 39 → **718,8 MiB** (20:16:17) |
+| 20:21:24 → 20:21:41 | segunda descarga: **679,8 MiB** | 718,8 → **39 MiB** |
+| 20:22:40 | **[3] turno depois do segundo descanso, com 4 s de digitação antes do envio**: **nenhum rótulo na tela**, resposta em **670 ms**, «4 trechos · Vetor e palavra» | 39 → **719,2 MiB** (20:22:49) |
+| 20:27:56 → 20:28:13 | terceira descarga — o descanso se repetiu três vezes na mesma janela | 719,2 → **39 MiB** |
+
+Os três braços são a pergunta inteira. [1] dá o custo de uma carga: ~1,9 s de pesos subindo. [2] prova que
+o descanso não mudou a memória — mesma conversa, mesmos trechos achados, o cartão diz «4 trechos» — e dá o
+custo de errar a folga para curto: quem envia sem digitar vê o rótulo. [3] é o argumento: os mesmos 1,9 s
+de recarga, escondidos atrás de 4 s de digitação, com o rótulo ausente da tela e a resposta vindo em 670 ms.
+A placa, ela, ficou livre por ~5 min entre um braço e outro.
+
+Uma ponta que a régua deixou solta e foi conferida à parte: a última linha do log trazia uma fileira «Sem
+título». `scratch/_confere_lista.mjs` comparou a barra lateral com `indice.json` no mesmo instante — a
+fileira tinha «a pergunta digitada devaga… / 3 mensagens» e o índice o mesmo id `1a29b20e5b4-2`. É o atraso
+de publicação de ≤1 s que a parte 25 já registrava, não a poda comendo conversa.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1580 passed; 0 failed; 35 ignored — 11,24 s (três testes novos; o do lock nasceu vermelho por mutação, como acima) |
+| `cargo check --all-targets` | 0 `warning:`; `Checking aether v0.1.0` → `Finished dev profile` em 13,64 s |
+| `tsc --noEmit` / `npm run build` | sem erro de tipo; chunk de entrada 121161 B <= teto 160000 B — igual ao da parte 25 porque nada na frente mudou |
+| porta 9333 depois da limpeza | nenhum processo, nenhuma escuta; app relançado sem a variável de depuração |
+
+Correção de registro, sem reescrever o que já foi escrito: a parte 25 estimou «~600 MB» no item (6). O
+lido é 719,8 MiB residente e 680,8 MiB devolvidos. O item estava certo sobre o defeito e errado sobre o
+tamanho.
+
+### Limpeza
+
+`ativo` de volta em `"opencode"` (`visao.json` lido depois de gravado); as quatro conversas-sonda apagadas
+pelos dois toques da fileira lateral (`scratch/_varre_conversas.mjs`), e lista + `indice.json` ficaram só
+com a conversa da pessoa («a pasta teste…», 31 mensagens, `1a290ea26e0-0`); `indice.aether` regravado às
+20:28 com 154 911 B — o mesmo tamanho de antes das sondas, o que é a prova de que os trechos delas saíram
+junto com os arquivos. Amostrador de VRAM morto, árvore de depuração morta pela raiz (`aether vivos: 0 |
+5173: 0 | 9333: 0`) e a janela relançada sem a variável. As réguas ficam em `scratch/` (`amo_vram.ps1`,
+`_descanso.mjs`, `_confere_lista.mjs`, `_espera_janela.ps1`), porque servem para a próxima folga que a casa
+precisar.
+
+### ALEGADO, não medido
+
+(1) Os 5 min são julgamento, não medida: errar para curto custa o rótulo de 1,9 s, errar para longo custa a
+placa presa, e a folga escolheu a ponta mais barata — mas nenhum tempo de leitura real foi cronometrado para
+chegar ali. (2) **Colar e enviar** continua pagando a recarga na cara: foi exatamente o braço [2], e a
+recarga não tem para onde se esconder quando não há digitação. (3) O `esta_indexando()` é lido no código; a
+varredura nunca foi corrida por cima de um tick de descanso, então «a indexação não é cortada» é construção.
+(4) Um turno que dura mais que a folga e volta para a memória paga recarga no meio do caminho — o carimbo é
+do fim do uso, não do início. (5) Multi-janela: duas janelas compartilham um `Custodio`, e não foi conferido
+o que a segunda vê no instante em que a primeira descansa. (6) O `aquescendo` de quem digita não foi tocado
+por esta mudança e continua sendo o caminho que esconde a carga; a folga só o deixa acontecer mais vezes.
+(7) O **LLM do chat** continua residente até fechar o aplicativo: `engine.rs` não tem caminho de folga
+nenhum, e os pesos do modelo de conversa são a placa presa seguinte — é a próxima fatia candidata. (8) Fora
+do escopo desta passagem e não resolvido: `%APPDATA%/ai.aether.core/ide.json` aponta para um projeto
+temporário de teste (`Temp/aether-cargo/projeto`) e há um `ide.json.sondbak` sobrando ao lado — estado
+anterior a esta passagem, não escrito por ela. Carregam das partes 23, 24 e 25: `rev_ms=2022 mudadas=Ok(0)`;
+a dobra (`/compactar`) com a caixa cheia vista só por construção; recusa por placa, por modelo ausente e por
+prazo estourado percorridas uma por uma; o Parar no braço do serviço cadastrado; e a decisão de produto
+sobre perder o pedido parado quando a caixa já tem texto digitado.
