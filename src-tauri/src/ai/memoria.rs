@@ -136,6 +136,18 @@ pub const TOKENS_POR_TURNO: usize = 8_192;
 /// outra coisa.
 pub const FOLGA_CODIFICADOR: Duration = Duration::from_secs(5 * 60);
 
+/// A conta nua do descanso: os pesos saem quando já passaram `folga_ms` desde o
+/// último toque. É uma só régua para a casa inteira — o codificador (`esfriar_se_ocioso`)
+/// e o modelo de conversa (`descansar_se_ocioso`) esfriam por esta conta — porque duas
+/// noções de «ocioso» seriam dois acordos sobre quando a placa volta. Carimbo zero é
+/// «esta execução nunca carregou estes pesos» e nunca autoriza soltar nada, por mais
+/// velha que a execução esteja; um relógio que voltou — ajuste do sistema, suspensão da
+/// máquina — também não, porque o último toque passa a ser futuro e a casa não manda
+/// embora o que acabou de ser usado.
+pub(crate) fn hora_de_esfriar(usado: u64, agora: u64, folga_ms: u64) -> bool {
+    usado != 0 && agora >= usado && agora - usado >= folga_ms
+}
+
 /// A regra que decide se a verba do turno acabou. A primeira conversa entra
 /// sempre, maior que a verba ou não: sem essa exceção um histórico com uma
 /// conversa só, grande, ficaria para sempre fora do índice — e o atraso que a
@@ -2829,16 +2841,6 @@ impl Custodio {
         Ok(era)
     }
 
-    /// A conta nua do descanso: os pesos saem quando já passaram `folga_ms` desde o
-    /// último toque. Carimbo zero é "esta execução nunca carregou um codificador" e
-    /// nunca autoriza soltar nada, por mais velha que a execução esteja; um relógio
-    /// que voltou — ajuste do sistema, suspensão da máquina — também não, porque o
-    /// último toque passa a ser futuro e a casa não manda embora o que acabou de ser
-    /// usado.
-    fn hora_de_esfriar(usado: u64, agora: u64, folga_ms: u64) -> bool {
-        usado != 0 && agora >= usado && agora - usado >= folga_ms
-    }
-
     /// Solta os pesos do codificador depois de `folga` sem que ninguém os toque, sem
     /// mexer no índice nem nos vetores das consultas: o descanso devolve a placa, não
     /// muda de ideia — os trechos continuam valendo e a busca seguinte esconde a
@@ -2856,7 +2858,7 @@ impl Custodio {
             return false;
         }
         let folga_ms = folga.as_millis() as u64;
-        if !Self::hora_de_esfriar(self.usado_em.load(Ordering::Relaxed), agora_ms(), folga_ms) {
+        if !hora_de_esfriar(self.usado_em.load(Ordering::Relaxed), agora_ms(), folga_ms) {
             return false;
         }
         let mut guard = match self.carregado.try_lock() {
@@ -2872,7 +2874,7 @@ impl Custodio {
         // Relido sob o lock: entre a olhada de cima e a tomada alguém pode ter pedido
         // os pesos, e mandá-los embora nesse intervalo seria esfriar a casa no meio de
         // um turno — o defeito que a folga existe para não cometer.
-        if !Self::hora_de_esfriar(self.usado_em.load(Ordering::Relaxed), agora_ms(), folga_ms) {
+        if !hora_de_esfriar(self.usado_em.load(Ordering::Relaxed), agora_ms(), folga_ms) {
             return false;
         }
         *guard = None;
@@ -6442,19 +6444,19 @@ mod testes {
     fn o_relogio_do_descanso() {
         const FOLGA: u64 = 300_000;
         const AGORA: u64 = 1_700_000_000_000;
-        assert!(!Custodio::hora_de_esfriar(0, AGORA, FOLGA), "carimbo zero nunca foi toque");
+        assert!(!hora_de_esfriar(0, AGORA, FOLGA), "carimbo zero nunca foi toque");
         assert!(
-            !Custodio::hora_de_esfriar(0, AGORA + FOLGA * 10, FOLGA),
+            !hora_de_esfriar(0, AGORA + FOLGA * 10, FOLGA),
             "mil folgas depois de nada continuam nada"
         );
         assert!(
-            !Custodio::hora_de_esfriar(AGORA - (FOLGA - 1), AGORA, FOLGA),
+            !hora_de_esfriar(AGORA - (FOLGA - 1), AGORA, FOLGA),
             "vencendo daqui a um milissegundo ainda é cedo"
         );
-        assert!(Custodio::hora_de_esfriar(AGORA - FOLGA, AGORA, FOLGA), "vencida a folga, os pesos saem");
-        assert!(Custodio::hora_de_esfriar(AGORA - FOLGA - 1, AGORA, FOLGA), "mais velho é mais descanso");
+        assert!(hora_de_esfriar(AGORA - FOLGA, AGORA, FOLGA), "vencida a folga, os pesos saem");
+        assert!(hora_de_esfriar(AGORA - FOLGA - 1, AGORA, FOLGA), "mais velho é mais descanso");
         assert!(
-            !Custodio::hora_de_esfriar(AGORA + 10_000, AGORA, FOLGA),
+            !hora_de_esfriar(AGORA + 10_000, AGORA, FOLGA),
             "relógio que voltou não expulsa quem acabou de ser usado"
         );
     }

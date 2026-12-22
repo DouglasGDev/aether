@@ -277,6 +277,7 @@ pub fn run() {
             // relógio mais miúdo que este. A chamada não espera o motor, então o
             // passo de 30 s nunca é um turno parado na porta.
             let codificador = Arc::clone(&app.state::<AppState>().memoria);
+            let conversa = Arc::clone(&app.state::<AppState>().ai);
             tauri::async_runtime::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(30));
                 loop {
@@ -291,11 +292,15 @@ pub fn run() {
                         let _ = relogio.emit("agenda-evento", &relatorio.evento());
                     }
                     // A olhada é barata e não espera nada; o que cai — os pesos do
-                    // codificador saindo da placa — é trabalho de thread bloqueante,
-                    // então vai para o mesmo lugar para onde vai uma carga.
+                    // codificador e os do modelo de conversa saindo da placa — é
+                    // trabalho de thread bloqueante, então vai para o mesmo lugar para
+                    // onde vai uma carga. Os dois no mesmo passo porque a casa tem uma
+                    // noção de ocioso só, e uma placa só para devolver.
                     let casa = Arc::clone(&codificador);
+                    let motor = Arc::clone(&conversa);
                     tauri::async_runtime::spawn_blocking(move || {
                         casa.esfriar_se_ocioso(ai::memoria::FOLGA_CODIFICADOR);
+                        motor.descansar_se_ocioso(state::FOLGA_MOTOR);
                     });
                 }
             });

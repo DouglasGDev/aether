@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Trava de um dado de estado puro: um `Option`, um `Vec`, um `HashMap` ou um
@@ -210,6 +211,15 @@ fn poda(cache: &mut HashMap<PathBuf, FichaGuardada>, teto: usize) {
     }
 }
 
+/// Quanto tempo os pesos do modelo de conversa ficam de pé depois do último toque.
+/// É o dobro da folga do codificador porque o que ela segura é de outro tamanho: um
+/// 9B em Q4 são gigabytes de placa e a recarga é o turno inteiro esperando, não os
+/// 1,9 s do rótulo. Dez minutos é o intervalo em que a pessoa saiu da conversa sem
+/// fechar o aplicativo — ler um documento, voltar para outra janela — e não o
+/// intervalo em que ela ainda está nela. A conta é a mesma do codificador
+/// (`crate::ai::memoria::hora_de_esfriar`): a casa tem uma noção de ocioso, não duas.
+pub const FOLGA_MOTOR: Duration = Duration::from_secs(10 * 60);
+
 /// Estado da IA local. A geração é bloqueante e pesada, então o motor fica atrás
 /// de um Mutex: um turno por vez, e quem chama roda em spawn_blocking.
 pub struct AiRuntime {
@@ -251,6 +261,11 @@ pub struct AiRuntime {
     /// aprovação nunca chega.
     janela: Mutex<Option<usize>>,
     loaded: Mutex<Option<LoadedModel>>,
+    /// O relógio do último toque nos pesos, em `crate::agenda::agora_ms`. Carimba o
+    /// fim de todo `acquire` — turno, `preload`, ponte, adaptadores — porque quem fica
+    /// com o motor segura exatamente esta trava, e o carimbo é o último instante de uso
+    /// que a casa conhece. Zero é «esta execução nunca carregou um modelo».
+    usado_em: AtomicU64,
     /// Separado do motor: o turno segura `loaded` durante a geração inteira, e a
     /// UI precisa ler o nome do modelo nesse meio tempo para mostrar o card.
     loaded_id: Mutex<Option<String>>,
@@ -473,6 +488,7 @@ impl AiRuntime {
             acelerador: Mutex::new(None),
             janela: Mutex::new(None),
             loaded: Mutex::new(None),
+            usado_em: AtomicU64::new(0),
             loaded_id: Mutex::new(None),
             history: Mutex::new(Vec::new()),
             resumo: Mutex::new(None),
@@ -1114,6 +1130,10 @@ impl AiRuntime {
             *guard = Some(LoadedModel { engine, template, spec });
         }
         *trava_estado(&self.loaded_id) = Some(spec.id.to_string());
+        // Todo caminho que fica com os pesos carimba o instante, carga nova ou
+        // reutilizada. É este carimbo — e não o que a tela mostra — que autoriza o
+        // descanso a devolvê-los à placa.
+        self.usado_em.store(crate::agenda::agora_ms(), Ordering::Relaxed);
         Ok(guard)
     }
 
@@ -1173,6 +1193,66 @@ impl AiRuntime {
             return Ok(false);
         };
         self.solta_motor(&id)
+    }
+
+    /// Solta os pesos do modelo de conversa depois de `folga` sem turno, devolvendo a
+    /// placa sem mexer no que a casa lembra: o histórico do buffer, o resumo e o
+    /// arquivo da conversa ficam onde estão. É o `solta_motor` com outra razão — a
+    /// troca de janela derruba o motor porque os pesos não servem mais à janela pedida,
+    /// o descanso derruba porque ninguém os procurou — e a KV vai junto: o turno
+    /// seguinte pré-prefila de novo, e é por isso que a folga é o dobro da do
+    /// codificador. Devolve `true` só quando havia pesos e eles saíram.
+    ///
+    /// Não leva o `deslocado` junto. Ele diz qual conversa o **buffer** carrega, e o
+    /// buffer sobrevive à descarga; apagá-lo faria o próximo `assumir_conversa` reabrir
+    /// um arquivo que já está na memória dizendo que não sabe de nada. A KV morta é do
+    /// motor, e o motor sabe que está vazio.
+    ///
+    /// Passa a vez, nunca espera: é chamada do relógio de 30 s do aplicativo, e um
+    /// ticker parado no lock de uma geração atrasaria as aprovações e a agenda pela
+    /// mesma porta.
+    pub fn descansar_se_ocioso(&self, folga: Duration) -> bool {
+        if self.is_busy() {
+            // Um turno em voo empurra o relógio: a folga conta do FIM do uso. Sem
+            // isto, um turno mais longo que a folga seria cortado pelo descanso no
+            // instante em que a pessoa recebe a resposta — cobrando a recarga de
+            // gigabytes de uma conversa que acabou de acontecer.
+            self.usado_em.store(crate::agenda::agora_ms(), Ordering::Relaxed);
+            return false;
+        }
+        let folga_ms = folga.as_millis() as u64;
+        let ocioso = |usado_em: &AtomicU64| {
+            let tocado = usado_em.load(Ordering::Relaxed);
+            crate::ai::memoria::hora_de_esfriar(tocado, crate::agenda::agora_ms(), folga_ms)
+        };
+        if !ocioso(&self.usado_em) {
+            return false;
+        }
+        let mut guard = match self.trava_motor_sem_esperar() {
+            // Motor nas mãos de uma carga, de um turno ou de uma ponte, ou trava
+            // envenada por um pânico: nos casos a resposta é «não é agora», e o
+            // próximo toque do relógio decide de novo.
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        if guard.is_none() {
+            return false;
+        }
+        // Relido sob a trava: entre a olhada de cima e a tomada um turno pode ter
+        // reservado o lugar e estar a caminho do `acquire`. O vão que sobra — reserva
+        // depois desta relida — é o mesmo que `unload` documenta, e custa uma recarga,
+        // nunca um turno quebrado: quem chega depois encontra `None` e carrega limpo.
+        if self.is_busy() || !ocioso(&self.usado_em) {
+            return false;
+        }
+        *guard = None;
+        *trava_estado(&self.acelerador) = None;
+        *trava_estado(&self.janela) = None;
+        *trava_estado(&self.loaded_id) = None;
+        // Sem motor não há pesos, e dizer que algo está aplicado sobre nada é a
+        // mentira que `solta_motor` já recusa para o «descarregar» da tela.
+        *trava_estado(&self.aplicados) = Vec::new();
+        true
     }
 }
 
@@ -2063,6 +2143,90 @@ mod tests {
 
         drop(negado);
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// Numa casa que nunca carregou um modelo não há o que descansar, e o descanso não
+    /// pode fingir que há: folga de um instante, carimbo velho de uma vida passada, e a
+    /// resposta é «nada a soltar» nos dois casos. A ponta que importa é a segunda — sem
+    /// a olhada em `loaded`, um carimbo velho faria o ticker trabalhar sobre nada e
+    /// ainda gravar nos caches que não havia nada para gravar.
+    #[test]
+    fn a_casa_sem_motor_nao_tem_o_que_descansar() {
+        let ai = runtime_de_teste("descanso-fria");
+        assert!(
+            !ai.descansar_se_ocioso(Duration::ZERO),
+            "nunca carregado é nada a soltar, mesmo com folga de um instante"
+        );
+        ai.usado_em
+            .store(crate::agenda::agora_ms() - 20 * 60 * 1000, Ordering::Relaxed);
+        assert!(
+            !ai.descansar_se_ocioso(FOLGA_MOTOR),
+            "carimbo velho sem pesos atrás da trava continua sendo nada"
+        );
+        assert!(ai.loaded_id().is_none(), "o descanso não pode descrever um motor");
+        assert!(
+            ai.janela().is_none(),
+            "a janela lida pelo `ai_status` não pode nascer de um descanso sobre nada"
+        );
+    }
+
+    /// O descanso passa a vez, não espera a geração. É a propriedade que permite
+    /// chamá-lo do relógio de 30 s: um ticker parado no lock do motor atrasaria as
+    /// aprovações e a agenda pela mesma porta que um turno está usando — e aqui o
+    /// prejuízo seria maior que o do codificador, porque uma carga de gigabytes não é
+    /// uma resposta de 1,9 s.
+    #[test]
+    fn o_descanso_do_motor_nao_espera_a_geracao() {
+        let ai = runtime_de_teste("descanso-ocupado");
+        ai.usado_em
+            .store(crate::agenda::agora_ms() - 20 * 60 * 1000, Ordering::Relaxed);
+        // O guard preso é a geração em curso: o turno segura `loaded` do primeiro
+        // token ao último, por design (CONC2).
+        let guard = ai.loaded.lock().expect("motor envenenado");
+        let (tx, rx) = mpsc::channel();
+        let outro = Arc::clone(&ai);
+        std::thread::spawn(move || {
+            let _ = tx.send(outro.descansar_se_ocioso(FOLGA_MOTOR));
+        });
+        let resposta = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("o descanso esperou o motor: o ticker de 30 s prenderia o turno inteiro");
+        assert!(
+            !resposta,
+            "o descanso soltou pesos que alguém segurava — a geração perderia o motor no meio"
+        );
+        drop(guard);
+    }
+
+    /// Um turno em voo empurra o relógio do descanso. É a diferença entre contar a
+    /// folga do começo e do fim do uso: com um modelo de 9B, cortar o descanso no meio
+    /// de uma conversa longa e cobrar a recarga no instante em que a pessoa recebe a
+    /// resposta seria o aplicativo punindo quem o usou.
+    #[test]
+    fn o_turno_em_curso_empurra_o_relogio_do_descanso() {
+        let ai = runtime_de_teste("descanso-em-curso");
+        ai.usado_em
+            .store(crate::agenda::agora_ms() - 20 * 60 * 1000, Ordering::Relaxed);
+        let reserva = ai.reservar().expect("a casa livre aceita a reserva");
+        assert!(
+            !ai.descansar_se_ocioso(FOLGA_MOTOR),
+            "com turno em curso o descanso tem de passar a vez"
+        );
+        let tocado_agora = crate::agenda::agora_ms() - ai.usado_em.load(Ordering::Relaxed);
+        assert!(
+            tocado_agora < 60_000,
+            "o turno em curso não empurrou o relógio: a folga contaria do começo do uso \
+             e um turno longo seria cortado no meio ({tocado_agora} ms desde o toque)"
+        );
+        assert!(
+            !ai.descansar_se_ocioso(FOLGA_MOTOR),
+            "empurrado o relógio, o toque seguinte também tem de recusar"
+        );
+        drop(reserva);
+        assert!(
+            !ai.descansar_se_ocioso(FOLGA_MOTOR),
+            "sem motor na mão a folga recém-empurrada ainda é cedo"
+        );
     }
 
 

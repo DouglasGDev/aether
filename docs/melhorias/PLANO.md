@@ -4871,3 +4871,171 @@ anterior a esta passagem, não escrito por ela. Carregam das partes 23, 24 e 25:
 a dobra (`/compactar`) com a caixa cheia vista só por construção; recusa por placa, por modelo ausente e por
 prazo estourado percorridas uma por uma; o Parar no braço do serviço cadastrado; e a decisão de produto
 sobre perder o pedido parado quando a caixa já tem texto digitado.
+
+## Passagem do maintainer sobre a vigésima quinta leva, parte 27: os pesos do modelo de conversa vão dormir depois da folga (medido 2026-12-21)
+
+O item (7) do alegado da parte 26 já nomina esta fatia: «o **LLM do chat** continua residente até fechar o
+aplicativo: `engine.rs` não tem caminho de folga nenhum, e os pesos do modelo de conversa são a placa presa
+seguinte». Medido aqui, o peso residente é **7 545,5 MiB** e o que volta para a placa é **7 506,2 MiB** —
+dez vezes o codificador da parte 26. A janela que segurava isso é a mesma: um turno aconteceu, a pessoa foi
+trabalhar em outra coisa, e a placa continuou ocupada até o aplicativo fechar. Esta passagem manda os pesos
+do motor de conversa embora quando ninguém os procura, sem tocar no que a casa lembra.
+
+### A régua
+
+Duas réguas, **nenhuma linha de sonda dentro do código**, e — diferente da parte 26 — nenhum rótulo novo na
+tela: o gerenciador de modelos já mostra os três espelhos que a evicção derruba.
+
+- `scratch/amo_vram.ps1`, a régua da parte 26, com intervalo de 12 s: 55 amostras de 21:04:45 a 21:17:24
+  sobre o pid 23108, lendo `\GPU Process Memory(*)\Dedicated Usage` e `\GPU Adapter Memory(*)\Dedicated Usage`.
+- `scratch/_llm_descanso.mjs` corre os três braços pela janela real e cronometra o instante em que a fileira
+  fica `Em uso`, o da descarga e o da resposta. As três leituras são fala do produto: `.model-acelerador`
+  (`ModelManager.tsx:274`), `.model-alojamento` (`:288`) e `div.model-variant.loaded` (`:518`) são os
+  espelhos `acelerador`, `janela` e `loaded_id` do `AiRuntime` — exatamente os campos que
+  `descansar_se_ocioso` derruba — e o botão «Usar» é o `model_load` (`commands.rs:1426`) que cai em
+  `ai.preload` → `acquire` (`commands.rs:1455`), o caminho do dono da máquina, não um atalho da régua.
+
+Antes de rodar, a régua teve de corrigir duas coisas que ela mesma havia suposto. A porta para o gerenciador
+não é a linha de contexto da conversa — aquela só anuncia «Modelos» quando já há um modelo carregado
+(`App.tsx:2051`), o que seria usar a régua para medir a régua — e sim o item da engrenagem, que existe
+sozinho (`lib/telas.ts:37`). E a fileira do modelo de conversa não se acha pelo nome: a fileira escreve só o
+quant («Q4_K_M AUTOMÁTICO 5,4 GiB»), o nome da família está no cartão-pai `.model-family-name`, então a
+escolha é por família e depois por fileira sem botão «Baixar». Os rótulos foram lidos em
+`locales/pt-BR.json` («Modelos», «Usar», «Em uso») e conferidos na tela com `scratch/_olha_tela.mjs` e
+`scratch/_olha_fileiras.mjs`.
+
+Um descarte registrado porque é o tipo de coisa que contamina uma passagem: no meio da medição chegou ao
+lote um texto de log de uma execução que não existe nesta máquina — o arquivo não estava em `scratch/`, não
+havia processo da régua, e os carimbos dele estavam ~3 min adiantados sobre o relógio real, descrevendo
+seletores que a fonte desmente. Nada foi aproveitado dali; cada seletor foi relido na fonte e na janela
+viva. A medição abaixo é só o que saiu dos arquivos `scratch/_llm27.log` e `scratch/_vram27b.log`.
+
+Estado da máquina na medição: fonte `ativo: "local"` escrita à mão neste arquivo (o mesmo que a tela de
+fontes grava), modelo `ornith-1.5-9b-Q4_K_M` (5,78 GB em disco), `contexto: 65536`,
+`maxTokens: 900`, `pensamento: false`. A placa é uma RX 9060 XT; o chip do gerenciador, não a régua, é quem
+diz que coube inteira.
+
+### A mudança
+
+`FOLGA_MOTOR` = 10 min (`state.rs:221`) e `descansar_se_ocioso(folga)` (`state.rs:1214`), chamada pelo mesmo
+relógio de 30 s que a parte 26 usou (`lib.rs:301-303`), agora com os dois descansos num único passo de
+`spawn_blocking`. O dobro da folga do codificador é a medida de [A]: levantar o codificador custava 1,9 s,
+levantar este motor custa 15,5 s. As regras:
+
+- **um relógio só, nos dois sentidos**: `hora_de_esfriar` deixou de ser função associada de `Custodio` e é
+  `pub(crate) fn` do módulo (`memoria.rs:147`), usado pelo codificador e por este descanso — duas noções de
+  ocioso seriam dois acordos sobre quando a placa volta. `usado_em: AtomicU64` (`state.rs:268`) é carimbado
+  no fim de todo `acquire` (`state.rs:1136`), carga nova ou reutilizada; carimbo zero é «esta execução nunca
+  carregou» e nunca expulsa nada, e relógio que voltou também não.
+- **o turno em voo empurra o relógio** (`state.rs:1215-1222`): `is_busy()` verdadeiro carimba `agora_ms` e
+  devolve `false`, porque a folga conta do FIM do uso. Cortar no meio de uma conversa longa e cobrar a
+  recarga de gigabytes no instante em que a pessoa recebe a resposta seria o aplicativo punindo quem o usou.
+- **passa a vez, nunca espera**: `trava_motor_sem_esperar()` (`state.rs:946`); trava nas mãos de uma carga,
+  de um turno ou de uma ponte, e trava envenada, respondem `false` — o próximo toque decide de novo. Aqui o
+  `try_lock` é mais barato que no codificador por um motivo estrutural: o turno segura `loaded` do primeiro
+  token ao último (CONC2, `state.rs:1265`), então segurar os pesos é segurar o mutex, e olhar sem esperar é
+  suficiente.
+- **relê o carimbo sob a trava** (`state.rs:1245`). O vão que sobra — reserva depois da relida — é o mesmo
+  que `unload` documenta: custa uma recarga, nunca um turno quebrado, porque quem chega depois encontra
+  `None` e carrega limpo.
+- **não é o `solta_motor`**: a troca de janela derruba o motor porque os pesos não servem mais à janela
+  pedida; o descanso derruba porque ninguém os procurou. Vão junto `loaded`, `acelerador`, `janela`,
+  `loaded_id` e `aplicados` — dizer que algo está aplicado sobre nada é a mentira que `solta_motor` já
+  recusa para o «descarregar» da tela. **Fica** o histórico do buffer, o resumo, o índice e o arquivo da
+  conversa, e fica também o `deslocado` (`state.rs:1206-1209`): ele diz qual conversa o **buffer** carrega,
+  e o buffer sobrevive à descarga; apagá-lo faria o próximo `assumir_conversa` reabrir um arquivo que já
+  está na memória dizendo que não sabe de nada. A KV morta é do motor, e o motor sabe que está vazio.
+- O `impl Drop for Motor` (`ggml/mod.rs:550-561`) cai `liberar_adapter` → `liberar_contexto` →
+  `liberar_modelo`, por isso o `None` devolve VRAM de fato — e por isso o `Option` é esvaziado na thread de
+  bloqueio, não no corpo do ticker.
+
+Três testes: `a_casa_sem_motor_nao_tem_o_que_descansar` (`state.rs:2154`, folga de um instante numa casa que
+nunca carregou e carimbo de 20 min sem pesos atrás da trava — nos dois casos `false`, e o descanso não pode
+descrever um motor nem fazer `janela()` nascer de uma olhada sobre nada); `o_descanso_do_motor_nao_espera_a_geracao`
+(`:2179`, `loaded` segurado por outro fio com o carimbo vencido, resposta esperada em 5 s, `true` pendura
+«solto pesos que alguém segurava» e timeout pendura «esperou o motor»); `o_turno_em_curso_empurra_o_relogio_do_descanso`
+(`:2206`, reserva tomada, recusa, carimbo a menos de 60 s, nova recusa, e recusa depois de solta a reserva).
+
+O vermelho veio por mutação, três vezes, porque o método tem de existir para o teste compilar:
+
+- tirar o carimbo do ramo `is_busy` matou `o_turno_em_curso_empurra_o_relogio_do_descanso` com «o turno em
+  curso não empurrou o relógio: a folga contaria do começo do uso e um turno longo seria cortado no meio
+  (1 200 000 ms desde o toque)»;
+- trocar `trava_motor_sem_esperar()` por `.lock().unwrap()` matou `o_descanso_do_motor_nao_espera_a_geracao`
+  com `Timeout` em «o descanso esperou o motor: o ticker de 30 s prenderia o turno inteiro»;
+- trocar `if guard.is_none()` por `if false` matou `a_casa_sem_motor_nao_tem_o_que_descansar` em «carimbo
+  velho sem pesos atrás da trava continua sendo nada».
+
+Cada mutação escolheu um teste, e só um. Nada na frente foi tocado: `git status` desta passagem tem
+exatamente três arquivos Rust (`state.rs`, `ai/memoria.rs`, `lib.rs`) e 191 inserções contra 20 remoções.
+
+### Medido ao vivo
+
+Rota local, Ornith 1.5 9B Q4_K_M, pid 23108, e a conversa nova é o braço [C]:
+
+| instante | o que a janela mostrou | aether na placa |
+|---|---|---|
+| 21:04:45 | baseline: `.model-card` aberto, **nenhum** chip, **nenhuma** fileira `loaded` | **0 MiB**; adaptador 2 528,4 MiB |
+| 21:04:50 → 21:05:02 | **[A]** «Usar» na família Ornith 1.5 9B: fileira `Em uso`, `GPU Vulkan0`, «5,4 GiB de pesos, 2 GiB de cache e 52,3 MiB de estado recorrente **inteiros na placa**» — em **15 483 ms** | 0 → 4 860,9 (21:05:00) → **7 545,5 MiB** (21:05:14); adaptador → 10 025,1 MiB |
+| 21:05:06 → 21:15:18 | 720 s sem um toque; a régua só leu DOM | 7 545,5 MiB o tempo todo |
+| 21:15:18 → 21:15:32 | **descarga pelo tick de 30 s: 7 506,2 MiB devolvidos** | 7 545,5 → **39,3 MiB**; adaptador 10 022,7 → 2 506,7 MiB |
+| 21:17:10 e 21:17:14 | **[B]** gerenciador reaberto duas vezes: sem chip, sem `loaded` — o espelho caiu com o motor | 39,3 MiB |
+| 21:17:16 → 21:17:34 | **[C]** conversa nova, «responda apenas com a palavra: certo» → «certo» em **18 239 ms** | 39,3 → **5 541,7 MiB** (21:17:24), subindo |
+| 21:17:38 | os chips voltaram e a fileira diz «Em uso» outra vez | 5 541,7 MiB |
+
+Os três braços respondem as três perguntas. [A] dá o preço de levantar os pesos: **15,5 s** e **7 545,5 MiB**
+de placa, com o cache de 2 GiB junto. [B] prova que a descarga não pediu licença: entre a última amostra
+cheia (21:15:18) e a primeira vazia (21:15:32) ninguém tocou no aplicativo, e o vão bate com o acordo — o
+carimbo foi posto no fim do `acquire` por volta de 21:05:02, a folga de 600 s vence às 21:15:02, e o tick de
+30 s decide na volta. Caiu a **39,3 MiB**, o mesmo assoalho sem pesos da parte 26. [C] é o que a pessoa paga
+por a folga ter acertado: um turno cujo motor estava vazio levou **18 239 ms** do envio à palavra; subtraindo
+os 15 483 ms da carga, a resposta em si é da ordem de **2,7 s** — aritmética sobre os dois braços, não uma
+medida de turno quente, que esta passagem não correu. O que [C] não é: um turno colado no descanso anterior
+com digitação antes do envio, que é onde a recarga se escondeu na parte 26 — aqui a régua não digitou nada, e
+o custo apareceu inteiro.
+
+### Gates
+
+| Gate | Medido nesta passagem |
+|---|---|
+| `cargo test --lib` | 1583 passed; 0 failed; 35 ignored em 10,79 s (três testes novos, nascidos vermelhos por mutação, como acima) — corridos antes da medição ao vivo, na mesma árvore: com a janela de pé o cargo não consegue ligar sobre o `target\debug\aether.exe` |
+| `cargo check --all-targets` | 0 `warning:` |
+| `tsc --noEmit` / `npm run build` | sem erro de tipo; chunk de entrada 121161 B <= teto 160000 B — igual ao da parte 26 porque nada na frente mudou |
+| porta 9333 depois da limpeza | `aether vivos: 0 \| 5173: 0 \| 9333: 0`; janela relançada sem a variável de depuração |
+
+### Limpeza
+
+A conversa-sonda «responda apenas com a palavra: certo» (3 mensagens) foi apagada pelos dois toques da
+fileira lateral com `scratch/_varre_conversas.mjs`, e a lista ficou só com a conversa da pessoa
+(«a pasta teste…», 31 mensagens, `1a290ea26e0-0`); `conversas/` tem o `indice.json` de volta com essa única
+ficha e o arquivo dela. `ativo` de volta em `"opencode"` (`visao.json` lido depois de gravado).
+`geracao.json` conferido: o «Usar» fixou `ornith-1.5-9b-Q4_K_M`, que já era o valor anterior — nada a
+repor. Amostradores mortos pelo pé: o da primeira subida (pid 28916) sobreviveu à morte da tarefa que o
+lançou e foi cortado à parte, com a conferência de 0 processos restantes cujo comando cite `amo_vram`.
+Árvore de depuração morta por `scratch/_mata_dev.ps1` e a janela relançada sem a variável. As réguas ficam
+em `scratch/` (`_llm_descanso.mjs`, `_olha_tela.mjs`, `_olha_fileiras.mjs`, `amo_vram.ps1`,
+`_varre_conversas.mjs`) com os logs `_llm27.log` e `_vram27b.log`, porque a folga seguinte vai querer a
+mesma comparação.
+
+### ALEGADO, não medido
+
+(1) Os 10 min são julgamento com preço conhecido, não medida: errar para curto custa a recarga de 15,5 s na
+cara do turno, errar para longo custa 7 506,2 MiB presos — mas nenhum padrão real de volta da pessoa foi
+cronometrado para chegar ali. (2) **Colar e enviar** depois do descanso paga a recarga inteira: foi
+exatamente o braço [C], 18 239 ms para uma palavra; a folga do codificador tinha a digitação para se esconder,
+esta não tem. (3) O vão entre a relida sob a trava e uma reserva que chega depois é construção lida do
+acordo do `unload`: nunca foi exercido ao vivo, e a aposta — recarga, não turno quebrado — continua aposta.
+(4) Um turno mais longo que a folga empurra o relógio a cada toque; o ramo foi testado em código e nenhum
+turno de mais de 10 min foi corrido. (5) Que a **lembrança** sobreviveu à descarga é dito pelo código, não
+medido: o braço [C] correu numa conversa nova, então nada nesta passagem conferiu que um turno velho, com
+histórico no buffer e `deslocado` intacto, respondeu depois de uma descarga sem reabrir arquivo nem perder
+fio. (6) O turno quente (~2,7 s) é subtração de dois braços, não cronometragem. (7) Multi-janela: duas
+janelas compartilham um `AiRuntime`, e não foi conferido o que a segunda vê no instante em que a primeira
+descansa. (8) A placa presa seguinte tem nome e endereço: o reconhecedor de voz fica residente do mesmo
+jeito — `Escuta::largar()` (`voz/escuta.rs:197`) só é chamado por `voz/mod.rs:360`, quando a pessoa troca o
+modelo, nunca por folga — e o modelo de voz nesta máquina são 434 MB. Fora do escopo e não resolvido,
+carregado das partes 23, 24, 25 e 26: `rev_ms=2022 mudadas=Ok(0)`; a dobra (`/compactar`) com a caixa cheia
+vista só por construção; recusa por placa, por modelo ausente e por prazo estourado percorridas uma por uma;
+o Parar no braço do serviço cadastrado; a decisão de produto sobre perder o pedido parado quando a caixa já
+tem texto; e `%APPDATA%/ai.aether.core/ide.json` apontando para um projeto temporário de teste com um
+`ide.json.sondbak` ao lado.
