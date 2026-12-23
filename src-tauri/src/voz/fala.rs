@@ -255,15 +255,21 @@ impl Parlante {
     /// Solta o modelo que estiver aberto, sem cortar nada: é o descanso da casa, não a mão de
     /// quem apaga um arquivo. O acuse entra na mesma fila das falas, então uma frase pedida
     /// pouco antes é falada até o fim e a instância cai depois — o descanso espera a vez, nunca
-    /// interrompe. Devolve falso quando não havia instância nenhuma ou quando a thread não
-    /// respondeu; nos dois casos não há o que contar como devolvido.
+    /// interrompe. Devolve falso quando não havia instância nenhuma, quando a thread não
+    /// respondeu, ou quando a pasta nomeada deixou de ser a aberta; nos três casos não há o
+    /// que contar como devolvido.
     pub fn descansar(&self) -> bool {
         let aberto = {
             let guard = trava_estado(&self.estado.aberta);
             guard.clone()
         };
         match aberto {
-            Some(dir) => self.acuse(dir, false),
+            Some(dir) => {
+                // O acuse diz que a thread respondeu, não que ela derrubou algo: o ramo de
+                // ack devolve o acuse mesmo quando a pasta não é a que está aberta. Contar a
+                // resposta como queda zeraria o relógio da casa com o peso ainda na mão.
+                self.acuse(dir, false) && trava_estado(&self.estado.aberta).is_none()
+            }
             None => false,
         }
     }
@@ -652,6 +658,7 @@ fn remover_urls(texto: &str) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use super::super::{modelos, pastas_da_dll, raiz_dos_modelos, FOLGA_VOX, MotorVoz};
 
     #[test]
     fn cercas_de_codigo_nao_sao_faladas() {
@@ -687,5 +694,266 @@ mod testes {
     #[test]
     fn colchetes_sem_fechamento_continam_no_texto() {
         assert_eq!(limpar_texto("item [opcional"), "item [opcional.");
+    }
+
+    /// A banda da boca medida de unidade. `montar_tts` (`:399`) e `destruir_tts`
+    /// são exatamente as duas chamadas com que a thread abre e solta o Kokoro
+    /// (`:475` e `:458`), e nada daqui passa por `abrir_stream`: o número é o peso
+    /// do modelo, não o do alto-falante. Monta duas vezes porque a parte 36 mostrou
+    /// que a ordem do processo entra na conta, e o que se procura é a banda, não um
+    /// número só. As magnitudes só valem em corrida isolada: dentro do suite os testes
+    /// correm juntos, o piso chega sujo do que os outros ainda seguram, e a segunda
+    /// montagem pode cair abaixo da primeira porque foi a devolução de outro teste que
+    /// aconteceu debaixo dela. `valida` diz qual dos dois casos se está lendo, e nada
+    /// aqui é asserção enquanto ela for falsa.
+    #[test]
+    fn a_boca_de_pe_custa_mais_que_o_disco_e_a_maioria_volta() {
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("kokoro-ptbr").expect("kokoro-ptbr está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o Kokoro antes: {}", dir.display());
+
+        // O disco lido arquivo por arquivo, não a tabela: são os quatro que
+        // `montar_tts` exige antes de chamar o sherpa.
+        let disco: u64 = ["model.int8.onnx", "voices.bin", "tokens.txt", "espeak-ng-data/pt_dict"]
+            .iter()
+            .map(|nome| std::fs::metadata(dir.join(nome)).map(|m| m.len()).unwrap_or(0))
+            .sum();
+        let (sherpa, _) = Sherpa::abrir(&pastas).expect("a DLL do sherpa abre");
+        let mem = || {
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória")
+        };
+
+        // O piso é lido depois de abrir a DLL de propósito: é o que a parte 34
+        // estabeleceu — as duas bibliotecas estão no piso, não na banda.
+        let piso = mem();
+        // Válida é a corrida em que o processo ainda está vazio: isolado, o piso mediu
+        // 13,4 MiB aqui e 13,7-13,9 nas partes 34 e 36. Com outro teste de peso no ar,
+        // as leituras contam o vizinho e não a boca.
+        let valida = piso.residente < 40 * 1_048_576 && piso.pico < 60 * 1_048_576;
+        let antes = std::time::Instant::now();
+        let um = montar_tts(&sherpa, &dir).expect("o Kokoro monta");
+        let ms_um = antes.elapsed().as_millis();
+        let abriu_um = mem();
+        let taxa = sherpa.taxa_de_amostragem(um);
+        sherpa.destruir_tts(um);
+        let solto_um = mem();
+
+        let antes = std::time::Instant::now();
+        let dois = montar_tts(&sherpa, &dir).expect("o Kokoro monta uma segunda vez");
+        let ms_dois = antes.elapsed().as_millis();
+        let abriu_dois = mem();
+        sherpa.destruir_tts(dois);
+        let solto_dois = mem();
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.1}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        let subida_um = abriu_um.residente.saturating_sub(piso.residente);
+        let volta_um = abriu_um.residente.saturating_sub(solto_um.residente);
+        let subida_dois = abriu_dois.residente.saturating_sub(solto_um.residente);
+        let volta_dois = abriu_dois.residente.saturating_sub(solto_dois.residente);
+        // Razão sem zero no denominador: `n/d` é lido como «não medido», não como infinito.
+        let pct = |tomado: u64, devolvido: u64| -> String {
+            if tomado == 0 {
+                "n/d".to_string()
+            } else {
+                format!("{:.1}", 100.0 * devolvido as f64 / tomado as f64)
+            }
+        };
+        println!(
+            "PROBE boca-unidade modelo=kokoro-ptbr valida={valida} disco={disco} MiB \
+             taxa={taxa} Hz ms1={ms1} ms2={ms2} piso={piso_r}/{piso_p}/{piso_k} \
+             abriu1={a1r}/{a1p}/{a1k} subida1={sub1} devolvido1={vol1} residuo1={res1} \
+             solto1={s1r}/{s1p}/{s1k} abriu2={a2r}/{a2p}/{a2k} subida2={sub2} \
+             devolvido2={vol2} residuo2={res2} solto2={s2r}/{s2p}/{s2k} \
+             vez_disco={vez1} vez_montado={vez2} devolvido_pct={pct1} devolvido_pct2={pct2}",
+            disco = mib(disco),
+            ms1 = ms_um,
+            ms2 = ms_dois,
+            piso_r = mib(piso.residente),
+            piso_p = mib(piso.privada),
+            piso_k = mib(piso.pico),
+            a1r = mib(abriu_um.residente),
+            a1p = mib(abriu_um.privada),
+            a1k = mib(abriu_um.pico),
+            sub1 = delta(piso.residente, abriu_um.residente),
+            vol1 = format!("{:.1}", volta_um as f64 / 1_048_576.0),
+            res1 = delta(piso.residente, solto_um.residente),
+            s1r = mib(solto_um.residente),
+            s1p = mib(solto_um.privada),
+            s1k = mib(solto_um.pico),
+            a2r = mib(abriu_dois.residente),
+            a2p = mib(abriu_dois.privada),
+            a2k = mib(abriu_dois.pico),
+            sub2 = delta(solto_um.residente, abriu_dois.residente),
+            vol2 = format!("{:.1}", volta_dois as f64 / 1_048_576.0),
+            res2 = delta(piso.residente, solto_dois.residente),
+            s2r = mib(solto_dois.residente),
+            s2p = mib(solto_dois.privada),
+            s2k = mib(solto_dois.pico),
+            vez1 = format!("{:.2}", subida_um as f64 / disco as f64),
+            vez2 = format!("{:.2}", abriu_um.residente as f64 / disco as f64),
+            pct1 = pct(subida_um, volta_um),
+            pct2 = pct(subida_dois, volta_dois),
+        );
+
+        assert_eq!(
+            taxa, 24_000,
+            "o Kokoro multi-lang entrega {taxa} Hz: a instância que abriu não é a do catálogo"
+        );
+        if !valida {
+            println!(
+                "PROBE boca-unidade SALTO das magnitudes: o piso veio em {} MiB com \
+                 {} MiB de pico, que é o peso de outro teste ainda na mão — a banda se \
+                 lê nas corridas isoladas",
+                mib(piso.residente),
+                mib(piso.pico),
+            );
+            return;
+        }
+
+        // Daqui em diante é corrida limpa, e a banda é asserção.
+        assert!(
+            subida_um > 0,
+            "o Kokoro abriu sem mexer no working set: {} MiB contra {} MiB",
+            mib(abriu_um.residente),
+            mib(piso.residente)
+        );
+        assert!(
+            subida_um > disco,
+            "a boca de pé não passou o seu próprio disco: {} MiB contra {} MiB",
+            mib(subida_um),
+            mib(disco)
+        );
+        assert!(
+            solto_um.residente < abriu_um.residente,
+            "soltar a instância não devolveu working set nenhum"
+        );
+        assert!(
+            solto_um.privada < abriu_um.privada,
+            "o working set caiu e os privados não: aparado do sistema, não descanso"
+        );
+        assert!(
+            subida_dois > 0,
+            "a segunda montagem não pesou nada sobre a devolução da primeira"
+        );
+        assert!(
+            solto_dois.residente < abriu_dois.residente,
+            "a segunda montagem não devolveu nada, e a banda não é uma banda"
+        );
+        assert!(
+            solto_dois.privada < abriu_dois.privada,
+            "na segunda montagem os privados ficaram onde estavam: aparado, não descanso"
+        );
+    }
+
+    /// O braço da boca no descanso da casa conta «a thread respondeu» como «a
+    /// instância caiu». A thread está de pé, o Kokoro nunca abriu nesta instância,
+    /// e a pasta é nomeada por fora: o ramo de ack (`:455-465`) não acha a pasta
+    /// aberta, não derruba nada, e mesmo assim o acuse volta — e `caiu` fica
+    /// verdadeiro, e `mod.rs:463` zera o relógio com a casa cheia de peso alheio.
+    #[test]
+    fn o_acuse_da_boca_nao_prova_que_a_boca_caiu() {
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("kokoro-ptbr").expect("kokoro-ptbr está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        let ajustes =
+            std::env::temp_dir().join(format!("aether-voz-boca-{}.json", std::process::id()));
+        let motor = MotorVoz::novo(&pastas, raiz, ajustes.clone());
+        assert!(
+            motor.disponivel(),
+            "a DLL do sherpa não abriu: {:?}",
+            motor.motivo
+        );
+        let parlante = motor.parlante.as_ref().expect("com DLL há boca");
+
+        // (A) Nada nomeado, nada cai: este falso já é o contrato das trinta e seis
+        // passagens e é ele que separa o braço do ack do braço do vazio.
+        assert!(
+            trava_estado(&parlante.estado.aberta).is_none(),
+            "a boca nasceu com uma pasta nomeada"
+        );
+        let vazio = parlante.descansar();
+
+        // (B) Uma pasta nomeada que a thread nunca abriu. O acuse volta porque a
+        // thread está viva; derrubar ela não derruba nada, porque não há instância.
+        *trava_estado(&parlante.estado.aberta) = Some(dir.clone());
+        let inicio = std::time::Instant::now();
+        let caiu = parlante.descansar();
+        let volta = inicio.elapsed();
+        let nomeada = trava_estado(&parlante.estado.aberta).clone();
+
+        // (C) A consequência na entrada de produção: com o carimbo maduro, um `true`
+        // daqui derruba o relógio e `hora_de_esfriar` (`memoria.rs:150`) para de
+        // visitar a voz até alguém carimbar de novo.
+        let agora = crate::agenda::agora_ms();
+        motor
+            .relogio
+            .usado_em
+            .store(agora - 2 * FOLGA_VOX.as_millis() as u64, Ordering::Relaxed);
+        let folga = motor.descansar_se_ocioso(FOLGA_VOX);
+        let carimbo = motor.relogio.usado_em.load(Ordering::Relaxed);
+        let nomeada_depois = trava_estado(&parlante.estado.aberta).clone();
+
+        // (D) A fila fechada: os dois braços têm de dizer falso, senão `largar`
+        // libera apagar um arquivo que o sherpa ainda tem na mão.
+        let (morta, ouvinte) = std::sync::mpsc::channel::<Pedido>();
+        drop(ouvinte);
+        *trava_estado(&parlante.pedidos) = morta;
+        let largo_fechado = parlante.largar(&dir);
+        let descanso_fechado = parlante.descansar();
+
+        println!(
+            "PROBE boca-acuse vazio={vazio} descanso={caiu} volta={} ms nomeada_apos={:?} \
+             folga={folga} carimbo_pos={carimbo} fila_fechada_descanso={descanso_fechado} \
+             fila_fechada_largar={largo_fechado}",
+            volta.as_millis(),
+            nomeada.as_ref().map(|p| p.display().to_string()),
+        );
+        let _ = std::fs::remove_file(&ajustes);
+
+        assert!(!vazio, "sem pasta nomeada o descanso da boca devolveu verdadeiro");
+        assert!(
+            volta.as_millis() < 2_000,
+            "o acuse levou {volta:?}: aqui o falso pode ser o timeout de trinta segundos, \
+             não uma resposta"
+        );
+        assert!(
+            !caiu,
+            "o ack de uma pasta que a thread nunca abriu contou como instância derrubada"
+        );
+        assert_eq!(
+            nomeada.as_deref(),
+            Some(dir.as_path()),
+            "um descanso que não derrubou nada desnomeou a pasta aberta"
+        );
+        assert!(
+            !folga,
+            "`descansar_se_ocioso` devolveu verdadeiro sem instância alguma (`mod.rs:445`)"
+        );
+        assert_ne!(
+            carimbo, 0,
+            "um acuse sem instância zerou o relógio da casa com a boca nomeada"
+        );
+        assert_eq!(
+            nomeada_depois, nomeada,
+            "a folga mexeu na pasta nomeada sem haver o que derrubar"
+        );
+        assert!(
+            !descanso_fechado && !largo_fechado,
+            "com a fila fechada o descanso disse {descanso_fechado} e o largar disse {largo_fechado}"
+        );
     }
 }
