@@ -565,7 +565,9 @@ fn montar_asr(sherpa: &Sherpa, dir: &Path, espec: &EspecVoz) -> Result<Opaco, St
 
 #[cfg(test)]
 mod testes {
-    use super::super::{ffi::Sherpa, modelos, pastas_da_dll, raiz_dos_modelos, Relogio};
+    use super::super::{
+        FOLGA_VOX, MotorVoz, Relogio, ffi::Sherpa, modelos, pastas_da_dll, raiz_dos_modelos,
+    };
     use super::{nivel_de, pico, Captura, Escuta, Estado, segura_o_botao, SEM_SINAL};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -708,5 +710,209 @@ mod testes {
         assert!(cache_apos, "o braço passou a vez esvaziando a cache");
         assert!(livre, "solto o lock o mesmo braço não derruba o que estava de pé");
         assert!(vazio, "a cache continuou com a instância depois de cair");
+    }
+
+    /// A testemunha do `WouldBlock` com o tick inteiro por trás: uma thread decodifica de
+    /// verdade — `decodificar` é quem toma a trava, não a mão do teste — enquanto
+    /// `descansar_se_ocioso` bate na porta com a folga vencida, e o que se lê são as três
+    /// colunas durante o voo: quanto ele durou, quantas vezes a folga passou a vez, e se o
+    /// carimbo sobreviveu a elas. A parte 35 segurou a trava à mão e provou o braço; a
+    /// cláusula que ficou em aberto — «a sua frequência e a sua magnitude continuam
+    /// desconhecidas» — é a que este teste mede.
+    ///
+    /// O oráculo é a privacidade do módulo: `recon` é nomeável daqui, e `try_lock` nele
+    /// responde «o voo está dentro» sem esperar e sem linha de produção. Nada é batido
+    /// antes dele dizer sim, porque uma batida fora do voo cai de verdade, zeraria o
+    /// carimbo, e cada `false` seguinte seria um `None` — a ambiguidade que a parte 34
+    /// nomeou, aqui eliminada por espera e não por presunção.
+    ///
+    /// Trinta segundos é o teto que o próprio whisper impõe (`Only waves less than 30
+    /// seconds are supported`, dito pela biblioteca no stderr do teste), então esta é a
+    /// janela mais larga que o caminho pode ter.
+    #[test]
+    fn o_tick_passa_a_vez_enquanto_um_voo_segura_o_reconhecedor() {
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("whisper-tiny").expect("whisper-tiny está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o whisper-tiny antes: {}", dir.display());
+
+        let ajustes =
+            std::env::temp_dir().join(format!("aether-voz-voo-{}.json", std::process::id()));
+        let motor = MotorVoz::novo(&pastas, raiz, ajustes.clone());
+        assert!(
+            motor.disponivel(),
+            "a DLL do sherpa não abriu: {:?}",
+            motor.motivo
+        );
+        let escuta = motor.escuta.as_ref().expect("com DLL há ouvido");
+
+        let taxa = 16_000u32;
+        let senoide = |segundos: u32| -> Vec<f32> {
+            (0..(taxa * segundos) as usize)
+                .map(|i| {
+                    (2.0 * std::f32::consts::PI * 220.0 * i as f32 / taxa as f32).sin() * 0.2
+                })
+                .collect()
+        };
+        let mem = || {
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória")
+        };
+
+        let piso = mem();
+        // Decodificação curta, nesta thread: é ela que põe a instância na cache, para que
+        // o `false` do laço não tenha com o que ser confundido.
+        escuta
+            .decodificar(&dir, espec, &senoide(1), taxa)
+            .expect("a senoide de um segundo decodifica e enche a cache");
+        let abriu = mem();
+        let de_pe = escuta
+            .recon
+            .lock()
+            .expect("a trava não está envenenada")
+            .is_some();
+        assert!(de_pe, "a decodificação curta não deixou reconhecedor na cache");
+
+        // Amadurece o carimbo. Com a folga vencida, a boca inerte — `aberta` é escrito só
+        // pela thread da fala, que nunca rodou aqui — e o ouvido sem captura, o único
+        // motivo que sobra para o descanso devolver falso é passar a vez.
+        let maduro = crate::agenda::agora_ms() - 2 * FOLGA_VOX.as_millis() as u64;
+        motor.relogio.usado_em.store(maduro, Ordering::Relaxed);
+
+        let amostras_voo = senoide(30);
+        let mut passos = 0usize;
+        let mut cairam = 0usize;
+        let mut rearmou = 0usize;
+        let mut outros = 0usize;
+        let mut fora = 0usize;
+        let mut minimo_voo = u64::MAX;
+        let mut duracao_ms = 0u128;
+        std::thread::scope(|escopo| {
+            let dir = &dir;
+            let amostras = &amostras_voo;
+            // A duração é medida por dentro: o que importa é quanto tempo a trava fica
+            // tomada, e o `Instant` desta thread contaria o `spawn`.
+            let voo = escopo.spawn(move || {
+                let t0 = std::time::Instant::now();
+                let saida = escuta.decodificar(dir, espec, amostras, taxa);
+                (t0.elapsed().as_millis(), saida)
+            });
+            loop {
+                let dentro = match escuta.recon.try_lock() {
+                    Ok(_) => false,
+                    Err(std::sync::TryLockError::WouldBlock) => true,
+                    Err(std::sync::TryLockError::Poisoned(_)) => {
+                        panic!("a trava do reconhecedor está envenenada")
+                    }
+                };
+                if voo.is_finished() {
+                    break;
+                }
+                if !dentro {
+                    fora += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                minimo_voo = minimo_voo.min(mem().residente);
+                let antes = motor.relogio.usado_em.load(Ordering::Relaxed);
+                let devolveu = motor.descansar_se_ocioso(FOLGA_VOX);
+                let depois = motor.relogio.usado_em.load(Ordering::Relaxed);
+                if devolveu {
+                    cairam += 1;
+                } else if antes == maduro && depois == maduro {
+                    passos += 1;
+                } else if antes == maduro && depois > maduro {
+                    // O `tocar()` do fim da decodificação caiu entre as duas leituras do
+                    // carimbo: é a cura acontecendo debaixo do laço, não um defeito.
+                    rearmou += 1;
+                } else {
+                    outros += 1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let (dentro, saida) = voo.join().expect("a thread do voo não morreu");
+            duracao_ms = dentro;
+            assert!(
+                saida.is_ok(),
+                "a decodificação em voo falhou: {}",
+                saida.unwrap_err()
+            );
+        });
+
+        let pos_voo = mem();
+        let carimbo = motor.relogio.usado_em.load(Ordering::Relaxed);
+
+        // Amadurece de novo: a mesma folga tem de derrubar o que passou a vez.
+        let maduro2 = crate::agenda::agora_ms() - 2 * FOLGA_VOX.as_millis() as u64;
+        motor.relogio.usado_em.store(maduro2, Ordering::Relaxed);
+        let caiu = motor.descansar_se_ocioso(FOLGA_VOX);
+        let descanso = mem();
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.1}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        println!(
+            "PROBE tick-voo modelo=whisper-tiny cache_antes={de_pe} passos={passos} \
+             cairam={cairam} rearmou={rearmou} outros={outros} fora={fora} \
+             duracao={duracao_ms} ms carimbo_maduro={maduro} carimbo_pos_voo={carimbo} \
+             avance={} ms piso={}/{}/{} MiB abriu={}/{}/{} MiB minimo_voo={} MiB \
+             pos_voo={}/{}/{} MiB caiu={caiu} descanso={}/{}/{} MiB subida={} MiB \
+             queda={} MiB queda_privada={} MiB",
+            carimbo.saturating_sub(maduro),
+            mib(piso.residente),
+            mib(piso.privada),
+            mib(piso.pico),
+            mib(abriu.residente),
+            mib(abriu.privada),
+            mib(abriu.pico),
+            mib(minimo_voo),
+            mib(pos_voo.residente),
+            mib(pos_voo.privada),
+            mib(pos_voo.pico),
+            mib(descanso.residente),
+            mib(descanso.privada),
+            mib(descanso.pico),
+            delta(piso.residente, abriu.residente),
+            delta(pos_voo.residente, descanso.residente),
+            delta(pos_voo.privada, descanso.privada),
+        );
+
+        assert_eq!(
+            cairam, 0,
+            "a folga derrubou um reconhecedor debaixo de uma decodificação em voo"
+        );
+        assert!(
+            passos >= 1,
+            "nenhum descanso passou a vez num voo de {duracao_ms} ms com a folga vencida \
+             ({fora} oráculos disseram fora antes de o voo acabar)"
+        );
+        assert_eq!(
+            outros, 0,
+            "o carimbo se mexeu no meio do voo sem que a folga caísse e sem que o voo o \
+             re-carimbasse"
+        );
+        assert!(
+            carimbo > maduro,
+            "o fim da decodificação não re-carimbou o relógio: ficou em {carimbo}, \
+             o carimbo maduro era {maduro}"
+        );
+        assert!(
+            caiu,
+            "passada a vez, a folga nunca mais derrubou o reconhecedor que ficou de pé"
+        );
+        assert!(
+            descanso.privada < pos_voo.privada,
+            "o working set caiu e os privados não: aparado do sistema, não descanso"
+        );
+        assert!(
+            !escuta.descansar(),
+            "o cache continuou com a instância depois da folga que curou o voo"
+        );
+        let _ = std::fs::remove_file(&ajustes);
     }
 }
