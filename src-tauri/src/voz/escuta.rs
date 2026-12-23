@@ -565,7 +565,8 @@ fn montar_asr(sherpa: &Sherpa, dir: &Path, espec: &EspecVoz) -> Result<Opaco, St
 
 #[cfg(test)]
 mod testes {
-    use super::{nivel_de, pico, Captura, Estado, segura_o_botao, SEM_SINAL};
+    use super::super::{ffi::Sherpa, modelos, pastas_da_dll, raiz_dos_modelos, Relogio};
+    use super::{nivel_de, pico, Captura, Escuta, Estado, segura_o_botao, SEM_SINAL};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -644,5 +645,68 @@ mod testes {
         });
         escutei.recv().expect("a thread disse a última palavra");
         assert!(!segura_o_botao(&Some(captura(fim, acabou))));
+    }
+
+    /// Uma decodificação em voo segura o mesmo lock que o descanso tenta tomar, e o
+    /// `try_lock` devolve `WouldBlock`: a vez passa, a instância fica de pé e a
+    /// volta fica para o próximo tick.
+    ///
+    /// Esta é a terceira coluna que a parte 34 disse faltar. `None → false` e
+    /// `WouldBlock → false` são indistinguíveis com a cache vazia; aqui a cache é
+    /// sabidamente `Some` antes de qualquer descanso — lido na trava e não
+    /// presumido —, então um `false` só pode ter vindo do lock, e a cache lida
+    /// depois prova que o braço não a esvaziou. Solto o lock, o mesmo braço
+    /// derruba o que estava de pé: a testemunha é o par, não uma chamada só.
+    ///
+    /// Vive neste módulo e não em `voz::testes` porque `recon` é privado dele.
+    #[test]
+    fn o_wouldblock_passa_a_vez_e_deixa_o_reconhecedor_de_pe() {
+        let pastas = pastas_da_dll();
+        let raiz = raiz_dos_modelos();
+        let (sherpa, _) = Sherpa::abrir(&pastas).expect("a DLL vendorizada está ao lado do build");
+        let escuta = Escuta::novo(Arc::new(sherpa), Arc::new(Relogio::default()));
+        let espec = modelos::encontrar("whisper-tiny").expect("o whisper-tiny está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        let taxa = 16_000u32;
+        // Um segundo de senoide a 220 Hz: `decodificar` não tem guarda de áudio
+        // antes de `na_cache`, então chega igual e enche a cache sem microfone.
+        let amostras: Vec<f32> = (0..taxa)
+            .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / taxa as f32).sin() * 0.2)
+            .collect();
+        escuta
+            .decodificar(&dir, espec, &amostras, taxa)
+            .expect("a senoide decodifica e enche a cache");
+
+        let pe = escuta.recon.lock().expect("a trava não está envenenada");
+        let de_pe = pe.as_ref().is_some_and(|(aberta, _)| aberta == &dir);
+        drop(pe);
+        assert!(de_pe, "a decodificação não deixou o reconhecedor na cache");
+        // O carimbo do fim do uso (`:263`) é o que reboteia a folga depois de uma
+        // vez passada: sem ele o relógio ficaria em zero e o próximo tick não
+        // visitaria a voz. Lido aqui porque é a única coluna que separa o
+        // «passou a vez» do «ficou de pé para sempre».
+        let carimbo = escuta.relogio.usado_em.load(Ordering::Relaxed);
+        assert!(carimbo != 0, "a decodificação não carimbou o relógio");
+
+        // O lock seguro por esta thread é a decodificação em voo.
+        let em_voo = escuta.recon.lock().expect("a trava não está envenenada");
+        let passou = escuta.descansar();
+        let cache_apos = em_voo.as_ref().is_some_and(|(aberta, _)| aberta == &dir);
+        drop(em_voo);
+        let livre = escuta.descansar();
+        let vazio = escuta
+            .recon
+            .lock()
+            .expect("a trava não está envenenada")
+            .is_none();
+        println!(
+            "PROBE wouldblock modelo=whisper-tiny cache_antes={de_pe} carimbo={carimbo} \
+             passou_a_vez={passou} cache_apos_passar={cache_apos} livre={livre} vazio={vazio}"
+        );
+
+        assert!(!passou, "o descanso derrubou um reconhecedor que estava em voo");
+        assert!(cache_apos, "o braço passou a vez esvaziando a cache");
+        assert!(livre, "solto o lock o mesmo braço não derruba o que estava de pé");
+        assert!(vazio, "a cache continuou com a instância depois de cair");
     }
 }

@@ -595,6 +595,42 @@ fn ler_dispositivos(escolhida: &str) -> Dispositivos {
     }
 }
 
+/// As pastas onde o aplicativo procura a DLL. Num teste o executável está em
+/// `target/debug/deps`, um nível abaixo de onde o build a publica.
+///
+/// Vive no módulo e não dentro de `testes` porque dois módulos de teste leem
+/// daqui: o do `voz` e o do `escuta`. A testemunha do `WouldBlock` só pode morar
+/// no segundo — `recon` é privado de `escuta.rs` — e ela precisa da DLL e da raiz
+/// dos modelos iguais às que este módulo já usa.
+#[cfg(test)]
+pub(super) fn pastas_da_dll() -> Vec<PathBuf> {
+    let exe = std::env::current_exe().expect("o teste roda de um executável");
+    let mut pastas = Vec::new();
+    let mut atual = exe.parent().map(Path::to_path_buf);
+    for _ in 0..3 {
+        let Some(pasta) = atual else { break };
+        if pasta.join("sherpa-onnx-c-api.dll").is_file() {
+            pastas.push(pasta.clone());
+        }
+        atual = pasta.parent().map(Path::to_path_buf);
+    }
+    pastas
+}
+
+/// A mesma raiz que o aplicativo monta em `app_local_data_dir()/models/voz`.
+#[cfg(test)]
+pub(super) fn raiz_dos_modelos() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").expect("o Windows tem LOCALAPPDATA")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| format!("{}/.local/share", h.to_string_lossy()).into())
+        }).expect("uma pasta de dados do usuário")
+    };
+    PathBuf::from(base).join("ai.aether.core").join("models").join("voz")
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -989,35 +1025,6 @@ mod testes {
         // E o que a tela lê continua sendo a mesma verdade: sem DLL, sem voz.
         assert!(!motor.falando());
         assert!(!motor.ouvindo());
-    }
-
-    /// As pastas onde o aplicativo procura a DLL. Num teste o executável está em
-    /// `target/debug/deps`, um nível abaixo de onde o build a publica.
-    fn pastas_da_dll() -> Vec<PathBuf> {
-        let exe = std::env::current_exe().expect("o teste roda de um executável");
-        let mut pastas = Vec::new();
-        let mut atual = exe.parent().map(Path::to_path_buf);
-        for _ in 0..3 {
-            let Some(pasta) = atual else { break };
-            if pasta.join("sherpa-onnx-c-api.dll").is_file() {
-                pastas.push(pasta.clone());
-            }
-            atual = pasta.parent().map(Path::to_path_buf);
-        }
-        pastas
-    }
-
-    /// A mesma raiz que o aplicativo monta em `app_local_data_dir()/models/voz`.
-    fn raiz_dos_modelos() -> PathBuf {
-        let base = if cfg!(windows) {
-            std::env::var_os("LOCALAPPDATA").expect("o Windows tem LOCALAPPDATA")
-        } else {
-            std::env::var_os("XDG_DATA_HOME").or_else(|| {
-                std::env::var_os("HOME")
-                    .map(|h| format!("{}/.local/share", h.to_string_lossy()).into())
-            }).expect("uma pasta de dados do usuário")
-        };
-        PathBuf::from(base).join("ai.aether.core").join("models").join("voz")
     }
 
     /// O PCM16 mono que o sherpa escreveu, com a taxa que está no próprio
