@@ -1141,4 +1141,116 @@ mod testes {
             })
             .collect()
     }
+
+    /// A testemunha que o registro esperava desde a parte 30: a folga da voz
+    /// derrubando um reconhecedor de verdade, com a folga de verdade. Roda na
+    /// unidade porque `decodificar` não tem guarda de áudio antes de `na_cache` — as
+    /// duas (`MENOS_QUE_UM_SILABO` e `SEM_SINAL`) moram em `transcrever`, acima — então
+    /// amostras sintéticas enchem `recon` sem microfone e sem alto-falante. Precisa da
+    /// DLL ao lado do executável e do whisper-tiny no disco; o caminho dos ajustes é um
+    /// arquivo que não existe, para que o `voz.json` desta máquina nunca seja lido nem
+    /// escrito por um teste.
+    #[test]
+    fn a_folga_derruba_um_reconhecedor_que_estava_de_pe() {
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("whisper-tiny").expect("whisper-tiny está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o whisper-tiny antes: {}", dir.display());
+        let disco: u64 = espec
+            .obrigatorios
+            .iter()
+            .map(|(nome, _)| {
+                std::fs::metadata(dir.join(nome))
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
+            })
+            .sum();
+
+        let ajustes =
+            std::env::temp_dir().join(format!("aether-voz-folga-{}.json", std::process::id()));
+        let motor = MotorVoz::novo(&pastas, raiz, ajustes.clone());
+        assert!(
+            motor.disponivel(),
+            "a DLL do sherpa não abriu: {:?}",
+            motor.motivo
+        );
+        let escuta = motor.escuta.as_ref().expect("com DLL há ouvido");
+
+        // Um segundo de senoide a 16 kHz: o que um microfone entregaria, sem
+        // microfone nenhum. `decodificar` não julga o áudio, então isto chega igual.
+        let taxa = 16_000u32;
+        let amostras: Vec<f32> = (0..taxa)
+            .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / taxa as f32).sin() * 0.2)
+            .collect();
+
+        let antes =
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória");
+        let ouvido = escuta.decodificar(&dir, espec, &amostras, taxa);
+        let depois =
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória");
+        assert!(
+            ouvido.is_ok(),
+            "o reconhecedor abriu e a decodificação não respondeu: {}",
+            ouvido.as_ref().err().map(String::as_str).unwrap_or("")
+        );
+
+        // A folga de verdade com o carimbo de agora: dez minutos não passaram, então
+        // nada cai — e o que está de pé continua de pé.
+        assert!(
+            !motor.descansar_se_ocioso(FOLGA_VOX),
+            "a folga derrubou a instância antes de a casa estar vazia"
+        );
+
+        // Amadurece o carimbo do jeito que a casa já faz em
+        // `uma_casa_sem_voz_nao_tem_o_que_descansar`: dois FOLGA_VOX no passado.
+        let agora = crate::agenda::agora_ms();
+        motor
+            .relogio
+            .usado_em
+            .store(agora - 2 * FOLGA_VOX.as_millis() as u64, Ordering::Relaxed);
+        let caiu = motor.descansar_se_ocioso(FOLGA_VOX);
+        let descanso =
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória");
+
+        assert!(caiu, "a folga não derrubou um reconhecedor que estava de pé");
+        assert_eq!(
+            motor.relogio.usado_em.load(Ordering::Relaxed),
+            0,
+            "o carimbo não voltou a zero depois de cair"
+        );
+        assert!(
+            !escuta.descansar(),
+            "o cache continuou com a instância depois da folga"
+        );
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.1}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        println!(
+            "PROBE reconhecedor modelo=whisper-tiny disco={} MiB saida={} chars \
+             antes={}/{}/{} MiB abriu={}/{}/{} MiB folga_caiu={} descanso={}/{}/{} MiB \
+             subida={} MiB queda={} MiB",
+            mib(disco),
+            ouvido.as_ref().map(|t| t.chars().count()).unwrap_or(0),
+            mib(antes.residente),
+            mib(antes.privada),
+            mib(antes.pico),
+            mib(depois.residente),
+            mib(depois.privada),
+            mib(depois.pico),
+            caiu,
+            mib(descanso.residente),
+            mib(descanso.privada),
+            mib(descanso.pico),
+            delta(antes.residente, depois.residente),
+            delta(depois.residente, descanso.residente),
+        );
+        let _ = std::fs::remove_file(&ajustes);
+    }
 }
