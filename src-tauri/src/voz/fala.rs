@@ -956,4 +956,463 @@ mod testes {
             "com a fila fechada o descanso disse {descanso_fechado} e o largar disse {largo_fechado}"
         );
     }
+
+    /// O que o callback de medição ajunta. Vive na pilha do teste durante a chamada,
+    /// que é exatamente o tempo em que o ponteiro entregue ao sherpa vale — a invariante
+    /// que `ffi.rs:516-519` escreve e que a produção respeita com o bloco de `:534-549`.
+    #[derive(Default)]
+    struct Coleta {
+        amostras: Vec<f32>,
+        blocos: u32,
+        vazios: u32,
+        maior_bloco: usize,
+        /// O progresso de cada bloco, na ordem: é a única pista que o campo dá.
+        progs: Vec<f32>,
+        pico: f32,
+        thread: Option<std::thread::ThreadId>,
+        /// Em que bloco devolver zero; zero quer dizer «até o fim».
+        cortar_em: u32,
+        /// Leituras do processo feitas com a geração em curso: a do primeiro bloco, a
+        /// última, e o maior residente visto entre elas.
+        voo1: Option<crate::ai::alojamento::MemoriaProcesso>,
+        voo: Option<crate::ai::alojamento::MemoriaProcesso>,
+        maior_voo: u64,
+    }
+
+    /// Um callback que só ajunta `f32` num `Vec`. Não abre alto-falante, não toca
+    /// anel nenhum, e por isso mede a síntesa sola: o peso que a produção tem no
+    /// `Entregador` (`:66`) — o `HeapProd` do cpal e as esperas de 2 ms — fica fora.
+    extern "C" fn ajuntar(
+        amostras: *const c_float,
+        n: i32,
+        progresso: f32,
+        usuario: *mut c_void,
+    ) -> i32 {
+        if usuario.is_null() {
+            return 0;
+        }
+        let c = unsafe { &mut *(usuario as *mut Coleta) };
+        c.blocos += 1;
+        c.thread = Some(std::thread::current().id());
+        c.progs.push(progresso);
+        if amostras.is_null() || n <= 0 {
+            c.vazios += 1;
+            return 1;
+        }
+        // O ponteiro do sherpa só é válido durante esta chamada: tudo é copiado.
+        let dados = unsafe { std::slice::from_raw_parts(amostras, n as usize) };
+        c.maior_bloco = c.maior_bloco.max(dados.len());
+        c.amostras.extend_from_slice(dados);
+        for a in dados {
+            let v = a.abs();
+            if v > c.pico {
+                c.pico = v;
+            }
+        }
+        if let Some(m) = crate::ai::alojamento::memoria_do_processo() {
+            if m.residente > c.maior_voo {
+                c.maior_voo = m.residente;
+            }
+            if c.blocos == 1 {
+                c.voo1 = Some(m);
+            }
+            c.voo = Some(m);
+        }
+        // A cláusula que o documento de `CallbackAudio` (`ffi.rs:150-151`) enuncia e
+        // que nenhuma passagem deste registro tinha testemunhado.
+        if c.cortar_em != 0 && c.blocos >= c.cortar_em {
+            return 0;
+        }
+        1
+    }
+
+    /// O que uma frase custa por cima do modelo, medido em silêncio — a metade que a
+    /// parte 37 deixou de fora de propósito. O alvo tem nome: a diferença entre os
+    /// 161,0-162,1 MiB que aquela devolveu e os 237,2/283,1 que a parte 30 leu em
+    /// `aether.exe` com uma frase falada de verdade, ~76 MiB de working set e ~100 de
+    /// privados. Nada daqui fala no alto-falante: `Sherpa::falar` (`ffi.rs:520`) entrega
+    /// os blocos ao callback que o chamador dá e é o chamador que decide o que fazer com
+    /// eles; a produção escolhe o anel do cpal (`:66`), aqui um `Vec` ajunta `f32` e mais
+    /// nada, e `abrir_stream` (`:326`) não é chamado por caminho algum deste teste. A rota
+    /// com som foi recusada pela pessoa duas vezes e não foi tomada.
+    ///
+    /// Três casos: (A) a frase inteira, com o processo lido antes, dentro do callback e
+    /// depois; (B) o mesmo texto devolvendo zero no primeiro bloco, que é a cláusula de
+    /// `ffi.rs:150-151` testemunhada pela primeira vez no registro; (C) a mesma frase
+    /// outra vez, para ler se o custo é teto pago uma vez ou degrau por mensagem — a
+    /// pergunta que a parte 37 deixou em aberto ao montar duas vezes e não falar duas.
+    /// As magnitudes só valem em corrida isolada, pelo mesmo motivo da banda da boca:
+    /// dentro do suite o piso chega sujo do que os outros testes ainda seguram.
+    #[test]
+    fn a_sintese_de_unidade_pesa_acima_do_modelo_e_o_zero_do_callback_corta() {
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("kokoro-ptbr").expect("kokoro-ptbr está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o Kokoro antes: {}", dir.display());
+        let (sherpa, _) = Sherpa::abrir(&pastas).expect("a DLL do sherpa abre");
+        let mem = || {
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória")
+        };
+
+        let piso = mem();
+        let valida = piso.residente < 40 * 1_048_576 && piso.pico < 60 * 1_048_576;
+        let tts = montar_tts(&sherpa, &dir).expect("o Kokoro monta");
+        let abriu = mem();
+        let taxa = sherpa.taxa_de_amostragem(tts);
+
+        // A frase exata que o teste ignorado da janela fala (`mod.rs:1079`), com os
+        // valores do `voz.json` desta máquina — sid 42, velocidade 1.0 — e o `SILÊNCIO`
+        // de sempre: o que se compara com os 237,2/283,1 da parte 30 é a mesma prosa,
+        // não uma prosa do tamanho parecido.
+        let frase = "Boa tarde. Eu escolho a minha voz e falo por aqui.";
+        let texto = CString::new(frase).expect("a frase não tem nulo interno");
+        let geracao = ConfigGeracao {
+            silence_scale: SILÊNCIO,
+            speed: 1.0,
+            sid: 42,
+            reference_audio: null(),
+            reference_audio_len: 0,
+            reference_sample_rate: 0,
+            reference_text: null(),
+            num_steps: 0,
+            extra: null(),
+        };
+        let quem = std::thread::current().id();
+
+        // (A) A frase inteira, com o working set lido antes, durante e depois.
+        let mut cheio = Coleta::default();
+        let inicio = std::time::Instant::now();
+        // O bloco delimita o empréstimo, como em `:534`: `cheio` só vale enquanto o
+        // sherpa pode chamá-lo, e isto é lido antes de `falar` retornar.
+        let saiu = {
+            let alvo = &mut cheio as *mut Coleta;
+            unsafe { sherpa.falar(tts, &texto, &geracao, Some(ajuntar), alvo as *mut c_void) }
+        };
+        let ms_cheio = inicio.elapsed().as_millis();
+        let com_amostras = mem();
+        let n = cheio.amostras.len();
+        // Soltar o `Vec` antes de desmontar separa o peso das amostras do peso da
+        // biblioteca: os dois caem em momentos diferentes e a folha precisa dizer qual.
+        drop(std::mem::take(&mut cheio.amostras));
+        let pos_soltar = mem();
+
+        // (B) O mesmo texto cortado no primeiro bloco.
+        let mut curto = Coleta { cortar_em: 1, ..Coleta::default() };
+        let inicio = std::time::Instant::now();
+        let saiu_curto = {
+            let alvo = &mut curto as *mut Coleta;
+            unsafe {
+                sherpa.falar(tts, &texto, &geracao, Some(ajuntar), alvo as *mut c_void)
+            }
+        };
+        let ms_curto = inicio.elapsed().as_millis();
+        let n_curto = curto.amostras.len();
+        let blocos_curto = curto.blocos;
+        let pos_corte = mem();
+        drop(curto.amostras);
+
+        // (C) A mesma frase uma segunda vez no mesmo modelo: se o degrau da primeira é
+        // arena de inferência, a segunda não tem de subir nada; se é por frase, a casa
+        // ganha ~60 MiB por mensagem falada e só os perde no descanso.
+        let antes_dois = mem();
+        let mut de_novo = Coleta::default();
+        let inicio = std::time::Instant::now();
+        let saiu_dois = {
+            let alvo = &mut de_novo as *mut Coleta;
+            unsafe {
+                sherpa.falar(tts, &texto, &geracao, Some(ajuntar), alvo as *mut c_void)
+            }
+        };
+        let ms_dois = inicio.elapsed().as_millis();
+        let n_dois = de_novo.amostras.len();
+        let topo_dois = de_novo.maior_voo;
+        drop(de_novo.amostras);
+        let com_dois = mem();
+
+        sherpa.destruir_tts(tts);
+        let desmontado = mem();
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.1}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        let pct = |tomado: u64, devolvido: u64| -> String {
+            if tomado == 0 {
+                "n/d".to_string()
+            } else {
+                format!("{:.1}", 100.0 * devolvido as f64 / tomado as f64)
+            }
+        };
+        let voo = cheio.voo.unwrap_or(crate::ai::alojamento::MemoriaProcesso {
+            residente: 0,
+            pico: 0,
+            privada: 0,
+        });
+        // O topo da geração: o maior residente que o callback viu, que pode ser o da
+        // última leitura. O custo é o que ele tem acima do modelo montado.
+        let topo = voo.residente.max(cheio.maior_voo);
+        let topo_p = voo.privada;
+        let um_bloco = cheio.voo1.unwrap_or(voo);
+        let progs = cheio
+            .progs
+            .iter()
+            .map(|p| format!("{:.2}", p))
+            .collect::<Vec<_>>()
+            .join(",");
+        let custo = topo.saturating_sub(abriu.residente);
+        let custo_p = topo_p.saturating_sub(abriu.privada);
+        let segundos = n as f64 / taxa.max(1) as f64;
+        println!(
+            "PROBE fala-unidade modelo=kokoro-ptbr valida={valida} taxa={taxa} Hz \
+             blocos={blocos} vazios={vazios} maior_bloco={maior} amostras={n} \
+             segundos={seg} ms={ms_cheio} vez_rt={rt} pico_audio={pa} progresso={progs} \
+             mesma_thread={mesma} saiu={saiu}",
+            blocos = cheio.blocos,
+            vazios = cheio.vazios,
+            maior = cheio.maior_bloco,
+            seg = format!("{:.2}", segundos),
+            rt = format!("{:.2}", ms_cheio as f64 / (segundos * 1000.0).max(1.0)),
+            pa = format!("{:.3}", cheio.pico),
+            mesma = cheio.thread == Some(quem),
+        );
+        println!(
+            "PROBE fala-memoria piso={piso_r}/{piso_p}/{piso_k} abriu={abriu_r}/{abriu_p}/{abriu_k} \
+             voo1={w1} bloco1={b1} voo={voo_r}/{voo_p}/{voo_k} voo_max={vmax} \
+             com_amostras={com_r}/{com_p}/{com_k} pos_soltar={sol_r}/{sol_p}/{sol_k} \
+             desmontado={des_r}/{des_p}/{des_k} custo={custo} custo_priv={custo_p} \
+             volta_do_vec={vec} custo_seg={cs} alvo_p30=+76/+100",
+            piso_r = mib(piso.residente),
+            piso_p = mib(piso.privada),
+            piso_k = mib(piso.pico),
+            abriu_r = mib(abriu.residente),
+            abriu_p = mib(abriu.privada),
+            abriu_k = mib(abriu.pico),
+            w1 = mib(um_bloco.residente),
+            b1 = delta(abriu.residente, um_bloco.residente),
+            voo_r = mib(voo.residente),
+            voo_p = mib(voo.privada),
+            voo_k = mib(voo.pico),
+            vmax = mib(cheio.maior_voo),
+            com_r = mib(com_amostras.residente),
+            com_p = mib(com_amostras.privada),
+            com_k = mib(com_amostras.pico),
+            sol_r = mib(pos_soltar.residente),
+            sol_p = mib(pos_soltar.privada),
+            sol_k = mib(pos_soltar.pico),
+            des_r = mib(desmontado.residente),
+            des_p = mib(desmontado.privada),
+            des_k = mib(desmontado.pico),
+            custo = delta(abriu.residente, topo),
+            custo_p = delta(abriu.privada, topo_p),
+            vec = delta(com_amostras.residente, pos_soltar.residente),
+            cs = format!("{:+.1}", (topo as i64 - abriu.residente as i64) as f64 / 1_048_576.0
+                / segundos.max(0.01)),
+        );
+        println!(
+            "PROBE fala-corte saiu={saiu_curto} blocos={blocos_curto} amostras={n_curto} \
+             ms={ms_curto} devolvido_pct={pc} pos_corte={pc_r}/{pc_p}/{pc_k} \
+             resido_do_corte={rc}",
+            pc = pct(n.max(1) as u64, n_curto as u64),
+            pc_r = mib(pos_corte.residente),
+            pc_p = mib(pos_corte.privada),
+            pc_k = mib(pos_corte.pico),
+            rc = delta(abriu.residente, pos_corte.residente),
+        );
+        println!(
+            "PROBE fala-repete saiu={saiu_dois} blocos={b2} amostras={n_dois} ms={ms_dois} \
+             antes={a2}/{a2p} topo={t2}/{t2p} com={c2}/{c2p} desvio={dv} \
+             sobre_montado={sub1} sobre_a_primeira={sub2} sobre_montado_priv={sub3}",
+            b2 = de_novo.blocos,
+            a2 = mib(antes_dois.residente),
+            a2p = mib(antes_dois.privada),
+            t2 = mib(topo_dois),
+            t2p = mib(de_novo.voo.unwrap_or(voo).privada),
+            c2 = mib(com_dois.residente),
+            c2p = mib(com_dois.privada),
+            dv = n.abs_diff(n_dois),
+            sub1 = delta(abriu.residente, topo_dois),
+            sub2 = delta(antes_dois.residente, topo_dois),
+            sub3 = delta(abriu.privada, de_novo.voo.unwrap_or(voo).privada),
+        );
+        println!(
+            "PROBE fala-conta custo={c} custo_priv={cp} voltou={v} \
+             residuo_apos_vec={r} residuo_do_ciclo={rc} devolvido={d}",
+            c = delta(abriu.residente, topo),
+            cp = delta(abriu.privada, topo_p),
+            v = delta(pos_soltar.residente, topo),
+            r = delta(abriu.residente, pos_soltar.residente),
+            rc = delta(piso.residente, desmontado.residente),
+            d = pct(custo, topo.saturating_sub(pos_soltar.residente)),
+        );
+
+        assert_eq!(
+            taxa, 24_000,
+            "o Kokoro multi-lang entrega {taxa} Hz: a instância que abriu não é a do catálogo"
+        );
+        assert!(
+            saiu,
+            "o sherpa não produziu nada para {} caracteres de prosa limpa",
+            frase.chars().count()
+        );
+        assert!(
+            cheio.blocos >= 1,
+            "o callback nunca foi chamado: `falar` devolveu verdadeiro sem entregar um bloco"
+        );
+        assert_eq!(
+            cheio.thread,
+            Some(quem),
+            "o callback rodou em {:?} e a chamada é de {quem:?}: o `&mut` que a produção \
+             entrega pelo FFI (`:546`) não é `Send`, e a invariante de `ffi.rs:516-519` \
+             não cobre threads",
+            cheio.thread,
+        );
+        assert!(
+            n > (taxa as usize) / 2,
+            "a frase entregou {n} amostras, menos de meio segundo de áudio a {taxa} Hz"
+        );
+        assert!(
+            cheio.pico > 0.05,
+            "as amostras chegaram, mas o pico é {}: áudio de silêncio, não de fala",
+            cheio.pico
+        );
+        assert!(
+            curto.pico > 0.05,
+            "o corte devolveu blocos sem áudio: pico {}",
+            curto.pico
+        );
+        // O corte só é testemunha se havia mais de um bloco para cortar: com um bloco,
+        // «parou no primeiro» e «chegou ao fim» são a mesma frase.
+        assert!(
+            cheio.blocos >= 2,
+            "a frase inteira deu {} bloco(s): não há o que cortar e a cláusula do zero \
+             fica sem testemunha",
+            cheio.blocos,
+        );
+        assert_eq!(
+            blocos_curto, 1,
+            "devolver zero no primeiro bloco deixou a geração correr {blocos_curto} blocos: \
+             a cláusula de `ffi.rs:150-151` não é o que o `parar()` da casa espera"
+        );
+        assert!(
+            n_curto > 0 && n_curto < n,
+            "o corte entregou {n_curto} amostras contra {n}: ou não ajuntou nada, ou não cortou"
+        );
+        assert!(
+            ms_curto < ms_cheio,
+            "cortar no primeiro bloco levou {ms_curto} ms contra {ms_cheio}: o zero devolveu \
+             o controle, mas não parou o trabalho"
+        );
+        assert!(
+            saiu_curto,
+            "interrompida, a geração contou como fracasso: a produção acusaria \
+             `vozNaoSintetizou` (`:555`) depois de cada `parar()`"
+        );
+        assert!(
+            de_novo.blocos == cheio.blocos,
+            "a segunda chamada da mesma frase deu {} blocos contra {}",
+            de_novo.blocos,
+            cheio.blocos,
+        );
+        // O Kokoro int8 desta máquina não devolve o mesmo número de amostras de uma
+        // chamada para outra: o desvio medido entre a primeira e a segunda chamada foi de
+        // zero a 167 amostras, até 0,2% da frase. A conta é com tolerância; a falta de
+        // determinismo é achado da medida, não ruído do teste.
+        let desvio = n.abs_diff(n_dois);
+        assert!(
+            desvio * 100 < n,
+            "a segunda chamada diveriu {desvio} amostras de {n}: mais de 1% da frase"
+        );
+
+        if !valida {
+            println!(
+                "PROBE fala-memoria SALTO das magnitudes: o piso veio em {} MiB com \
+                 {} MiB de pico, que é o peso de outro teste ainda na mão — o custo da \
+                 síntese se lê nas corridas isoladas",
+                mib(piso.residente),
+                mib(piso.pico),
+            );
+            return;
+        }
+
+        // Daqui em diante é corrida limpa.
+        assert!(
+            custo > 0,
+            "a síntese não pesou um byte acima do modelo montado: topo {} MiB contra \
+             montado {} MiB",
+            mib(topo),
+            mib(abriu.residente)
+        );
+        // O peso que a síntese toma não vai embora com o áudio: sai do `falar` com as
+        // amostras na mão, as amostras são soltas, e ele continua lá — o modelo desmontado
+        // é que o devolve, não o fim da fala, que é por que a janela da parte 30 devolveu
+        // 237,2 MiB num descanso e não numa pausa.
+        assert!(
+            pos_soltar.residente.saturating_sub(abriu.residente) > custo / 2,
+            "desfeita a geração, o custo dela voltou sozinho: ficou {} MiB dos {} MiB \
+             que a síntese tomou",
+            mib(pos_soltar.residente.saturating_sub(abriu.residente)),
+            mib(custo)
+        );
+        // Entre uma fala e outra a casa não devolve nada: o processo entra na segunda
+        // chamada com o platô da primeira inteiro na mão.
+        assert!(
+            antes_dois.residente + 1_048_576 >= topo,
+            "acabada a frase, o working set recuou antes da chamada seguinte: platô {} MiB, \
+             entrada da segunda {} MiB",
+            mib(topo),
+            mib(antes_dois.residente)
+        );
+        // Interrompida no primeiro bloco, a geração deixa o custo inteiro para trás: o
+        // `parar()` do produto corta o trabalho, não a conta.
+        assert!(
+            pos_corte.residente + 1_048_576 >= topo,
+            "o corte devolveu working set: platô {} MiB contra {} MiB depois de interromper",
+            mib(topo),
+            mib(pos_corte.residente)
+        );
+        // A segunda frase pesa de novo sobre a primeira, e é o achado da fatia: o custo
+        // não é um teto pago uma vez. A coluna de privados diz quanto disso é endereço de
+        // verdade — nas três corridas, quase nada.
+        let subida_dois = topo_dois.saturating_sub(antes_dois.residente);
+        let subida_dois_priv = de_novo
+            .voo
+            .unwrap_or(voo)
+            .privada
+            .saturating_sub(antes_dois.privada);
+        assert!(
+            subida_dois > 0,
+            "a segunda frase não pesou nada acima do platô da primeira: {} MiB contra \
+             {} MiB — o custo seria um teto pago uma vez",
+            mib(topo_dois),
+            mib(antes_dois.residente)
+        );
+        assert!(
+            subida_dois < custo,
+            "a segunda frase custou mais que a primeira ({} MiB contra {} MiB): a conta da \
+             fatia é por mensagem, não por instância",
+            mib(subida_dois),
+            mib(custo)
+        );
+        println!(
+            "PROBE fala-degrau subida2={subida2} MiB residente e {subida2p} MiB privados \
+             ({pc}% do primeiro degrau em privado)",
+            subida2 = mib(subida_dois),
+            subida2p = mib(subida_dois_priv),
+            pc = pct(custo_p, subida_dois_priv),
+        );
+
+        assert!(
+            desmontado.residente < abriu.residente,
+            "desmontar a boca depois de falar não devolveu working set nenhum"
+        );
+        assert!(
+            desmontado.privada < abriu.privada,
+            "o working set caiu e os privados não: aparado do sistema, não descanso"
+        );
+    }
 }
