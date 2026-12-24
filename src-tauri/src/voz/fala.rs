@@ -2239,4 +2239,705 @@ mod testes {
             lidos[2].blocos
         );
     }
+    /// Fatia 41: o degrau medido contra o `maior_bloco`, não contra o texto — o endereço que a
+    /// 40 deixou, lido à letra e com duas correções ditas antes de morder. Aquele endereço pedia
+    /// «pregar a duração total da fala (~18 s, as mesmas dez locuções) e mudar só o lotejamento:
+    /// um bloco de 18 s, dois de ~9 s, quatro de ~4,5 s, dez de ~1,8 s». Primeira correção: quatro
+    /// não existe. Dez locuções idênticas não se dividem em quatro lotes iguais, e a escada que os
+    /// divisores de dez permitem é 10, 5, 2 e 1 locuções por bloco — maior bloco de ~18,2 s, ~9,1 s,
+    /// ~4,0 s e ~2,2 s. Segunda correção, e é a que muda o desenho: a duração total não se prega,
+    /// porque o único botão que loteja é o ponto e o ponto acrescenta áudio. A 40 leu
+    /// `blocos == sentenças` em dezesseis casos de dezesseis, e as mesmas dez locuções lhe deram
+    /// 436 001 a 436 106 amostras sem ponto nenhum contra 518 916 a 518 941 com dez pontos —
+    /// ~8 300 amostras de silêncio por ponto, 19 % de duração a mais. O que se prega aqui são as
+    /// palavras; duração, amostras e relógio são desfecho lido. Isso é dito em vez de fingir que a
+    /// escada cumpre o endereço à letra, e o que sobra é justamente o que ele pediu: entre os mesmos
+    /// dez enunciados o `maior_bloco` cai 8,4 vezes e o texto quase não se move.
+    ///
+    /// A escada tem duas âncoras fora desta folha, e elas são o motivo de a régua ter alvo: o caso
+    /// `um` é o controle da 40 byte a byte, com degrau lido lá em +465,95 a +466,04, e o caso `dez`
+    /// é o caso `dez` dela, em +92,46 a +93,43. Os dois do meio nunca foram medidos. As três
+    /// hipóteses têm assinaturas diferentes neles, e é por isso que a parede gasta vale: se o custo
+    /// é do lote, os degraus escalam com o `maior_bloco` e as duas colunas de fração andam juntas;
+    /// se é do texto total, os quatro pesam ~+466 e o controle da 40 foi coincidência; se é da
+    /// sentença — o platô que a 39 e a 40 mediram —, os três primeiros ficam em ~+94 e só o `um`
+    /// escapa. Ler `f_deg` contra `f_mb` é a forma de não ter de escolher entre as três olhando
+    /// magnitude crua: cada uma vale 1,00 no `um` e 0,00 no `dez` por construção, e o que importa é
+    /// onde caem as duas do meio.
+    ///
+    /// A primeira folha respondeu, e duas réguas foram reescritas contra ela antes de a fatia
+    /// fechar (`scratch/_41_prova1.log`, rc 101, datada de 05:42:18, `valida` com piso de 13,8,
+    /// `travessia` de 0,07 MiB, `janela_limpa=true`). Os degraus saíram +467,48, +421,46, +168,12 e
+    /// +92,82 MiB para blocos de 436 444, 227 672, 93 127 e 51 897 amostras, e a inclinação
+    /// «degrau ÷ maior_bloco» vale 1071, 1851, 1805 e 1789 MiB por Mamostra: três casos numa
+    /// plataforma de 3,5 % e o `um` 42 % abaixo dela. Os privados dizem por quê — o degrau de
+    /// privados é +496,26 no `um` e +496,26 no `dois`, o mesmo teto que a 40 leu em +496,10 a +496,11
+    /// com um bloco só de 436 001 a 436 106 amostras. A resposta do endereço é então «sim, com teto»:
+    /// o degrau acompanha o maior bloco até os privados baterem em ~496 MiB, e acima disso o
+    /// residente entorta porque os privados já não sobem — o que era coincidência de frações no
+    /// `dois` virou joelho nomeado. A duração que o endereço pedia pregada também não se pregou, e é
+    /// medido em vez de presumido: `audio_s` saiu 18,15 a 18,19 no `um` e 21,62 a 21,64 no `dez`, então
+    /// os dez pontos custam 82 393 a 83 240 amostras e 3,43 a 3,47 s — 8 239 a 8 324 por ponto.
+    ///
+    /// A terceira régua escrita antes de medir caiu nas folhas anteriores à bateria, e esta fatia
+    /// corrige ainda a impressão de uma coluna que só aparecia nelas. A guarda de dispersão do caso
+    /// `dez` — que é a âncora que amarra esta escada às folhas da 40 — estava asserida em valores
+    /// absolutos, banda de 256 amostras escrita sobre as isoladas de então, que davam 10, 32, 36, 36
+    /// e 64 nesta fatia e 54, 29, 36 e 27 na 40. Três caem fora: o gate do módulo (`_41_voz_antes.log`)
+    /// com **1 299**, o do suite (`_41_verde_antes.log`) com **1 459**, e a isolada (`_41_prova4.log`)
+    /// com **1 298** — cinco vezes a banda num `cargo test` de `1643 filtered out`, que é corrida
+    /// isolada do teste e não máquina quieta: o censo de vizinhança é o de `scratch/_41_pre.log`.
+    /// O que as três grandes têm em comum é o `maior_bloco` em 52 056-52 057 contra 51 897-51 900 das
+    /// contra 51 897-51 900 das outras cinco, e o que faz ele sair maior não é medido aqui — fica dito
+    /// como não-atribuído em vez de virar culpa do suite. Nenhuma das três imprime sha, de modo que
+    /// são datadas pelo mtime. O que não se move nas oito leituras desta fatia antes da bateria —
+    /// quinze somadas as sete da 40 — é a média do bloco (51 893 a 51 927 aqui, 51 891 a 51 927 nas
+    /// duas) nem a ordem de grandeza da dispersão, 10 a 1 459 amostras, que são 0,002 % a 0,281 % do
+    /// total: por isso a régua passou a relativa, com a média numa janela e a dispersão em 1 %. É a
+    /// terceira guarda que a folha desmente antes de a fatia fechar: a igualdade exata de amostras, a
+    /// coincidência de frações no `dois` e agora esta banda. A coluna derrubada é `um_over_dez`: o
+    /// gate do módulo imprimiu 349638656.00, que é o
+    /// numerador em bytes crus sobre um denominador negativo pinado em um pelo `.max(1)` — o
+    /// `devolvido_pct2=inf` da 37 e o `razao_k10_sobre_k1` da 39 pela terceira vez —, e agora a razão
+    /// devolve `n/d` quando o denominador não é positivo. Nenhuma das duas correções toca o achado: ele
+    /// é lido em folha limpa, e as magnitudes continuam atrás dos dois portões.
+    ///
+    /// Cada caso monta (`montar_tts`, `:399`) e desmonta (`destruir_tts`) a sua boca, pelo mesmo
+    /// motivo da 40: o degrau lido tem de ser o de UMA chamada sobre um modelo recém-montado, não o
+    /// da segunda mensagem de platô. A ordem é a da escada descendente, do lote mais pesado ao mais
+    /// leve, para que o resíduo do ciclo grande não sente em cima do degrau pequeno — a 40 leu
+    /// +28,75 no primeiro ciclo e +0,17 a +2,11 nos três seguintes, e o `piso` de cada caso é o
+    /// `desmontado` do anterior, lido igual na mesma folha. O `subida_mount` do `um` é o único que
+    /// vale ~+188 (a 37); os outros três valem ~+164 porque começam no resíduo, como na 40.
+    ///
+    /// Nenhum byte sai por alto-falante, e isso é dito antes como a 37 pediu e as 38, 39 e 40
+    /// repetiram: `Sherpa::falar` (`ffi.rs:520`) entrega os blocos ao callback que o chamador dá,
+    /// `ajuntar` (`:985`) só ajunta `f32` num `Vec`, `abrir_stream` (`:326`) não é chamado por
+    /// caminho algum deste teste, e o `Entregador` (`:66`) com o anel do cpal ficam fora da medida
+    /// por construção. A rota com som foi recusada pela pessoa duas vezes e continua recusada; o
+    /// caminho é o silencioso de sempre, com `silence_scale: SILÊNCIO`, sid 42 e velocidade 1,0, e a
+    /// recusa é registro, não impedimento. O teste não escreve arquivo nenhum — nem WAV, nem
+    /// config —, porque não há entrega a lugar nenhum.
+    ///
+    /// As magnitudes só valem em corrida isolada, pelo motivo das partes 37, 38, 39 e 40: dentro do
+    /// suite o piso chega sujo do que os outros testes ainda seguram, e esta escada segura a janela
+    /// por ~90 s de síntese. Os dois portões são os da 40 com o teto escolhido com a leitura dela na
+    /// mão, como ela pediu: a `travessia` isolada saiu 0,0, 0,3, 0,3 e 1,2 MiB contra um teto de
+    /// 1 MiB — que custou uma folha em cinco — e a maior leitura suja nomeada foi 2,2 MiB dentro do
+    /// suite. O teto vai a 2 MiB, entre as duas, e as duas colunas saem impressas com dois decimais
+    /// para que a escolha se confira. Duas coisas que a folha parece medir e não medem são ditas
+    /// aqui em vez de virar guarda: `progs == blocos` e `voo_max >= bloco1` são verdades de
+    /// construção do `ajuntar` (as duas leituras acontecem na mesma chamada), de modo que nenhuma
+    /// mutação as derruba e elas não asserem nada.
+    #[test]
+    fn o_lotejamento_de_dez_cinco_dois_e_um_blocos_diz_se_o_degrau_e_do_maior_bloco() {
+        type Mem = crate::ai::alojamento::MemoriaProcesso;
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("kokoro-ptbr").expect("kokoro-ptbr está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o Kokoro antes: {}", dir.display());
+        let (sherpa, _) = Sherpa::abrir(&pastas).expect("a DLL do sherpa abre");
+        let mem = || {
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória")
+        };
+
+        // Um portão só, lido antes da primeira montagem: é o piso da casa inteira, e a
+        // precedência é da 37. Os outros três casos começam no resíduo do anterior (~42 MiB), e
+        // fechar portão depois disso faria a folha inteira deixar de existir.
+        let piso0: Mem = mem();
+        let valida = piso0.residente < 40 * 1_048_576 && piso0.pico < 60 * 1_048_576;
+
+        // A mesma locução da 38, da 39 e da 40 (`mod.rs:1079`), e o mesmo `sem_ponto` dela. Um
+        // grupo é locuções juntas SEM ponto dentro, e grupos se separam por ponto — assim o `um`
+        // sai byte a byte o controle da 40 (nenhum ponto) e o `dez` sai byte a byte o caso `dez`
+        // dela (dez pontos). As âncoras são conferidas em bytes, não presumidas.
+        let loc = "Eu escolho a minha voz e falo por aqui.";
+        let sem_ponto = loc.trim_end_matches('.');
+        // (nome, grupos esperados, locuções por grupo). O produto é sempre dez locuções ditas.
+        let escada: Vec<(&'static str, usize, usize)> =
+            vec![("um", 1, 10), ("dois", 2, 5), ("cinco", 5, 2), ("dez", 10, 1)];
+        let casos_txt: Vec<(&'static str, usize, usize, String)> = escada
+            .iter()
+            .map(|(nome, sent, locs)| {
+                let grupos: Vec<String> =
+                    (0..*sent).map(|_| vec![sem_ponto; *locs].join(" ")).collect();
+                let mut txt = grupos.join(". ");
+                if *sent > 1 {
+                    txt.push('.');
+                }
+                (*nome, *sent, *locs, txt)
+            })
+            .collect();
+        let geracao = ConfigGeracao {
+            silence_scale: SILÊNCIO,
+            speed: 1.0,
+            sid: 42,
+            reference_audio: null(),
+            reference_audio_len: 0,
+            reference_sample_rate: 0,
+            reference_text: null(),
+            num_steps: 0,
+            extra: null(),
+        };
+        let quem = std::thread::current().id();
+
+        #[derive(Clone, Copy)]
+        struct Lido {
+            nome: &'static str,
+            /// Grupos que o ponto pede: é a hipótese sobre a biblioteca, conferida por `blocos`.
+            sent: usize,
+            /// Locuções dentro de cada grupo — a variável desta fatia, o inverso de `sent`.
+            locs: usize,
+            /// Pontos do texto, contados no texto: é o botão que loteja, lido e não presumido.
+            pontos: usize,
+            /// Vezes que a locução aparece no texto, contado: a prova de que o texto é o mesmo.
+            locucoes: usize,
+            /// Lido antes de `montar_tts`: o chão deste caso, que é o resíduo do anterior.
+            piso: Mem,
+            /// Lido depois de `montar_tts`: a boca montada e ainda muda.
+            montado: Mem,
+            /// Lido com as amostras na mão, depois que o `falar` voltou.
+            com: Mem,
+            /// Lido depois de soltar o `Vec`.
+            pos: Mem,
+            /// Lido depois de `destruir_tts`.
+            desmontado: Mem,
+            /// O maior residente que o callback viu durante a geração.
+            voo_max: u64,
+            /// A primeira leitura do callback, no primeiro bloco.
+            bloco1: u64,
+            blocos: u32,
+            /// Blocos que chegaram sem amostra nenhuma: a 38 leu zero em todos os casos.
+            vazios: u32,
+            /// O maior bloco em amostras: a variável independente do endereço.
+            maior_bloco: usize,
+            progs: usize,
+            prog_fim: f32,
+            n: usize,
+            pico: f32,
+            ms: u128,
+            /// `taxa_de_amostragem` devolve `i32` — a assinatura do FFI, não a nossa escolha.
+            taxa: i32,
+            saiu: bool,
+        }
+
+        let mut lidos: Vec<Lido> = Vec::new();
+        for (nome, sent, locs, texto) in &casos_txt {
+            let pontos = texto.matches('.').count();
+            let locucoes = texto.matches("Eu escolho").count();
+            let piso = mem();
+            let tts = montar_tts(&sherpa, &dir).expect("o Kokoro monta");
+            let montado = mem();
+            let taxa = sherpa.taxa_de_amostragem(tts);
+            let ctext = CString::new(texto.as_str()).expect("o texto não tem nulo interno");
+            // Uma `Coleta` por caso: os contadores são da chamada, não do modelo.
+            let mut c = Coleta::default();
+            let inicio = std::time::Instant::now();
+            let saiu = {
+                let alvo = &mut c as *mut Coleta;
+                unsafe { sherpa.falar(tts, &ctext, &geracao, Some(ajuntar), alvo as *mut c_void) }
+            };
+            let ms = inicio.elapsed().as_millis();
+            let n = c.amostras.len();
+            let (blocos, vazios, voo_max, thread, maior_bloco, pico) =
+                (c.blocos, c.vazios, c.maior_voo, c.thread, c.maior_bloco, c.pico);
+            let bloco1 = c.voo1.map(|m| m.residente).unwrap_or(0);
+            let progs = c.progs.len();
+            let prog_fim = c.progs.last().copied().unwrap_or(0.0);
+            let com = mem();
+            // Soltar o `Vec` antes de desmontar: no caso de um bloco ele vale 1,74 MiB, que é a
+            // ordem de grandeza que a guarda `devolvido` abaixo cobra.
+            drop(std::mem::take(&mut c.amostras));
+            let pos = mem();
+            assert_eq!(
+                thread,
+                Some(quem),
+                "o caso {nome} sintetizou em {thread:?} e a chamada é de {quem:?}: o `&mut` \
+                 entregue pelo FFI não vale fora desta thread"
+            );
+            sherpa.destruir_tts(tts);
+            let desmontado = mem();
+            lidos.push(Lido {
+                nome: *nome,
+                sent: *sent,
+                locs: *locs,
+                pontos,
+                locucoes,
+                piso,
+                montado,
+                com,
+                pos,
+                desmontado,
+                voo_max,
+                bloco1,
+                blocos,
+                vazios,
+                maior_bloco,
+                progs,
+                prog_fim,
+                n,
+                pico,
+                ms,
+                taxa,
+                saiu,
+            });
+        }
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.2}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        let sinal = |bytes: i64| format!("{:+.2}", bytes as f64 / 1_048_576.0);
+        let dois = |v: u64| format!("{:.2}", v as f64 / 1_048_576.0);
+        fn lista(lidos: &[Lido], f: impl Fn(&Lido) -> String) -> String {
+            lidos.iter().map(f).collect::<Vec<_>>().join(",")
+        }
+        let k_por_mb = |l: &Lido| {
+            format!(
+                "{:.0}",
+                (l.pos.residente as f64 - l.montado.residente as f64) / 1_048_576.0
+                    / ((l.maior_bloco as f64) / 1_000_000.0).max(0.001)
+            )
+        };
+
+        for l in &lidos {
+            println!(
+                "PROBE fala-lote caso={} sent={} loc={} pontos={} locucoes={} \
+                 piso={e}/{ep} montado={m}/{mp} com={c}/{cp} pos={p}/{pp} desmontado={d}/{dp} \
+                 degrau={gr}/{gp} subida_mount={sm}/{smp} resíduo={rs}/{rsp} \
+                 volta_destruir={dv}/{dvp} bloco1={b1} voo_max={vm} voo_vs_com={vc} \
+                 blocos={b} vazios={vaz} maior_bloco={mb} mb_s={mbs} progs={pg} prog_fim={pf} \
+                 amostras={n} audio_s={au} ms={ms} razao={rz} \
+                 k_MiB_por_Mamostra_de_bloco={km} taxa={tx} saiu={s}",
+                l.nome,
+                l.sent,
+                l.locs,
+                l.pontos,
+                l.locucoes,
+                e = mib(l.piso.residente),
+                ep = mib(l.piso.privada),
+                m = mib(l.montado.residente),
+                mp = mib(l.montado.privada),
+                c = mib(l.com.residente),
+                cp = mib(l.com.privada),
+                p = mib(l.pos.residente),
+                pp = mib(l.pos.privada),
+                d = mib(l.desmontado.residente),
+                dp = mib(l.desmontado.privada),
+                gr = delta(l.montado.residente, l.pos.residente),
+                gp = delta(l.montado.privada, l.pos.privada),
+                sm = delta(l.piso.residente, l.montado.residente),
+                smp = delta(l.piso.privada, l.montado.privada),
+                rs = delta(l.piso.residente, l.desmontado.residente),
+                rsp = delta(l.piso.privada, l.desmontado.privada),
+                dv = delta(l.montado.residente, l.desmontado.residente),
+                dvp = delta(l.montado.privada, l.desmontado.privada),
+                b1 = mib(l.bloco1),
+                vm = mib(l.voo_max),
+                vc = delta(l.com.residente, l.voo_max),
+                b = l.blocos,
+                vaz = l.vazios,
+                mb = l.maior_bloco,
+                mbs = format!("{:.2}", l.maior_bloco as f64 / (l.taxa.max(1) as f64)),
+                pg = l.progs,
+                pf = l.prog_fim,
+                n = l.n,
+                au = format!("{:.2}", l.n as f64 / (l.taxa.max(1) as f64)),
+                ms = l.ms,
+                rz = format!("{:.2}", (l.ms as f64 / 1000.0) / (l.n as f64 / l.taxa.max(1) as f64)),
+                km = k_por_mb(l),
+                tx = l.taxa,
+                s = l.saiu,
+            );
+        }
+
+        // Os dois portões de janela, colunas antes de sentença. A `travessia` é o que a casa
+        // perdeu ou ganhou entre o fim de um caso e o chão do seguinte; o `voo_frouxo` é o topo que
+        // o callback NÃO viu. O ponto cego continua o da 40, dito em vez de escondido: uma queda
+        // que acontece E se recompõe dentro de uma chamada não aparece em nenhum dos dois, e o
+        // `pico` mora só no portão e na linha de SALTO.
+        let travessia = lidos
+            .windows(2)
+            .map(|w| w[0].desmontado.residente.saturating_sub(w[1].piso.residente))
+            .max()
+            .unwrap_or(0);
+        let voo_frouxo = lidos
+            .iter()
+            .map(|l| l.com.residente.saturating_sub(l.voo_max))
+            .max()
+            .unwrap_or(0);
+        let janela_limpa = travessia < 2 * 1_048_576 && voo_frouxo < 2 * 1_048_576;
+
+        let d = |l: &Lido| l.pos.residente as i64 - l.montado.residente as i64;
+        let dp = |l: &Lido| l.pos.privada as i64 - l.montado.privada as i64;
+        let mb = |l: &Lido| l.maior_bloco as i64;
+        let dez = &lidos[3];
+        let um = &lidos[0];
+        // As duas frações do endereço: em que ponto do caminho entre os extremos está o degrau, e
+        // em que ponto está o maior bloco. Iguais é a assinatura do lote sem teto; `f_deg` colado em
+        // 1 com `f_mb` no meio é a do texto; `f_deg` colado em 0 é a do platô. A folha leu as duas
+        // juntas no `cinco` e adiantadas no `dois`, que é a assinatura de um teto — o joelho é
+        // asserido embaixo, em inclinação e não em fração.
+        let span_d = (d(um) - d(dez)).max(1);
+        let span_mb = (mb(um) - mb(dez)).max(1);
+        let f_deg = |l: &Lido| format!("{:.2}", (d(l) - d(dez)) as f64 / span_d as f64);
+        let f_mb = |l: &Lido| format!("{:.2}", (mb(l) - mb(dez)) as f64 / span_mb as f64);
+        // Razão com denominador não positivo sai `n/d`, não um número. O gate do módulo imprimiu
+        // `um_over_dez=349638656.00` com o degrau do `dez` em −484,52 MiB: o `.max(1)` pinou o
+        // denominador e a conta virou os bytes crus do numerador. É o `devolvido_pct2=inf` da 37 e o
+        // `razao_k10_sobre_k1` da 39 de novo, e a casa corrige a impressão em vez de relê-la.
+        let raz = |num: i64, den: i64| -> String {
+            if den <= 0 {
+                "n/d".to_string()
+            } else {
+                format!("{:.2}", num as f64 / den as f64)
+            }
+        };
+        println!(
+            "PROBE fala-escada degraus_r={a} degraus_p={b} maior_bloco={c} mb_s={e} \
+             amostras={f} audio_s={g} blocos={h} pontos={i} locs={ii} \
+             f_deg={j} f_mb={k} k_MiB_por_Mamostra_de_bloco={l} \
+             um_over_dez={r} um_over_cinco={rc} \
+             valida={vl} travessia={tv} voo_frouxo={vf} janela_limpa={jl} \
+             alvo_p40_um=+465,95a+466,04 alvo_p40_dez=+92,46a+93,43 teto_p41=2MiB",
+            a = lista(&lidos, |x| delta(x.montado.residente, x.pos.residente)),
+            b = lista(&lidos, |x| delta(x.montado.privada, x.pos.privada)),
+            c = lista(&lidos, |x| x.maior_bloco.to_string()),
+            e = lista(&lidos, |x| format!("{:.2}", x.maior_bloco as f64 / 24_000.0)),
+            f = lista(&lidos, |x| x.n.to_string()),
+            g = lista(&lidos, |x| format!("{:.2}", x.n as f64 / 24_000.0)),
+            h = lista(&lidos, |x| x.blocos.to_string()),
+            i = lista(&lidos, |x| x.pontos.to_string()),
+            ii = lista(&lidos, |x| x.locs.to_string()),
+            j = lista(&lidos, f_deg),
+            k = lista(&lidos, f_mb),
+            l = lista(&lidos, k_por_mb),
+            r = raz(d(um), d(dez)),
+            rc = raz(d(um), d(&lidos[2])),
+            vl = valida,
+            tv = dois(travessia),
+            vf = dois(voo_frouxo),
+            jl = janela_limpa,
+        );
+
+        // Comportamento, que vale dentro e fora do suite.
+        for l in &lidos {
+            assert_eq!(
+                l.taxa, 24_000,
+                "o caso {} entregou {} Hz: a instância que abriu não é a do catálogo",
+                l.nome, l.taxa
+            );
+            assert!(
+                l.saiu,
+                "o caso {} não sintetizou nada (`falar` devolveu falso)",
+                l.nome
+            );
+            assert!(
+                l.blocos >= 1 && l.n > (l.taxa as usize) / 2,
+                "o caso {} deu {} blocos e {} amostras: a boca emudeceu nele",
+                l.nome,
+                l.blocos,
+                l.n
+            );
+            assert_eq!(
+                l.vazios, 0,
+                "o caso {} recebeu {} blocos vazios: o que o contador chama de bloco não é áudio",
+                l.nome, l.vazios
+            );
+            assert_eq!(
+                l.locucoes, 10,
+                "o caso {} tem {} locuções no texto, não dez: o que mudou não foi só o lotejamento",
+                l.nome, l.locucoes
+            );
+            // O botão é o ponto, e ele é contado no texto em vez de presumido: um grupo só não tem
+            // ponto nenhum (o controle da 40), e N grupos têm N pontos.
+            assert_eq!(
+                l.pontos,
+                if l.sent == 1 { 0 } else { l.sent },
+                "o caso {} tem {} pontos para {} grupos: a escada não está onde o texto diz",
+                l.nome,
+                l.pontos,
+                l.sent
+            );
+            // A testemunha desta fatia sobre a biblioteca: o lotejamento que o ponto pede é o que
+            // sai. Se ela juntasse ou cortasse por outro critério, a escada perde o sentido aqui.
+            assert_eq!(
+                l.blocos as usize, l.sent,
+                "o caso {} deu {} blocos para {} grupos de {} locuções: o ponto não é o botão",
+                l.nome,
+                l.blocos,
+                l.sent,
+                l.locs
+            );
+            assert!(
+                l.prog_fim > 0.99 && l.prog_fim <= 1.001,
+                "o caso {} terminou com progresso {}: a chamada não foi até o fim do texto",
+                l.nome,
+                l.prog_fim
+            );
+            assert!(
+                l.voo_max > 0,
+                "o caso {} nunca leu o processo dentro do callback: `ajuntar` não rodou nele",
+                l.nome
+            );
+            assert!(
+                l.pico > 0.05 && l.pico < 1.0,
+                "o caso {} devolveu pico de amplitude {}: síntese muda ou estourada",
+                l.nome, l.pico
+            );
+            // O corte é uniforme: o maior bloco vezes a contada cobre o total, e não o excede em
+            // mais de um quinto. Arithmética sobre amostras contadas pelo callback.
+            assert!(
+                l.maior_bloco * l.blocos as usize >= l.n
+                    && l.maior_bloco * l.blocos as usize * 100 < l.n * 120,
+                "o caso {} tem maior bloco de {} com {} blocos e {} amostras: o corte não é \
+                 uniforme",
+                l.nome,
+                l.maior_bloco,
+                l.blocos,
+                l.n
+            );
+        }
+        // A escada tem de descer em tamanho de bloco, senão não há eixo para ler.
+        let mbs: Vec<usize> = lidos.iter().map(|l| l.maior_bloco).collect();
+        assert!(
+            mbs[0] > mbs[1] && mbs[1] > mbs[2] && mbs[2] > mbs[3],
+            "o maior bloco não desce com a escada ({}): não há lotejamento para ler",
+            mbs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("/")
+        );
+        // O texto não pode ter mudado junto com o lotejamento: as dez locuções são as mesmas, e o
+        // único efeito do ponto é o silêncio de fim de frase. A 40 leu 436 001 sem ponto e
+        // 518 941 com dez, razão 1,19; a banda de 1,30 cobre o não-determinismo do int8 (0,21 %
+        // registrado nas 38 e 39) e a prosódia, e não cobre um truncamento.
+        let n_max = lidos.iter().map(|l| l.n).max().unwrap_or(0);
+        let n_min = lidos.iter().map(|l| l.n).min().unwrap_or(1);
+        assert!(
+            n_max * 100 < n_min * 130,
+            "a escada mudou o texto: {} amostras no maior caso contra {} no menor",
+            n_max,
+            n_min
+        );
+        // A âncora do meio de baixo tem de ser o caso `dez` da 40, que era dez blocos de ~51 897
+        // amostras. **Duas versões desta guarda caíram por motivo que a folha explicou.** A primeira
+        // exigia `maior_bloco × blocos == n` exato e foi desmentida por 10 amostras (518 960 contra
+        // 518 970) — e as quatro folhas certificadas da 40 a desmentem também, com déficits de 54,
+        // 29, 36 e 27. A segunda assere a dispersão em amostras com banda de 256, escrita sobre as
+        // isoladas de então (10, 32, 36, 36 e 64 nesta fatia). Três leituras caem fora dela: o gate do
+        // módulo (`_41_voz_antes.log`) com **1 299**, o do suite (`_41_verde_antes.log`) com **1 459**,
+        // e `_41_prova4.log` com **1 298** — cinco vezes a banda numa corrida de teste único. As três
+        // grandes têm o `maior_bloco` em 52 056-52 057 contra 51 897-51 900 das outras cinco,
+        // e o que faz ele sair maior não é medido nem atribuído aqui; nenhuma das três imprime sha,
+        // de modo que são datadas pelo mtime. O que não se move nas oito leituras desta fatia antes
+        // da bateria — quinze com as sete da 40 — é a média do bloco (51 893 a 51 927 aqui, 51 891 a
+        // 51 927 nas duas, 36 amostras de largura somando) e a ordem de grandeza da dispersão (10 a
+        // 1 459 amostras, 0,002 % a 0,281 % do total). A guarda fica em duas partes, ambas de
+        // comportamento e ambas antes do portão: a média numa janela, e a dispersão como fração do
+        // total — 1 % cobre o pior 0,281 % medido e não cobre um truncamento, que é o que ela jura.
+        let folga_dez = dez
+            .maior_bloco
+            .saturating_mul(dez.blocos as usize)
+            .saturating_sub(dez.n);
+        let media_dez = dez.n / (dez.blocos.max(1) as usize);
+        assert!(
+            media_dez > 50_000 && media_dez < 54_000,
+            "o caso âncora `dez` dá blocos de {} amostras em média sobre {} no total: não são os \
+             ~51 897 que a 40 releu, e a comparação entre as duas folhas cai com isto",
+            media_dez,
+            dez.n
+        );
+        assert!(
+            folga_dez * 100 < dez.n,
+            "o caso âncora `dez` tem {} de dispersão sobre {} amostras, mais de 1 % do total: o \
+             corte deixou de ser uniforme e a escada não lê um eixo só",
+            folga_dez,
+            dez.n
+        );
+
+        if !valida || !janela_limpa {
+            println!(
+                "PROBE fala-lote SALTO das magnitudes: valida={} janela_limpa={} com piso \
+                 de {} MiB, {} MiB de pico, {} MiB de travessia entre casos e {} MiB de voo \
+                 frouxo — o degrau pelo lotejamento se lê nas corridas isoladas",
+                valida,
+                janela_limpa,
+                mib(piso0.residente),
+                mib(piso0.pico),
+                dois(travessia),
+                dois(voo_frouxo),
+            );
+            return;
+        }
+
+        // Daqui em diante é corrida limpa. O que a fatia procura é impresso acima; as guardas
+        // abaixo são o que não pode contrariar as 37, 38, 39 e 40. Duas delas — a escada monotônica e
+        // a coincidência de frações — nasceram como previsões deixadas pela 40, e a primeira folha
+        // desmentiu a segunda e a âncora exata do `dez`; foram reescritas contra ela, como as 38, 39
+        // e 40 fizeram, e o que mudou está dito na docstring e na passagem.
+        for l in &lidos {
+            assert!(
+                d(l) > 0,
+                "o caso {} não pesou nada acima do modelo montado: platô {} MiB contra \
+                 montado {} MiB",
+                l.nome,
+                mib(l.pos.residente),
+                mib(l.montado.residente)
+            );
+            // O custo chega com o bloco: a 40 leu `bloco1` de 265,7 a 265,9 contra `montado` de
+            // 202, e 678,3 a 681,1 contra 207,3 a 210,1 — quase todo o degrau já estava na mão na
+            // primeira leitura do callback.
+            assert!(
+                l.bloco1 >= l.montado.residente,
+                "o caso {} pesou {} MiB no primeiro bloco contra um modelo montado de {} MiB: a \
+                 conta do lote não fecha por cima",
+                l.nome,
+                mib(l.bloco1),
+                mib(l.montado.residente)
+            );
+            // Soltar o `Vec` devolve no máximo os bytes que ele segurava — 4 por amostra. É a
+            // guarda da 40, agora com um caso de 1,74 MiB de payload na mão.
+            let devolvido = l.com.residente.saturating_sub(l.pos.residente);
+            assert!(
+                devolvido <= (4 * l.n as u64) + 1_048_576,
+                "o caso {} devolveu {} MiB ao soltar um `Vec` de {} bytes: o platô lido não é \
+                 da biblioteca",
+                l.nome,
+                mib(devolvido),
+                4 * l.n
+            );
+            // O resíduo do ciclo é banda, não direção — a régua que a 40 teve de reescrever porque
+            // a primeira folha lhe leu −0,70 no controle.
+            let residuo = l.desmontado.residente as i64 - l.piso.residente as i64;
+            assert!(
+                residuo.abs() < 40 * 1_048_576,
+                "o caso {} terminou {} MiB fora do próprio piso depois do `destruir_tts`, fora \
+                 da banda que as quatro fatias anteriores deixam",
+                l.nome,
+                sinal(residuo)
+            );
+            // Desmontar devolve o lote: a 40 deixou `desmontado` entre 41,2 e 44,2 de residente
+            // depois de um bloco de 436 106 amostras, e a conta não pode depender do lotejamento.
+            assert!(
+                l.desmontado.residente < 60 * 1_048_576,
+                "o caso {} deixou {} MiB de pé depois do `destruir_tts`: o lote não voltou",
+                l.nome,
+                mib(l.desmontado.residente)
+            );
+        }
+        // As duas âncoras releem a 40, e é por elas que a escada tem alvo: se o `um` não pesar
+        // ~+466 ou o `dez` não pesar ~+93, esta folha não é a continuação daquela.
+        let d_um = d(um);
+        let d_dez = d(dez);
+        assert!(
+            d_um > 456 * 1_048_576 && d_um < 476 * 1_048_576,
+            "o caso `um` pesou {} MiB, fora da banda que a 40 leu para o controle (+465,95 a \
+             +466,04): a escada não está medindo o mesmo fenômeno",
+            sinal(d_um)
+        );
+        assert!(
+            d_dez > 90 * 1_048_576 && d_dez < 96 * 1_048_576,
+            "o caso `dez` pesou {} MiB, fora da banda que a 40 leu para dez sentenças (+92,46 a \
+             +93,43): a escada não está medindo o mesmo fenômeno",
+            sinal(d_dez)
+        );
+        assert!(
+            d_um * 10 > d_dez * 35 && d_um * 10 < d_dez * 70,
+            "a razão `um` sobre `dez` saiu {:.2}, fora da banda 4,97 a 5,04 lida pela 40 em \
+             quatro folhas",
+            d_um as f64 / (d_dez.max(1) as f64)
+        );
+        // A hipótese do endereço em asserção: o degrau desce com o lote. Se a folha ler platô nos
+        // três primeiros casos, isto cai por motivo legítimo e a régua é reescrita contra a medida.
+        assert!(
+            d(um) > d(&lidos[1])
+                && d(&lidos[1]) > d(&lidos[2])
+                && d(&lidos[2]) > d(dez),
+            "os degraus não descem com a escada: {} MiB em blocos de 10, 5, 2 e 1 locuções",
+            lista(&lidos, |l| sinal(d(l)))
+        );
+        // O discriminador do endereço, reescrito contra a folha. A primeira versão pedia coincidência
+        // entre `f_deg` e `f_mb` nos dois casos do meio: o `cinco` leu 0,20 contra 0,11 (dentro da
+        // banda de 0,15) e o `dois` leu 0,88 contra 0,46 — vermelha por motivo que a própria folha
+        // explica, porque os privados daquele caso já estavam no teto de +496,26 MiB, e um degrau que
+        // bate em teto não acompanha o bloco. Onde o teto não alcança, a coincidência vale e fica
+        // assida; onde ele alcança, o que se assere é a plataforma de inclinação e o joelho.
+        let incl = |l: &Lido| {
+            (d(l) as f64 / 1_048_576.0) / ((mb(l) as f64 / 1_000_000.0).max(0.001))
+        };
+        let fd = |l: &Lido| (d(l) - d_dez) as f64 / span_d as f64;
+        let fm = |l: &Lido| (mb(l) - mb(dez)) as f64 / span_mb as f64;
+        assert!(
+            (fd(&lidos[2]) - fm(&lidos[2])).abs() < 0.15,
+            "o caso `cinco` está em {:.2} do caminho do degrau e {:.2} do caminho do bloco: longe \
+             do teto as duas frações não andam juntas, e o eixo não é o do lote",
+            fd(&lidos[2]),
+            fm(&lidos[2])
+        );
+        assert!(
+            fd(&lidos[1]) - fm(&lidos[1]) > 0.15,
+            "o caso `dois` está em {:.2} do caminho do degrau e {:.2} do do bloco: ele não passou \
+             do degrau que o seu bloco paga, e o joelho que esta fatia leu no topo da escada não \
+             existe sem ele",
+            fd(&lidos[1]),
+            fm(&lidos[1])
+        );
+        // Os três casos abaixo do teto têm a mesma inclinação — 1851, 1805 e 1789 MiB por Mamostra de
+        // bloco na folha que escreveu a banda, 3,5 % de ponta a ponta. É isto, e não a coincidência de
+        // frações, que responde «o custo é do lote».
+        for l in [&lidos[1], &lidos[2], dez] {
+            assert!(
+                incl(l) > 1700.0 && incl(l) < 1950.0,
+                "o caso {} cobrou {:.0} MiB por Mamostra de maior bloco, fora da plataforma de 1789 \
+                 a 1851 que a folha leu nos casos abaixo do teto",
+                l.nome,
+                incl(l)
+            );
+        }
+        // E o `um` é o joelho: cobra 1071, 40 % abaixo da plataforma, com o bloco 1,92 vez o do
+        // `dois`. Sem o joelho, a história do teto cai — por isso ele é asserção e não comentário.
+        assert!(
+            incl(um) * 100.0 < incl(dez) * 80.0,
+            "o caso `um` cobrou {:.0} MiB por Mamostra contra {:.0} do `dez`: o topo da escada não \
+             entortou, e a leitura do teto desce com isto",
+            incl(um),
+            incl(dez)
+        );
+        // As colunas de privados confirmam as de residente no mesmo passo: a 40 leu +496,10 a
+        // +496,11 no controle e +99,86 a +101,32 no platô, e a escada tem de cair entre elas.
+        let dp_um = dp(um);
+        let dp_dez = dp(dez);
+        let dp_dois = dp(&lidos[1]);
+        assert!(
+            dp_um > 480 * 1_048_576 && dp_um < 512 * 1_048_576,
+            "o caso `um` subiu {} MiB de privados contra os +496,10 a +496,11 da 40",
+            sinal(dp_um)
+        );
+        assert!(
+            dp_dez > 95 * 1_048_576 && dp_dez < 106 * 1_048_576,
+            "o caso `dez` subiu {} MiB de privados contra os +99,86 a +101,32 da 40",
+            sinal(dp_dez)
+        );
+        // O teto em si, que é o achado da fatia: `um` (bloco de 18,19 s) e `dois` (dois de 9,49 s)
+        // subiram os mesmos +496,26 MiB de privados, 0,00 de diferença impressa, contra os ~+800 que
+        // a inclinação do `dois` previa para o bloco do `um`. Não falta lote — chegou o teto. A banda
+        // de 8 MiB é larga de propósito: a folha que a escreveu tem 0,00, e a 40 tem 0,01 entre
+        // quatro folhas.
+        assert!(
+            dp_dois > 480 * 1_048_576 && dp_dois < 512 * 1_048_576,
+            "o caso `dois` subiu {} MiB de privados, fora da banda do teto que a folha leu no `um`",
+            sinal(dp_dois)
+        );
+        let dif_teto = (dp_um - dp_dois).abs();
+        assert!(
+            dif_teto < 8 * 1_048_576,
+            "os privados do `um` e do `dois` diferem {} MiB: o degrau de privados não está num teto, \
+             e sem teto não há joelho que ler",
+            sinal(dif_teto)
+        );
+    }
+
 }
