@@ -1415,4 +1415,364 @@ mod testes {
             "o working set caiu e os privados não: aparado do sistema, não descanso"
         );
     }
+
+    /// Fatia 39: o degrau por mensagem medido até dez frases no mesmo modelo montado, em
+    /// silêncio, pelo mesmo `ajuntar` da parte 38. Aquela respondeu que falar pesa por
+    /// mensagem e não uma vez — **+29,9 a +30,6 MiB** de residente sobre o platô da
+    /// primeira, com **0,0 a 0,6** de privados novos —, e fechou com a pergunta aberta:
+    /// duas frases por corrida não dizem se a curva achata. Se achata, a casa paga uma
+    /// arena na primeira mensagem e o resto é reuso, e a folga se cobra em privados; se
+    /// sobe reta, cada mensagem da conversa é um degrau que só o `destruir_tts` devolve, e
+    /// a política passa a ser desmontar entre mensagens — pagando os 1 462-1 760 ms da
+    /// parte 37. A frase é repetida de propósito: a única variável entre uma volta e outra
+    /// é a contagem, e não se procura aqui a variedade de prosa. Nenhum byte sai por
+    /// alto-falante — `Sherpa::falar` (`ffi.rs:520`) entrega os blocos ao callback que o
+    /// chamador dá, `abrir_stream` (`:326`) não é chamado por caminho algum deste teste, e
+    /// a rota com som continua recusada pela pessoa. As magnitudes só valem em corrida
+    /// isolada, pelo mesmo motivo das partes 37 e 38: dentro do suite o piso chega sujo.
+    /// E há uma segunda recusa, que o piso da abertura não vê: o laço dura ~44 s, e se a
+    /// casa esvazia debaixo dele — queda alheia acima de um MiB entre duas mensagens, que é
+    /// o que o `destruir_tts` de outro teste faz — a janela também não é limpa e as
+    /// magnitudes saltam.
+    #[test]
+    fn dez_frases_no_mesmo_modelo_dizem_se_o_degrau_satura() {
+        type Mem = crate::ai::alojamento::MemoriaProcesso;
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("kokoro-ptbr").expect("kokoro-ptbr está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o Kokoro antes: {}", dir.display());
+        let (sherpa, _) = Sherpa::abrir(&pastas).expect("a DLL do sherpa abre");
+        let mem = || {
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória")
+        };
+
+        let piso: Mem = mem();
+        let valida = piso.residente < 40 * 1_048_576 && piso.pico < 60 * 1_048_576;
+        let tts = montar_tts(&sherpa, &dir).expect("o Kokoro monta");
+        let abriu = mem();
+        let taxa = sherpa.taxa_de_amostragem(tts);
+
+        // A mesma frase da parte 38, com os valores do `voz.json` desta máquina, para que a
+        // curva de dez seja continuação da de duas e não um experimento novo.
+        let frase = "Boa tarde. Eu escolho a minha voz e falo por aqui.";
+        let texto = CString::new(frase).expect("a frase não tem nulo interno");
+        let geracao = ConfigGeracao {
+            silence_scale: SILÊNCIO,
+            speed: 1.0,
+            sid: 42,
+            reference_audio: null(),
+            reference_audio_len: 0,
+            reference_sample_rate: 0,
+            reference_text: null(),
+            num_steps: 0,
+            extra: null(),
+        };
+        let quem = std::thread::current().id();
+
+        #[derive(Clone, Copy)]
+        struct Rodada {
+            /// Lido antes de `falar`: é o platô em que a casa entra a cada mensagem.
+            entrada: Mem,
+            /// Lido com as amostras na mão.
+            com: Mem,
+            /// Lido depois de soltar o `Vec`: o platô que a mensagem deixa.
+            pos: Mem,
+            voo_max: u64,
+            blocos: u32,
+            n: usize,
+            ms: u128,
+            saiu: bool,
+        }
+
+        let mut rodadas: Vec<Rodada> = Vec::new();
+        for _k in 1..=10u32 {
+            let entrada = mem();
+            // Uma `Coleta` por volta: os contadores são da mensagem, não do modelo —
+            // reusar a estrutura somaria blocos e amostras de tudo que já falou aqui.
+            let mut c = Coleta::default();
+            let inicio = std::time::Instant::now();
+            let saiu = {
+                let alvo = &mut c as *mut Coleta;
+                unsafe { sherpa.falar(tts, &texto, &geracao, Some(ajuntar), alvo as *mut c_void) }
+            };
+            let ms = inicio.elapsed().as_millis();
+            let n = c.amostras.len();
+            let (blocos, voo_max, thread) = (c.blocos, c.maior_voo, c.thread);
+            let com = mem();
+            // Soltar o `Vec` a cada volta, como a produção faz quando o áudio acaba: senão a
+            // curva mede as amostras acumuladas na pilha do teste em vez de medir a biblioteca.
+            drop(std::mem::take(&mut c.amostras));
+            let pos = mem();
+            assert_eq!(
+                thread,
+                Some(quem),
+                "a rodada {} sintetizou em {:?} e a chamada é de {:?}: o `&mut` entregue pelo \
+                 FFI não vale fora desta thread",
+                rodadas.len() + 1,
+                thread,
+                quem,
+            );
+            rodadas.push(Rodada {
+                entrada,
+                com,
+                pos,
+                voo_max,
+                blocos,
+                n,
+                ms,
+                saiu,
+            });
+        }
+        sherpa.destruir_tts(tts);
+        let desmontado = mem();
+
+        // A janela de dez voltas dura ~44 s. Dentro do suite, outro teste pode soltar
+        // centenas de MiB no meio dela, e isso não é o piso sujo da abertura — que o
+        // `valida` já recusa —, é uma queda acontecendo debaixo do laço, que nenhuma
+        // leitura inicial vê. Virar asserção pintaria de vermelho uma janela que não é
+        // minha; virar coluna é o jeito de dizer que estes números só valem se a casa não
+        // esvaziou sozinha entre duas mensagens.
+        let queda_alheia = (1..rodadas.len())
+            .map(|i| {
+                rodadas[i - 1]
+                    .pos
+                    .residente
+                    .saturating_sub(rodadas[i].entrada.residente)
+            })
+            .max()
+            .unwrap_or(0);
+        let janela_limpa = queda_alheia < 1_048_576;
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.2}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        let sinal = |bytes: i64| format!("{:+.2}", bytes as f64 / 1_048_576.0);
+        let anterior_de = |i: usize| -> Mem {
+            if i == 0 {
+                abriu
+            } else {
+                rodadas[i - 1].pos
+            }
+        };
+
+        for (i, r) in rodadas.iter().enumerate() {
+            let ante = anterior_de(i);
+            println!(
+                "PROBE fala-satura k={} entrada={e}/{ep} com={c}/{cp} pos={p}/{pp} \
+                 voo_max={v} blocos={b} amostras={n} ms={ms} saiu={s} \
+                 passo={s_r}/{s_p} sobre_abriu={a_r}/{a_p} soltou_vec={sv}",
+                i + 1,
+                e = mib(r.entrada.residente),
+                ep = mib(r.entrada.privada),
+                c = mib(r.com.residente),
+                cp = mib(r.com.privada),
+                p = mib(r.pos.residente),
+                pp = mib(r.pos.privada),
+                v = mib(r.voo_max),
+                b = r.blocos,
+                n = r.n,
+                ms = r.ms,
+                s = r.saiu,
+                s_r = delta(ante.residente, r.pos.residente),
+                s_p = delta(ante.privada, r.pos.privada),
+                a_r = delta(abriu.residente, r.pos.residente),
+                a_p = delta(abriu.privada, r.pos.privada),
+                sv = delta(r.com.residente, r.pos.residente),
+            );
+        }
+
+        let primeira = rodadas[0];
+        let custo1 = primeira
+            .pos
+            .residente
+            .saturating_sub(abriu.residente) as i64;
+        let custo1_p = primeira.pos.privada.saturating_sub(abriu.privada) as i64;
+        // Os passos marginais: o que a mensagem k deixa a mais que a k-1 já tinha deixado.
+        // É a coluna que responde à pergunta, e ela é impressa antes de ser asserida.
+        let marginais: Vec<i64> = (1..rodadas.len())
+            .map(|i| rodadas[i].pos.residente as i64 - rodadas[i - 1].pos.residente as i64)
+            .collect();
+        let positivos = marginais.iter().filter(|d| **d > 0).count();
+        let soma: i64 = marginais.iter().sum();
+        let media = soma as f64 / marginais.len() as f64;
+        let passo = |b: i64| format!("{:+.2}", b as f64 / 1_048_576.0);
+        let lista = marginais
+            .iter()
+            .map(|d| passo(*d))
+            .collect::<Vec<_>>()
+            .join(",");
+        // Os bytes crus de cada passo, porque arredondar um degrau para «+0,0» e contar
+        // «positivos=3» na mesma folha é esconder a medida atrás do formato.
+        let crus = marginais
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sobre = |k: usize| -> (i64, i64) {
+            let r = rodadas[k - 1].pos;
+            (
+                r.residente as i64 - abriu.residente as i64,
+                r.privada as i64 - abriu.privada as i64,
+            )
+        };
+        let (r3, p3) = sobre(3);
+        let (r5, p5) = sobre(5);
+        let (r10, p10) = sobre(10);
+        println!(
+            "PROBE fala-passos k2a10={lista} positivos={positivos}/{} \
+             media={med} mínimo={mn} máximo={mx} soma={sm} \
+             custo1={c1} razao_k10_sobre_k1={rz} crus={crus}",
+            marginais.len(),
+            med = format!("{:+.2}", media / 1_048_576.0),
+            mn = passo(*marginais.iter().min().unwrap_or(&0)),
+            mx = passo(*marginais.iter().max().unwrap_or(&0)),
+            sm = passo(soma),
+            c1 = passo(custo1),
+            rz = format!(
+                "{:.2}",
+                r10 as f64 / (custo1.max(1) as f64)
+            ),
+        );
+        println!(
+            "PROBE fala-degrau-total piso={pr}/{pp} abriu={ar}/{ap} \
+             k1={r1}/{p1} k3={r3}/{p3} k5={r5}/{p5} k10={r10}/{p10} \
+             desmontado={dr}/{dp} volta_do_destruir={vd}/{vp} \
+             queda_alheia={qa} janela_limpa={jl} \
+             alvo_p38=+29,9a+30,6",
+            pr = mib(piso.residente),
+            pp = mib(piso.privada),
+            ar = mib(abriu.residente),
+            ap = mib(abriu.privada),
+            r1 = sinal(custo1),
+            p1 = sinal(custo1_p),
+            r3 = sinal(r3),
+            p3 = sinal(p3),
+            r5 = sinal(r5),
+            p5 = sinal(p5),
+            r10 = sinal(r10),
+            p10 = sinal(p10),
+            dr = mib(desmontado.residente),
+            dp = mib(desmontado.privada),
+            vd = delta(abriu.residente, desmontado.residente),
+            vp = delta(abriu.privada, desmontado.privada),
+            qa = mib(queda_alheia),
+            jl = janela_limpa,
+        );
+
+        // Comportamento, que vale dentro e fora do suite.
+        assert_eq!(
+            taxa, 24_000,
+            "o Kokoro multi-lang entrega {taxa} Hz: a instância que abriu não é a do catálogo"
+        );
+        let sairam = rodadas.iter().filter(|r| r.saiu).count();
+        assert_eq!(
+            sairam,
+            rodadas.len(),
+            "só {sairam} de {} falas devolveram verdadeiro: uma das dez não sintetizou",
+            rodadas.len()
+        );
+        assert!(
+            primeira.blocos >= 2,
+            "a primeira fala deu {} bloco(s): a régua de blocos por frase não fecha",
+            primeira.blocos
+        );
+        let diferentes = rodadas
+            .iter()
+            .filter(|r| r.blocos != primeira.blocos)
+            .count();
+        assert_eq!(
+            diferentes, 0,
+            "{diferentes} das dez falas deram contagem de blocos diferente da primeira \
+             ({}): a régua por mensagem não é estável",
+            primeira.blocos
+        );
+        let curtos = rodadas
+            .iter()
+            .filter(|r| r.n <= (taxa as usize) / 2)
+            .count();
+        assert_eq!(
+            curtos, 0,
+            "{curtos} falas entregaram menos de meio segundo de áudio: o Kokoro emudeceu no laço"
+        );
+        let mudos = rodadas.iter().filter(|r| r.voo_max == 0).count();
+        assert_eq!(
+            mudos, 0,
+            "{mudos} falas nunca leram o processo dentro do callback: `ajuntar` não rodou nelas"
+        );
+
+        if !valida || !janela_limpa {
+            println!(
+                "PROBE fala-satura SALTO das magnitudes: valida={} janela_limpa={} com piso de \
+                 {} MiB, {} MiB de pico e {} MiB de queda alheia no meio das dez voltas — a \
+                 curva do degrau se lê nas corridas isoladas",
+                valida,
+                janela_limpa,
+                mib(piso.residente),
+                mib(piso.pico),
+                mib(queda_alheia),
+            );
+            return;
+        }
+
+        // Daqui em diante é corrida limpa dos dois lados: piso da abertura liso e nenhuma
+        // casa alheia esvaziando debaixo do laço. Nenhuma asserção abaixo decide a forma da
+        // curva — o que a fatia procura é impresso, e o que se asser é o que a curva não
+        // pode contrariar sem que a casa esteja mentindo sobre si mesma.
+        assert!(
+            custo1 > 0,
+            "a primeira fala não pesou nada acima do modelo montado: platô {} MiB contra \
+             montado {} MiB",
+            mib(primeira.pos.residente),
+            mib(abriu.residente)
+        );
+        // Soltar o `Vec` devolve quase nada: é a coluna `volta_do_vec=+0.0` da parte 38,
+        // agora lida dez vezes. Se ela devolvesse as amostras, a curva estaria medindo a
+        // pilha do teste.
+        for (i, r) in rodadas.iter().enumerate() {
+            assert!(
+                r.pos.residente + 1_048_576 >= r.com.residente,
+                "a rodada {} devolveu {} MiB ao soltar o `Vec`: o platô não é da biblioteca",
+                i + 1,
+                passo(r.com.residente as i64 - r.pos.residente as i64)
+            );
+        }
+        // O custo marginal de uma mensagem é menor que o da primeira, que pagou a arena
+        // inteira. Um passo maior que o primeiro diria que a conta é superlinear. A coluna
+        // «nada é recolhido entre mensagens» foi asserção aqui e virou portão em cima: as
+        // duas leituras são a mesma conta, e como portão ela vale também dentro do suite.
+        for (i, r) in rodadas.iter().enumerate().skip(1) {
+            let passo_i = r.pos.residente as i64 - rodadas[i - 1].pos.residente as i64;
+            assert!(
+                passo_i < custo1,
+                "a rodada {} subiu {} MiB, mais que os {} MiB da primeira fala: a conta da \
+                 fatia é por mensagem e não por instância, mas não é superlinear",
+                i + 1,
+                passo(passo_i),
+                passo(custo1)
+            );
+        }
+        assert!(
+            r10 > 0,
+            "dez falas deixaram o processo mais leve que o modelo montado sozinho: {} MiB",
+            sinal(r10)
+        );
+        assert!(
+            desmontado.residente < abriu.residente,
+            "desmontar a boca depois de dez falas não devolveu working set nenhum: {} MiB \
+             contra {} MiB montado",
+            mib(desmontado.residente),
+            mib(abriu.residente)
+        );
+        assert!(
+            desmontado.privada < abriu.privada,
+            "o working set caiu e os privados não depois de dez falas: aparado do sistema, \
+             não descanso"
+        );
+    }
 }
