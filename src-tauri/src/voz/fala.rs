@@ -1775,4 +1775,468 @@ mod testes {
              não descanso"
         );
     }
+    /// Fatia 40: o degrau medido pelo outro eixo — uma só chamada de `falar` com três,
+    /// cinco e dez sentenças no texto, em silêncio pelo mesmo caminho da 38 e da 39. Aquela
+    /// pregou o texto e mexeu na contagem de mensagens: dez frases no mesmo modelo montado
+    /// somaram **+0,03 a +0,13 MiB** da terceira à décima, e a casa concluiu que a contagem
+    /// não custa. Falta o comprimento do que se fala dentro de uma chamada, e aqui duas
+    /// variáveis crescem juntas — dez sentenças são também ~17 s de áudio —, de modo que um
+    /// quarto caso desata o nó: as mesmas dez locuções sem ponto nenhum, que são ~17 s de
+    /// áudio em uma só sentença. Se o degrau é da arena, os quatro pesam o mesmo; se é do
+    /// comprimento, os três primeiros escalam com N e o quarto vai com o terceiro; se é da
+    /// sentença, o quarto vai com o primeiro. Cada caso monta (`montar_tts`, `:399`) e
+    /// desmonta (`destruir_tts`) a sua boca, para que o degrau lido seja o de UMA chamada
+    /// sobre um modelo recém-montado e não o da segunda mensagem de platô: a 37 fez isso com
+    /// duas montagens, a 39 com dez falas, e a precedência de asserir as magnitudes pelo
+    /// `valida` da primeira abertura é dali. O `config.max_num_sentences = 2` (`:435`) é
+    /// nosso e a biblioteca imprime que ele é ignorado para Kokoro em toda chamada desde a
+    /// 38; a contagem de blocos por caso é a primeira vez que isso se lê em vez de se ouvir.
+    /// Nenhum byte sai por alto-falante: `Sherpa::falar` (`ffi.rs:520`) entrega os blocos ao
+    /// callback que o chamador dá, `ajuntar` (`:985`) só ajunta `f32` num `Vec`, e
+    /// `abrir_stream` (`:326`) não é chamado por caminho algum deste teste, de modo que a rota com som
+    /// continua recusada pela pessoa, que a recusou duas vezes — e a recusa é registro, não
+    /// impedimento. As magnitudes só valem em corrida isolada, pelo mesmo motivo das partes
+    /// 37, 38 e 39: dentro do suite o piso chega sujo do que os outros testes ainda seguram,
+    /// e um caso de dez sentenças segura a janela por ~22 s, que é mais tempo do que a casa
+    /// leva para esvaziar debaixo de um teste. As duas guardas de magnitude que a 39 não
+    /// precisou ter foram escritas contra a primeira folha desta fatia, não contra o que as
+    /// anteriores previram. «Custar menos que a própria montagem» vale para os três casos
+    /// pontuados — +95,70 contra +188,60, +93,00 contra +163,65, +92,57 contra +164,32 — e é
+    /// falsa no controle (+465,96 contra +165,37), de modo que a régua é por caso e o oposto
+    /// do controle é asserção. O resíduo do ciclo é banda de ±40 MiB, não direção: o `piso` de
+    /// cada caso é o `desmontado` do anterior, lido igual na mesma folha (42,3 e 42,3), e só o
+    /// primeiro ciclo carrega os ~27 MiB que as três fatias anteriores mediram — a folha lê
+    /// +28,75, +0,36, +2,11 e −0,70. Por que o do controle sai negativo não é medido aqui.
+    #[test]
+    fn uma_chamada_com_tres_cinco_e_dez_sentencas_diz_se_o_degrau_e_do_comprimento() {
+        type Mem = crate::ai::alojamento::MemoriaProcesso;
+        let pastas = pastas_da_dll();
+        assert!(
+            !pastas.is_empty(),
+            "a DLL do sherpa não está ao lado do executável"
+        );
+        let raiz = raiz_dos_modelos();
+        let espec = modelos::encontrar("kokoro-ptbr").expect("kokoro-ptbr está no catálogo");
+        let dir = modelos::modelo_dir(&raiz, espec);
+        assert!(dir.is_dir(), "baixe o Kokoro antes: {}", dir.display());
+        let (sherpa, _) = Sherpa::abrir(&pastas).expect("a DLL do sherpa abre");
+        let mem = || {
+            crate::ai::alojamento::memoria_do_processo().expect("o Windows mede a memória")
+        };
+
+        // Um portão só, lido antes da primeira montagem: é o piso da casa inteira, e a
+        // precedência é da 37 — que mediu duas montagens no mesmo processo e asseriu as
+        // duas pelo piso da primeira. A segunda, a terceira e a quarta abertura começam no
+        // resíduo da anterior (~42 MiB), e portão nenhum se fecha depois disso sem que a
+        // folha inteira deixe de existir.
+        let piso0: Mem = mem();
+        let valida = piso0.residente < 40 * 1_048_576 && piso0.pico < 60 * 1_048_576;
+
+        // A mesma locução da 38 e da 39 (`mod.rs:1079`), sem o ponto final no caso de
+        // controle, para que as quatro folhas se leiam na mesma voz e no mesmo tamanho de
+        // frase. A variável é o que está em volta do ponto.
+        let loc = "Eu escolho a minha voz e falo por aqui.";
+        let sem_ponto = loc.trim_end_matches('.');
+        let casos_txt: Vec<(&'static str, usize, String)> = vec![
+            ("tres", 3, vec![loc; 3].join(" ")),
+            ("cinco", 5, vec![loc; 5].join(" ")),
+            ("dez", 10, vec![loc; 10].join(" ")),
+            ("controle", 1, vec![sem_ponto; 10].join(" ")),
+        ];
+        let geracao = ConfigGeracao {
+            silence_scale: SILÊNCIO,
+            speed: 1.0,
+            sid: 42,
+            reference_audio: null(),
+            reference_audio_len: 0,
+            reference_sample_rate: 0,
+            reference_text: null(),
+            num_steps: 0,
+            extra: null(),
+        };
+        let quem = std::thread::current().id();
+
+        #[derive(Clone, Copy)]
+        struct Lido {
+            nome: &'static str,
+            sent: usize,
+            /// Lido antes de `montar_tts`: o chão deste caso, que é o resíduo do anterior.
+            piso: Mem,
+            /// Lido depois de `montar_tts`: a boca montada e ainda muda.
+            montado: Mem,
+            /// Lido com as amostras na mão, depois que o `falar` voltou.
+            com: Mem,
+            /// Lido depois de soltar o `Vec`.
+            pos: Mem,
+            /// Lido depois de `destruir_tts`.
+            desmontado: Mem,
+            /// O maior residente que o callback viu durante a geração.
+            voo_max: u64,
+            /// A primeira leitura do callback, no primeiro bloco.
+            bloco1: u64,
+            blocos: u32,
+            maior_bloco: usize,
+            progs: usize,
+            prog_fim: f32,
+            n: usize,
+            pico: f32,
+            ms: u128,
+            /// `taxa_de_amostragem` devolve `i32` — a assinatura do FFI, não a nossa escolha.
+            taxa: i32,
+            saiu: bool,
+        }
+
+        let mut lidos: Vec<Lido> = Vec::new();
+        for (nome, sent, texto) in &casos_txt {
+            let piso = mem();
+            let tts = montar_tts(&sherpa, &dir).expect("o Kokoro monta");
+            let montado = mem();
+            let taxa = sherpa.taxa_de_amostragem(tts);
+            let ctext = CString::new(texto.as_str()).expect("o texto não tem nulo interno");
+            // Uma `Coleta` por caso: os contadores são da chamada, não do modelo. Somá-los
+            // seria ler «quantas sentenças este processo falou» em vez de «quantas blocos
+            // esta chamada entregou», que é exatamente a pergunta do `max_num_sentences`.
+            let mut c = Coleta::default();
+            let inicio = std::time::Instant::now();
+            let saiu = {
+                let alvo = &mut c as *mut Coleta;
+                unsafe { sherpa.falar(tts, &ctext, &geracao, Some(ajuntar), alvo as *mut c_void) }
+            };
+            let ms = inicio.elapsed().as_millis();
+            let n = c.amostras.len();
+            let (blocos, voo_max, thread, maior_bloco, pico) =
+                (c.blocos, c.maior_voo, c.thread, c.maior_bloco, c.pico);
+            let bloco1 = c.voo1.map(|m| m.residente).unwrap_or(0);
+            let progs = c.progs.len();
+            let prog_fim = c.progs.last().copied().unwrap_or(0.0);
+            let com = mem();
+            // Soltar o `Vec` antes de desmontar: aqui ele pesa de verdade (dez sentenças são
+            // ~410 000 amostras = 1,6 MiB), e a 39 leu «o `Vec` não é o custo» com 0,31 MiB
+            // na mão — abaixo do MiB que a guarda dela arredondava a zero.
+            drop(std::mem::take(&mut c.amostras));
+            let pos = mem();
+            assert_eq!(
+                thread,
+                Some(quem),
+                "o caso {nome} sintetizou em {thread:?} e a chamada é de {quem:?}: o `&mut` \
+                 entregue pelo FFI não vale fora desta thread"
+            );
+            sherpa.destruir_tts(tts);
+            let desmontado = mem();
+            lidos.push(Lido {
+                nome: *nome,
+                sent: *sent,
+                piso,
+                montado,
+                com,
+                pos,
+                desmontado,
+                voo_max,
+                bloco1,
+                blocos,
+                maior_bloco,
+                progs,
+                prog_fim,
+                n,
+                pico,
+                ms,
+                taxa,
+                saiu,
+            });
+        }
+
+        let mib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
+        let delta = |de: u64, para: u64| {
+            format!("{:+.2}", (para as i64 - de as i64) as f64 / 1_048_576.0)
+        };
+        let sinal = |bytes: i64| format!("{:+.2}", bytes as f64 / 1_048_576.0);
+
+        for l in &lidos {
+            println!(
+                "PROBE fala-comprimento caso={} sent={} piso={e}/{ep} montado={m}/{mp} \
+                 com={c}/{cp} pos={p}/{pp} desmontado={d}/{dp} degrau={gr}/{gp} \
+                 subida_mount={sm}/{smp} resíduo={rs}/{rsp} volta_destruir={dv}/{dvp} \
+                 bloco1={b1} voo_max={vm} voo_vs_com={vc} blocos={b} maior_bloco={mb} \
+                 progs={pg} prog_fim={pf} amostras={n} audio_s={au} ms={ms} razao={rz} \
+                 taxa={tx} saiu={s}",
+                l.nome,
+                l.sent,
+                e = mib(l.piso.residente),
+                ep = mib(l.piso.privada),
+                m = mib(l.montado.residente),
+                mp = mib(l.montado.privada),
+                c = mib(l.com.residente),
+                cp = mib(l.com.privada),
+                p = mib(l.pos.residente),
+                pp = mib(l.pos.privada),
+                d = mib(l.desmontado.residente),
+                dp = mib(l.desmontado.privada),
+                gr = delta(l.montado.residente, l.pos.residente),
+                gp = delta(l.montado.privada, l.pos.privada),
+                sm = delta(l.piso.residente, l.montado.residente),
+                smp = delta(l.piso.privada, l.montado.privada),
+                rs = delta(l.piso.residente, l.desmontado.residente),
+                rsp = delta(l.piso.privada, l.desmontado.privada),
+                dv = delta(l.montado.residente, l.desmontado.residente),
+                dvp = delta(l.montado.privada, l.desmontado.privada),
+                b1 = mib(l.bloco1),
+                vm = mib(l.voo_max),
+                vc = delta(l.com.residente, l.voo_max),
+                b = l.blocos,
+                mb = l.maior_bloco,
+                pg = l.progs,
+                pf = l.prog_fim,
+                n = l.n,
+                au = format!("{:.2}", l.n as f64 / (l.taxa.max(1) as f64)),
+                ms = l.ms,
+                rz = format!("{:.2}", (l.ms as f64 / 1000.0) / (l.n as f64 / l.taxa.max(1) as f64)),
+                tx = l.taxa,
+                s = l.saiu,
+            );
+        }
+
+        // Os dois portões de janela, colunas antes de sentença. A travessia é o que a casa
+        // perdeu ou ganhou entre o fim de um caso e o chão do seguinte — leitura com
+        // microsegundos entre elas, de modo que um vizinho que esvaziou aparece ali. O
+        // `voo_vs_com` é a outra metade: se o residente caiu dentro da própria geração, a
+        // travessia não vê e ele sim, porque o callback registrou o topo enquanto o `com` foi
+        // lido depois. O ponto cego continua dito: uma queda que acontece E se recompõe
+        // dentro de uma volta não aparece em nenhum dos dois.
+        let travessia = lidos
+            .windows(2)
+            .map(|w| w[0].desmontado.residente.saturating_sub(w[1].piso.residente))
+            .max()
+            .unwrap_or(0);
+        let voo_frouxo = lidos
+            .iter()
+            .map(|l| l.com.residente.saturating_sub(l.voo_max))
+            .max()
+            .unwrap_or(0);
+        let janela_limpa = travessia < 1_048_576 && voo_frouxo < 1_048_576;
+
+        let d = |l: &Lido| l.pos.residente as i64 - l.montado.residente as i64;
+        let por_sentenca = |l: &Lido| -> f64 {
+            d(l) as f64 / 1_048_576.0 / (l.sent.max(1) as f64)
+        };
+        fn lista(lidos: &[Lido], f: impl Fn(&Lido) -> String) -> String {
+            lidos.iter().map(f).collect::<Vec<_>>().join(",")
+        }
+        println!(
+            "PROBE fala-eixos degraus_r={a} degraus_p={b} por_sentenca={c} \
+             amostras={e} blocos={f} audio_s={g} \
+             k_dez_over_k_tres={r} k_controle_over_k_dez={rc} \
+             travessia={tv} voo_frouxo={vf} janela_limpa={jl} \
+             alvo_p39=+93,79a+94,42",
+            a = lista(&lidos, |l| delta(l.montado.residente, l.pos.residente)),
+            b = lista(&lidos, |l| delta(l.montado.privada, l.pos.privada)),
+            c = lidos
+                .iter()
+                .map(|l| format!("{:.2}", por_sentenca(l)))
+                .collect::<Vec<_>>()
+                .join(","),
+            e = lista(&lidos, |l| l.n.to_string()),
+            f = lista(&lidos, |l| l.blocos.to_string()),
+            g = lista(&lidos, |l| format!("{:.2}", l.n as f64 / 24_000.0)),
+            r = format!(
+                "{:.2}",
+                d(&lidos[2]) as f64 / (d(&lidos[0]).max(1) as f64)
+            ),
+            rc = format!(
+                "{:.2}",
+                d(&lidos[3]) as f64 / (d(&lidos[2]).max(1) as f64)
+            ),
+            tv = mib(travessia),
+            vf = mib(voo_frouxo),
+            jl = janela_limpa,
+        );
+
+        // Comportamento, que vale dentro e fora do suite.
+        for l in &lidos {
+            assert_eq!(
+                l.taxa, 24_000,
+                "o caso {} entregou {} Hz: a instância que abriu não é a do catálogo",
+                l.nome, l.taxa
+            );
+            assert!(
+                l.saiu,
+                "o caso {} não sintetizou nada (`falar` devolveu falso)",
+                l.nome
+            );
+            assert!(
+                l.blocos >= 1 && l.n > (l.taxa as usize) / 2,
+                "o caso {} deu {} blocos e {} amostras: a boca emudeceu nele",
+                l.nome,
+                l.blocos,
+                l.n
+            );
+            // A primeira vez que o `max_num_sentences = 2` (`:435`) é lido em vez de ouvido: a
+            // folha deu um bloco por sentença em três, cinco, dez e no controle de uma só, de
+            // modo que a coluna `blocos` é contagem de sentenças e não de lotes. É
+            // comportamento, e por isso vale dentro do suite também.
+            assert_eq!(
+                l.blocos,
+                l.sent as u32,
+                "o caso {} deu {} blocos para {} sentenças: a biblioteca juntou o texto, e as \
+                 quatro folhas desta fatia não viram isso",
+                l.nome,
+                l.blocos,
+                l.sent
+            );
+            assert!(
+                l.voo_max > 0,
+                "o caso {} nunca leu o processo dentro do callback: `ajuntar` não rodou nele",
+                l.nome
+            );
+            assert!(
+                l.pico > 0.05 && l.pico < 1.0,
+                "o caso {} devolveu pico de amplitude {}: síntese muda ou estourada",
+                l.nome, l.pico
+            );
+        }
+        // O eixo que a fatia abriu: as sentenças têm de virar amostras na proporção delas,
+        // senão o que se mediu foi um texto truncado e não um texto comprido.
+        let a3 = lidos[0].n;
+        let a5 = lidos[1].n;
+        let a10 = lidos[2].n;
+        assert!(
+            a3 < a5 && a5 < a10,
+            "as amostras não cresceram com as sentenças: {} / {} / {}",
+            a3,
+            a5,
+            a10
+        );
+        // A aritmética da régua: dez sentenças são ~três vezes três sentenças. Uma folga de
+        // um terço cobre o não-determinismo do int8 (0,21 % registrado nas 38 e 39) e a
+        // prosódia de começo e fim de frase, e não cobre um truncamento.
+        assert!(
+            a10 * 100 < a3 * 400 && a10 * 100 > a3 * 200,
+            "dez sentenças deram {} amostras contra {} de três: a razão não é ~3,3",
+            a10,
+            a3
+        );
+        let iguais = lidos[3].n * 100 / a10.max(1);
+        assert!(
+            iguais > 80 && iguais < 125,
+            "o caso de controle tem {} % das amostras do caso de dez sentenças: as palavras \
+             não são as mesmas",
+            iguais
+        );
+
+        if !valida || !janela_limpa {
+            println!(
+                "PROBE fala-comprimento SALTO das magnitudes: valida={} janela_limpa={} com piso \
+                 de {} MiB, {} MiB de pico, {} MiB de travessia entre casos e {} MiB de voo \
+                 frouxo — o degrau por comprimento se lê nas corridas isoladas",
+                valida,
+                janela_limpa,
+                mib(piso0.residente),
+                mib(piso0.pico),
+                mib(travessia),
+                mib(voo_frouxo),
+            );
+            return;
+        }
+
+        // Daqui em diante é corrida limpa. Nenhuma asserção abaixo decide a forma da curva —
+        // o que a fatia procura é impresso acima — e o que se asser é o que não pode
+        // contrariar o que as partes 37, 38 e 39 já leram.
+        for l in &lidos {
+            assert!(
+                d(l) > 0,
+                "o caso {} não pesou nada acima do modelo montado: platô {} MiB contra \
+                 montado {} MiB",
+                l.nome,
+                mib(l.pos.residente),
+                mib(l.montado.residente)
+            );
+            // Uma chamada pontuada custa menos que a boca inteira: a 37 mediu +188,1 a +188,9
+            // de montagem e a 38/+39 mediram +63,7 a +94,4 de fala. O controle não é governado
+            // por esta régua — a primeira folha desta fatia o leu acima dela —, e ali se asser
+            // o contrário para que a inversão seja medida, não comentário.
+            let subida = l.montado.residente as i64 - l.piso.residente as i64;
+            if l.nome == "controle" {
+                assert!(
+                    d(l) > subida,
+                    "o controle subiu {} MiB com o texto, menos que os {} MiB da própria \
+                     montagem: a folha que leu +465,96 contra +165,37 não se reproduz, e o eixo \
+                     do comprimento fica sem leitura",
+                    sinal(d(l)),
+                    sinal(subida)
+                );
+            } else {
+                assert!(
+                    d(l) < subida,
+                    "o caso {} subiu {} MiB com texto pontuado, mais que os {} MiB da própria \
+                     montagem: a régua deste teste não é a da boca",
+                    l.nome,
+                    sinal(d(l)),
+                    sinal(subida)
+                );
+            }
+            // Soltar o `Vec` devolve no máximo os bytes que ele segurava — 4 por amostra. É a
+            // guarda que a 39 não precisou ter: lá o `Vec` valia 0,31 MiB e a coluna era zero
+            // por construção da escala.
+            let devolvido = l.com.residente.saturating_sub(l.pos.residente);
+            assert!(
+                devolvido <= (4 * l.n as u64) + 1_048_576,
+                "o caso {} devolveu {} MiB ao soltar um `Vec` de {} bytes: o platô lido não é \
+                 da biblioteca",
+                l.nome,
+                mib(devolvido),
+                4 * l.n
+            );
+            // O resíduo do ciclo é lido como banda, não como direção: a 37 leu +26,8 a +27,1, a
+            // 38 +28,0 a +28,9, a 39 a mesma conta depois de dez falas — e todas montaram uma
+            // vez sobre um piso limpo. Aqui são quatro ciclos e o chão do segundo já é o
+            // resíduo do primeiro, de modo que a conta só é ~27 MiB no `tres` (+28,75) e fica em
+            // +0,36, +2,11 e −0,70 nos outros. A banda de 40 MiB cobre as duas situações sem
+            // assinar uma direção que os bytes desta máquina contrariam.
+            let residuo = l.desmontado.residente as i64 - l.piso.residente as i64;
+            assert!(
+                residuo.abs() < 40 * 1_048_576,
+                "o caso {} terminou {} MiB fora do próprio piso depois do `destruir_tts`, fora \
+                 da banda que as três fatias anteriores e esta folha deixam",
+                l.nome,
+                sinal(residuo)
+            );
+        }
+        // A coluna que a 39 não tinha como ter: com o número de mensagens pregado em um, o
+        // que sobra é o comprimento. Se os degraus de três, cinco e dez couberem na banda que
+        // a 39 leu para a décima mensagem, a arena é o dono do custo e o texto manda no
+        // relógio dele; se não couberem, a casa tem de cobrar folga por tamanho de fala.
+        let maior_degrau = d(&lidos[2]).max(d(&lidos[0]));
+        let menor_degrau = d(&lidos[2]).min(d(&lidos[0]));
+        assert!(
+            maior_degrau > 0 && menor_degrau > 0,
+            "o degrau de três ou de dez sentenças não é positivo: {} e {}",
+            sinal(menor_degrau),
+            sinal(maior_degrau)
+        );
+        assert!(
+            lidos[2].pos.residente >= lidos[0].pos.residente,
+            "dez sentenças deixaram a casa mais leve que três: {} MiB contra {} MiB",
+            mib(lidos[2].pos.residente),
+            mib(lidos[0].pos.residente)
+        );
+        // Os blocos por sentença é onde o `max_num_sentences = 2` (`:435`) deixa de ser
+        // leitura de fonte: se a biblioteca juntasse duas sentenças por bloco, o caso de dez
+        // daria cinco blocos.
+        let por_bloco: Vec<String> = lidos
+            .iter()
+            .map(|l| format!("{}:{}", l.nome, l.blocos))
+            .collect();
+        assert!(
+            lidos[2].blocos >= lidos[0].blocos,
+            "o caso de dez sentenças deu menos blocos que o de três ({}): o lotejamento da \
+             biblioteca não é o que a coluna diz",
+            por_bloco.join(" ")
+        );
+        assert!(
+            lidos[3].blocos < lidos[2].blocos,
+            "as mesmas palavras sem ponto deram {} blocos contra {} do caso pontuado: a \
+             sentença não é o que separa bloco — o caso de controle perde o sentido",
+            lidos[3].blocos,
+            lidos[2].blocos
+        );
+    }
 }
